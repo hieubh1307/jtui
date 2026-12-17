@@ -1,0 +1,29 @@
+{
+  "startAt": 2,
+  "maxResults": 2,
+  "total": 3,
+  "comments": [
+    {
+      "id": "c-203",
+      "author": {
+        "accountId": "5b10ac8d82e05b22cc7d4ef5",
+        "displayName": "Minh Pham",
+        "emailAddress": "minh@example.com",
+        "active": true
+      },
+      "created": "2026-12-17T10:08:00.000+0700",
+      "body": {
+        "version": 1,
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              { "type": "text", "text": "Fix PR #418 is merged to staging." }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,119 @@
+{
+  "id": "20039",
+  "key": "PROJ-1039",
+  "fields": {
+    "summary": "Race condition on webhook retry queue",
+    "issuetype": { "name": "Bug" },
+    "status": {
+      "name": "In Progress",
+      "statusCategory": { "key": "indeterminate" }
+    },
+    "priority": { "name": "High" },
+    "assignee": {
+      "name": "bob",
+      "key": "bob",
+      "displayName": "Bob Wilson",
+      "emailAddress": "bob@example.com",
+      "active": true
+    },
+    "reporter": {
+      "name": "alice",
+      "key": "alice",
+      "displayName": "Alice Nguyen",
+      "emailAddress": "alice@example.com",
+      "active": true
+    },
+    "updated": "2026-12-17T08:20:00.000+0700",
+    "created": "2026-12-15T14:00:00.000+0700",
+    "labels": ["webhooks", "concurrency"],
+    "components": [{ "name": "billing-api" }],
+    "parent": {
+      "key": "PROJ-990",
+      "fields": {
+        "summary": "Partner Sync Reliability",
+        "issuetype": { "name": "Epic" },
+        "status": {
+          "name": "In Progress",
+          "statusCategory": { "key": "indeterminate" }
+        }
+      }
+    },
+    "subtasks": [
+      {
+        "key": "PROJ-1040",
+        "fields": {
+          "summary": "Add idempotency key check on retry worker",
+          "issuetype": { "name": "Sub-task" },
+          "status": {
+            "name": "Done",
+            "statusCategory": { "key": "done" }
+          }
+        }
+      }
+    ],
+    "issuelinks": [
+      {
+        "type": {
+          "name": "Relates",
+          "inward": "Relates to",
+          "outward": "Relates to"
+        },
+        "inwardIssue": {
+          "key": "PROJ-1049",
+          "fields": {
+            "summary": "Audit rate-limit headers for partner sync API",
+            "issuetype": { "name": "Task" },
+            "status": {
+              "name": "To Do",
+              "statusCategory": { "key": "new" }
+            }
+          }
+        }
+      }
+    ],
+    "attachment": [
+      {
+        "id": "dc-att-1",
+        "filename": "queue-timeline.png",
+        "mimeType": "image/png",
+        "size": 145408,
+        "content": "https://jira.example.internal/secure/attachment/dc-att-1/queue-timeline.png",
+        "author": {
+          "name": "bob",
+          "key": "bob",
+          "displayName": "Bob Wilson",
+          "active": true
+        },
+        "created": "2026-12-17T07:50:00.000+0700"
+      }
+    ],
+    "description": "h2. Tổng quan sự cố & tái hiện ⚡\n\nTwo worker threads can lease the same *webhook_retry* job when clock skew exceeds {{250ms}}. See [Runbook|https://docs.example.internal/ops/webhooks] and ping [~alice] / [~minh].\n\n* Impacted queues:\n** {{partner-events}} (high traffic — Khách sạn Đà Nẵng & Hội An)\n*# Duplicate POST delivery with -legacy- backoff\n*# Missing _idempotency-key_ header\n\n{code:sql}\nSELECT id, payload FROM webhook_jobs\nWHERE status = 'PENDING' FOR UPDATE SKIP LOCKED;\n{code}\n\n{quote}\nNever poll without row-level locking on multi-node clusters.\n{quote}\n\n{panel:title=Rollout Checklist}\nDeploy migration before enabling worker concurrency > 2.\n{panel}\n\n||Node||Concurrency||Observed||Owner||\n|worker-01|4 threads|Duplicate delivery on [Partner API|https://docs.example.internal/api]|[~bob]|\n|worker-02|4 threads|Clean after {{SKIP LOCKED}} patch 🚀|[~lan]|\n\n----\n\n!queue-timeline.png|width=1024,height=512!\n\n{chart}Latency histogram p99=420ms{chart}",
+    "comment": {
+      "total": 2,
+      "comments": [
+        {
+          "id": "dc-c-1",
+          "author": {
+            "name": "alice",
+            "key": "alice",
+            "displayName": "Alice Nguyen",
+            "active": true
+          },
+          "created": "2026-12-17T08:00:00.000+0700",
+          "body": "Confirmed on staging cluster with [~bob]. Adding {{FOR UPDATE SKIP LOCKED}} eliminates duplicate leases."
+        },
+        {
+          "id": "dc-c-2",
+          "author": {
+            "name": "bob",
+            "key": "bob",
+            "displayName": "Bob Wilson",
+            "active": true
+          },
+          "created": "2026-12-17T08:20:00.000+0700",
+          "body": "Patched and load-tested at 500 req/s.\n!queue-timeline.png|thumbnail!"
+        }
+      ]
+    }
+  }
+}

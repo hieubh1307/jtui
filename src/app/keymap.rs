@@ -40,12 +40,24 @@ pub enum Action {
     OpenSelected,
     /// Switch to the 0-based saved filter index.
     SelectFilter(usize),
+    /// Switch to the 0-based tab on the issue detail screen.
+    SelectDetailTab(usize),
+    /// Cycle to the next tab on the issue detail screen.
+    NextTab,
+    /// Cycle to the previous tab on the issue detail screen.
+    PrevTab,
     /// Focus the `/` quick fuzzy filter input.
     StartFuzzyFilter,
     /// Focus the `J` JQL input bar.
     StartJqlEdit,
-    /// Reload the active JQL query from page 1.
+    /// Reload the active JQL query or detail issue.
     Refresh,
+    /// Open the active issue in the system web browser.
+    OpenBrowser,
+    /// Copy the active issue key to the clipboard.
+    CopyKey,
+    /// Copy the active issue URL to the clipboard.
+    CopyUrl,
     /// Open the command palette (full overlay in M6).
     OpenPalette,
     /// Toggle keyboard help overlay (full overlay in M6).
@@ -126,6 +138,7 @@ impl KeyChord {
             "enter" | "return" => KeyCode::Enter,
             "esc" | "escape" => KeyCode::Esc,
             "tab" => KeyCode::Tab,
+            "backtab" => KeyCode::BackTab,
             "backspace" => KeyCode::Backspace,
             "up" => KeyCode::Up,
             "down" => KeyCode::Down,
@@ -173,6 +186,7 @@ impl KeyChord {
             KeyCode::Enter => "Enter".to_string(),
             KeyCode::Esc => "Esc".to_string(),
             KeyCode::Tab => "Tab".to_string(),
+            KeyCode::BackTab => "Shift+Tab".to_string(),
             KeyCode::Backspace => "Bksp".to_string(),
             KeyCode::Up => "↑".to_string(),
             KeyCode::Down => "↓".to_string(),
@@ -321,6 +335,21 @@ impl Default for Keymap {
             },
             KeyBinding {
                 context: Some(KeyContext::List),
+                chord: KeyChord::plain(KeyCode::Char('o')),
+                action: Action::OpenBrowser,
+            },
+            KeyBinding {
+                context: Some(KeyContext::List),
+                chord: KeyChord::plain(KeyCode::Char('y')),
+                action: Action::CopyKey,
+            },
+            KeyBinding {
+                context: Some(KeyContext::List),
+                chord: KeyChord::plain(KeyCode::Char('Y')),
+                action: Action::CopyUrl,
+            },
+            KeyBinding {
+                context: Some(KeyContext::List),
                 chord: KeyChord::plain(KeyCode::Char(':')),
                 action: Action::OpenPalette,
             },
@@ -334,7 +363,7 @@ impl Default for Keymap {
                 chord: KeyChord::plain(KeyCode::Char('?')),
                 action: Action::ToggleHelp,
             },
-            // Detail placeholder mode
+            // Detail screen mode
             KeyBinding {
                 context: Some(KeyContext::Detail),
                 chord: KeyChord::plain(KeyCode::Esc),
@@ -344,6 +373,121 @@ impl Default for Keymap {
                 context: Some(KeyContext::Detail),
                 chord: KeyChord::plain(KeyCode::Char('q')),
                 action: Action::Back,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Detail),
+                chord: KeyChord::plain(KeyCode::Char('j')),
+                action: Action::MoveDown,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Detail),
+                chord: KeyChord::plain(KeyCode::Down),
+                action: Action::MoveDown,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Detail),
+                chord: KeyChord::plain(KeyCode::Char('k')),
+                action: Action::MoveUp,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Detail),
+                chord: KeyChord::plain(KeyCode::Up),
+                action: Action::MoveUp,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Detail),
+                chord: KeyChord::ctrl('d'),
+                action: Action::PageDown,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Detail),
+                chord: KeyChord::plain(KeyCode::PageDown),
+                action: Action::PageDown,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Detail),
+                chord: KeyChord::ctrl('u'),
+                action: Action::PageUp,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Detail),
+                chord: KeyChord::plain(KeyCode::PageUp),
+                action: Action::PageUp,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Detail),
+                chord: KeyChord::plain(KeyCode::Char('g')),
+                action: Action::JumpTop,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Detail),
+                chord: KeyChord::plain(KeyCode::Home),
+                action: Action::JumpTop,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Detail),
+                chord: KeyChord::plain(KeyCode::Char('G')),
+                action: Action::JumpBottom,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Detail),
+                chord: KeyChord::plain(KeyCode::End),
+                action: Action::JumpBottom,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Detail),
+                chord: KeyChord::plain(KeyCode::Tab),
+                action: Action::NextTab,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Detail),
+                chord: KeyChord::plain(KeyCode::Char(']')),
+                action: Action::NextTab,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Detail),
+                chord: KeyChord::plain(KeyCode::BackTab),
+                action: Action::PrevTab,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Detail),
+                chord: KeyChord::plain(KeyCode::Char('[')),
+                action: Action::PrevTab,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Detail),
+                chord: KeyChord::plain(KeyCode::Enter),
+                action: Action::OpenSelected,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Detail),
+                chord: KeyChord::plain(KeyCode::Char('o')),
+                action: Action::OpenBrowser,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Detail),
+                chord: KeyChord::plain(KeyCode::Char('y')),
+                action: Action::CopyKey,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Detail),
+                chord: KeyChord::plain(KeyCode::Char('Y')),
+                action: Action::CopyUrl,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Detail),
+                chord: KeyChord::plain(KeyCode::Char('r')),
+                action: Action::Refresh,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Detail),
+                chord: KeyChord::plain(KeyCode::Char(':')),
+                action: Action::OpenPalette,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Detail),
+                chord: KeyChord::ctrl('p'),
+                action: Action::OpenPalette,
             },
             KeyBinding {
                 context: Some(KeyContext::Detail),
@@ -358,6 +502,15 @@ impl Default for Keymap {
                 context: Some(KeyContext::List),
                 chord: KeyChord::plain(KeyCode::Char(digit)),
                 action: Action::SelectFilter(idx),
+            });
+        }
+
+        for idx in 0..4_usize {
+            let digit = char::from(b'1' + idx as u8);
+            bindings.push(KeyBinding {
+                context: Some(KeyContext::Detail),
+                chord: KeyChord::plain(KeyCode::Char(digit)),
+                action: Action::SelectDetailTab(idx),
             });
         }
 
@@ -540,18 +693,62 @@ impl Keymap {
                     label: "cancel",
                 },
             ],
-            KeyContext::Detail => vec![
-                KeyHint {
-                    keys: self
-                        .key_for(context, Action::Back)
-                        .unwrap_or_else(|| "Esc".to_string()),
-                    label: "back to list",
-                },
-                KeyHint {
-                    keys: "Ctrl+C".to_string(),
-                    label: "quit",
-                },
-            ],
+            KeyContext::Detail => {
+                let nav = match (
+                    self.key_for(context, Action::MoveDown),
+                    self.key_for(context, Action::MoveUp),
+                ) {
+                    (Some(d), Some(u)) => format!("{d}/{u}"),
+                    _ => "j/k".to_string(),
+                };
+                let open = self
+                    .key_for(context, Action::OpenBrowser)
+                    .unwrap_or_else(|| "o".to_string());
+                let copy = match (
+                    self.key_for(context, Action::CopyKey),
+                    self.key_for(context, Action::CopyUrl),
+                ) {
+                    (Some(k), Some(u)) => format!("{k}/{u}"),
+                    _ => "y/Y".to_string(),
+                };
+                let refresh = self
+                    .key_for(context, Action::Refresh)
+                    .unwrap_or_else(|| "r".to_string());
+                let back = self
+                    .key_for(context, Action::Back)
+                    .unwrap_or_else(|| "Esc".to_string());
+
+                vec![
+                    KeyHint {
+                        keys: "1-4/Tab".to_string(),
+                        label: "tabs",
+                    },
+                    KeyHint {
+                        keys: nav,
+                        label: "scroll",
+                    },
+                    KeyHint {
+                        keys: "Enter".to_string(),
+                        label: "open link",
+                    },
+                    KeyHint {
+                        keys: open,
+                        label: "browser",
+                    },
+                    KeyHint {
+                        keys: copy,
+                        label: "copy key/url",
+                    },
+                    KeyHint {
+                        keys: refresh,
+                        label: "refresh",
+                    },
+                    KeyHint {
+                        keys: back,
+                        label: "back",
+                    },
+                ]
+            }
         }
     }
 }
@@ -567,9 +764,14 @@ fn parse_action_name(raw: &str) -> Option<Action> {
         "jump_top" | "top" => Some(Action::JumpTop),
         "jump_bottom" | "bottom" => Some(Action::JumpBottom),
         "open" | "open_selected" => Some(Action::OpenSelected),
+        "next_tab" => Some(Action::NextTab),
+        "prev_tab" => Some(Action::PrevTab),
         "fuzzy" | "filter" => Some(Action::StartFuzzyFilter),
         "jql" => Some(Action::StartJqlEdit),
         "refresh" => Some(Action::Refresh),
+        "browser" | "open_browser" => Some(Action::OpenBrowser),
+        "copy_key" => Some(Action::CopyKey),
+        "copy_url" => Some(Action::CopyUrl),
         "palette" => Some(Action::OpenPalette),
         "help" => Some(Action::ToggleHelp),
         _ => None,

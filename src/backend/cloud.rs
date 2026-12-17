@@ -7,9 +7,10 @@ use serde_json::json;
 
 use crate::backend::http::HttpClient;
 use crate::backend::{
-    BackendError, DEFAULT_LIST_FIELDS, DEFAULT_PAGE_SIZE, JiraBackend, RawIssue, RawUser, detect,
+    BackendError, DEFAULT_DETAIL_FIELDS, DEFAULT_LIST_FIELDS, DEFAULT_PAGE_SIZE, JiraBackend,
+    RawCommentsResponse, RawIssue, RawUser, comment_page_params, detect,
 };
-use crate::domain::{DeploymentType, PageCursor, SearchPage, ServerInfo, User};
+use crate::domain::{CommentPage, DeploymentType, Issue, PageCursor, SearchPage, ServerInfo, User};
 
 /// Jira Cloud backend speaking REST API v3 (`/rest/api/3`).
 #[derive(Debug, Clone)]
@@ -106,5 +107,36 @@ impl JiraBackend for CloudBackend {
             total: resp.total,
             is_last,
         })
+    }
+
+    async fn issue(&self, key: &str) -> Result<Issue, BackendError> {
+        let fields_csv = DEFAULT_DETAIL_FIELDS.join(",");
+        let path = format!("/rest/api/3/issue/{key}");
+        let raw: RawIssue = self
+            .http
+            .send_json(Method::GET, &path, &[("fields", fields_csv)], None)
+            .await?;
+        Ok(raw.into_domain(true))
+    }
+
+    async fn comments(
+        &self,
+        key: &str,
+        page: Option<&PageCursor>,
+    ) -> Result<CommentPage, BackendError> {
+        let (start_at, max_results) = comment_page_params(page);
+        let start_str = start_at.to_string();
+        let max_str = max_results.to_string();
+        let path = format!("/rest/api/3/issue/{key}/comment");
+        let resp: RawCommentsResponse = self
+            .http
+            .send_json(
+                Method::GET,
+                &path,
+                &[("startAt", start_str), ("maxResults", max_str)],
+                None,
+            )
+            .await?;
+        Ok(resp.into_domain(true, max_results))
     }
 }

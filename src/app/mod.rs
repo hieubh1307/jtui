@@ -1,19 +1,22 @@
 //! Application state, TEA update loop, screen stack, fuzzy filtering, and keymap dispatch.
 
+pub mod detail;
 pub mod keymap;
 pub mod runtime;
 
+use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config as MatcherConfig, Matcher, Utf32Str};
 
+pub use crate::app::detail::{DetailState, DetailTab, LinkNavItem};
 use crate::app::keymap::{Action, KeyContext, Keymap};
 use crate::config::{Config, ProfileConfig, SavedFilter};
-use crate::domain::{DeploymentType, Issue, PageCursor, SearchPage, User};
+use crate::domain::{CommentPage, DeploymentType, Issue, PageCursor, SearchPage, User};
 
-/// Number of rows moved by `PageUp` / `PageDown`.
+/// Number of rows/lines moved by `PageUp` / `PageDown` (`Ctrl+U` / `Ctrl+D`).
 const PAGE_JUMP_ROWS: usize = 10;
 
 /// Active screen pushed onto the application navigation stack.
@@ -21,11 +24,8 @@ const PAGE_JUMP_ROWS: usize = 10;
 pub enum Screen {
     /// Root issue list screen (saved filters, JQL bar, fuzzy filter, issue table).
     List,
-    /// Stacked issue detail screen (full rich view implemented in M2).
-    Detail {
-        /// Selected issue key.
-        key: String,
-    },
+    /// Stacked issue detail screen with Overview, Comments, Attachments, and Links tabs.
+    Detail(Box<DetailState>),
 }
 
 /// Active input mode inside the issue list screen.
@@ -242,12 +242,22 @@ pub struct App {
     pub config: Config,
     /// Active profile name.
     pub profile_name: String,
+    /// Normalized Jira site base URL (no trailing slash) used to build `/browse/{key}` links.
+    pub base_url: String,
     /// Short project/workspace breadcrumb label.
     pub project_label: String,
     /// Connected Jira deployment flavour.
     pub deployment: DeploymentType,
     /// Authenticated Jira user once loaded.
     pub current_user: Option<User>,
+    /// In-memory cache of fully loaded issues (used by responsive List preview & revisited details).
+    pub issue_cache: HashMap<String, Issue>,
+    /// Issue key currently being fetched for the responsive List preview pane.
+    pub preview_loading_key: Option<String>,
+    /// Last known terminal viewport size `(cols, rows)`.
+    pub terminal_size: (u16, u16),
+    /// Monotonic sequence counter for detail fetches.
+    pub next_detail_seq: u64,
     /// Optional transient footer toast.
     pub toast: Option<Toast>,
     /// Set to `true` when the app should exit the TEA loop.
@@ -271,6 +281,7 @@ impl App {
             .clone()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| profile_name.clone());
+        let base_url = profile.base_url.trim().trim_end_matches('/').to_string();
         let list = ListState::from_filters(profile.effective_filters());
         let now_unix_secs = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -283,9 +294,14 @@ impl App {
             keymap,
             config,
             profile_name,
+            base_url,
             project_label,
             deployment,
             current_user: None,
+            issue_cache: HashMap::new(),
+            preview_loading_key: None,
+            terminal_size: (120, 40),
+            next_detail_seq: 0,
             toast: None,
             should_quit: false,
             now_unix_secs,
@@ -298,6 +314,47 @@ impl App {
         self.screens.last().unwrap_or(&Screen::List)
     }
 
+    /// Returns the active issue key (top detail screen key, or selected list row key).
+    #[must_use]
+    pub fn active_issue_key(&self) -> Option<&str> {
+        match self.active_screen() {
+            Screen::Detail(detail) => Some(detail.key.as_str()),
+            Screen::List => self.list.selected_issue().map(|i| i.key.as_str()),
+        }
+    }
+
+    /// Builds the browser browse URL (`{base_url}/browse/{key}`) for an issue key.
+    #[must_use]
+    pub fn issue_url(&self, key: &str) -> String {
+        if self.base_url.is_empty() {
+            key.to_string()
+        } else {
+            format!("{}/browse/{key}", self.base_url)
+        }
+    }
+
+    /// Returns the best available [`Issue`] for the responsive List preview pane.
+    ///
+    /// Prefers the full cached issue (with parsed description, links, and comments) over the
+    /// summary-only row returned by list search.
+    #[must_use]
+    pub fn preview_issue(&self) -> Option<&Issue> {
+        let selected = self.list.selected_issue()?;
+        self.issue_cache.get(&selected.key).or(Some(selected))
+    }
+
+    /// Returns the sequence of issue keys currently stacked as detail screens.
+    #[must_use]
+    pub fn detail_breadcrumb_keys(&self) -> Vec<&str> {
+        self.screens
+            .iter()
+            .filter_map(|screen| match screen {
+                Screen::Detail(d) => Some(d.key.as_str()),
+                Screen::List => None,
+            })
+            .collect()
+    }
+
     /// Returns the active [`KeyContext`] for keymap resolution and footer hints.
     #[must_use]
     pub fn active_key_context(&self) -> KeyContext {
@@ -307,7 +364,7 @@ impl App {
                 ListInputMode::FuzzyFilter => KeyContext::ListFilter,
                 ListInputMode::JqlEdit => KeyContext::ListJql,
             },
-            Screen::Detail { .. } => KeyContext::Detail,
+            Screen::Detail(_) => KeyContext::Detail,
         }
     }
 
@@ -341,6 +398,35 @@ pub enum Msg {
         /// Search result payload or error message.
         result: Result<SearchPage, String>,
     },
+    /// Result of fetching a single full issue for a stacked detail screen.
+    IssueLoaded {
+        /// Sequence number matching `DetailState::seq`.
+        seq: u64,
+        /// Issue key requested.
+        key: String,
+        /// Loaded full issue or error string.
+        result: Result<Issue, String>,
+    },
+    /// Result of fetching a page of comments for a detail screen.
+    CommentsLoaded {
+        /// Sequence number matching `DetailState::seq`.
+        seq: u64,
+        /// Issue key requested.
+        key: String,
+        /// Whether comments append to existing entries.
+        append: bool,
+        /// Loaded comment page or error string.
+        result: Result<CommentPage, String>,
+    },
+    /// Result of background-fetching full details for the responsive List preview pane.
+    PreviewLoaded {
+        /// Issue key fetched.
+        key: String,
+        /// Loaded full issue or error string.
+        result: Result<Issue, String>,
+    },
+    /// Transient toast notification emitted by an external effect (browser / clipboard).
+    ActionFeedback(Toast),
     /// Signal or explicit termination request.
     Quit,
 }
@@ -361,6 +447,43 @@ pub enum Effect {
         /// Whether the result appends to existing rows.
         append: bool,
     },
+    /// Call `backend.issue(key)` for a stacked detail screen.
+    FetchIssue {
+        /// Monotonic detail sequence number.
+        seq: u64,
+        /// Target issue key.
+        key: String,
+    },
+    /// Call `backend.comments(key, cursor)` for a stacked detail screen.
+    FetchComments {
+        /// Monotonic detail sequence number.
+        seq: u64,
+        /// Target issue key.
+        key: String,
+        /// Optional pagination cursor (`None` for page 1).
+        cursor: Option<PageCursor>,
+        /// Whether the result appends to existing comments.
+        append: bool,
+    },
+    /// Call `backend.issue(key)` to populate the responsive List preview cache.
+    FetchPreview {
+        /// Target issue key.
+        key: String,
+    },
+    /// Open an issue URL in the OS web browser.
+    OpenBrowser {
+        /// Target browse URL.
+        url: String,
+        /// Issue key for user-facing toast feedback.
+        key: String,
+    },
+    /// Copy text to the OS clipboard via `arboard`.
+    CopyToClipboard {
+        /// Short label for toast feedback (`"key"` or `"URL"`).
+        label: &'static str,
+        /// Text placed into the clipboard.
+        text: String,
+    },
 }
 
 /// Pure TEA state transition: applies `msg` to `app` and returns async [`Effect`]s to run.
@@ -370,9 +493,16 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Effect> {
             app.should_quit = true;
             Vec::new()
         }
-        Msg::Resize(_, _) => Vec::new(),
+        Msg::Resize(w, h) => {
+            app.terminal_size = (w, h);
+            maybe_fetch_preview(app)
+        }
         Msg::Tick { now_unix_secs } => {
             app.now_unix_secs = now_unix_secs;
+            Vec::new()
+        }
+        Msg::ActionFeedback(toast) => {
+            app.toast = Some(toast);
             Vec::new()
         }
         Msg::MyselfLoaded(result) => {
@@ -424,6 +554,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Effect> {
                     }
 
                     app.list.recompute_fuzzy();
+                    return maybe_fetch_preview(app);
                 }
                 Err(err) => {
                     app.list.last_error = Some(err.clone());
@@ -432,6 +563,89 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Effect> {
                         level: ToastLevel::Error,
                     });
                 }
+            }
+            Vec::new()
+        }
+        Msg::IssueLoaded { seq, key, result } => {
+            match result {
+                Ok(issue) => {
+                    app.issue_cache.insert(issue.key.clone(), issue.clone());
+                    for screen in &mut app.screens {
+                        if let Screen::Detail(detail) = screen
+                            && detail.key == key
+                            && detail.seq == seq
+                        {
+                            detail.apply_loaded_issue(issue.clone());
+                        }
+                    }
+                }
+                Err(err) => {
+                    for screen in &mut app.screens {
+                        if let Screen::Detail(detail) = screen
+                            && detail.key == key
+                            && detail.seq == seq
+                        {
+                            detail.loading = false;
+                            detail.error = Some(err.clone());
+                        }
+                    }
+                    app.toast = Some(Toast {
+                        message: format!("Failed to load {key}: {err}"),
+                        level: ToastLevel::Error,
+                    });
+                }
+            }
+            Vec::new()
+        }
+        Msg::CommentsLoaded {
+            seq,
+            key,
+            append,
+            result,
+        } => {
+            match result {
+                Ok(page) => {
+                    for screen in &mut app.screens {
+                        if let Screen::Detail(detail) = screen
+                            && detail.key == key
+                            && detail.seq == seq
+                        {
+                            detail.comments_loading = false;
+                            if append {
+                                detail.comments.extend(page.comments.clone());
+                            } else {
+                                detail.comments = page.comments.clone();
+                            }
+                            detail.comments_next = page.next.clone();
+                            if page.total.is_some() {
+                                detail.comments_total = page.total;
+                            }
+                        }
+                    }
+                }
+                Err(err) => {
+                    for screen in &mut app.screens {
+                        if let Screen::Detail(detail) = screen
+                            && detail.key == key
+                            && detail.seq == seq
+                        {
+                            detail.comments_loading = false;
+                        }
+                    }
+                    app.toast = Some(Toast {
+                        message: format!("Failed to load comments for {key}: {err}"),
+                        level: ToastLevel::Error,
+                    });
+                }
+            }
+            Vec::new()
+        }
+        Msg::PreviewLoaded { key, result } => {
+            if app.preview_loading_key.as_deref() == Some(key.as_str()) {
+                app.preview_loading_key = None;
+            }
+            if let Ok(issue) = result {
+                app.issue_cache.insert(issue.key.clone(), issue);
             }
             Vec::new()
         }
@@ -543,6 +757,7 @@ fn handle_jql_input(app: &mut App, key: KeyEvent) -> Vec<Effect> {
 }
 
 fn apply_action(app: &mut App, action: Action) -> Vec<Effect> {
+    // Actions shared across both List and Detail screens.
     match action {
         Action::Quit => {
             if app.screens.len() <= 1 {
@@ -550,7 +765,7 @@ fn apply_action(app: &mut App, action: Action) -> Vec<Effect> {
             } else {
                 app.screens.pop();
             }
-            Vec::new()
+            return Vec::new();
         }
         Action::Back => {
             if app.screens.len() > 1 {
@@ -559,40 +774,105 @@ fn apply_action(app: &mut App, action: Action) -> Vec<Effect> {
                 app.list.fuzzy_query.clear();
                 app.list.recompute_fuzzy();
             }
-            Vec::new()
+            return Vec::new();
         }
+        Action::OpenBrowser => {
+            if let Some(key) = app.active_issue_key().map(ToString::to_string) {
+                let url = app.issue_url(&key);
+                return vec![Effect::OpenBrowser { url, key }];
+            }
+            return Vec::new();
+        }
+        Action::CopyKey => {
+            if let Some(key) = app.active_issue_key().map(ToString::to_string) {
+                return vec![Effect::CopyToClipboard {
+                    label: "key",
+                    text: key,
+                }];
+            }
+            return Vec::new();
+        }
+        Action::CopyUrl => {
+            if let Some(key) = app.active_issue_key().map(ToString::to_string) {
+                let url = app.issue_url(&key);
+                return vec![Effect::CopyToClipboard {
+                    label: "URL",
+                    text: url,
+                }];
+            }
+            return Vec::new();
+        }
+        Action::OpenPalette => {
+            app.toast = Some(Toast {
+                message: "Command palette will be enabled in M6.".to_string(),
+                level: ToastLevel::Info,
+            });
+            return Vec::new();
+        }
+        Action::ToggleHelp => {
+            let msg = match app.active_screen() {
+                Screen::List => {
+                    "Keys: j/k move · Enter open · 1-9 filters · J edit JQL · / fuzzy · o browser · y/Y copy · r refresh · q quit"
+                }
+                Screen::Detail(_) => {
+                    "Keys: 1-4/Tab tabs · j/k scroll · Ctrl+d/u page · g/G top/bottom · Enter open link · o browser · y/Y copy · r refresh · Esc back"
+                }
+            };
+            app.toast = Some(Toast {
+                message: msg.to_string(),
+                level: ToastLevel::Info,
+            });
+            return Vec::new();
+        }
+        _ => {}
+    }
+
+    match app.active_screen() {
+        Screen::List => apply_list_action(app, action),
+        Screen::Detail(_) => apply_detail_action(app, action),
+    }
+}
+
+fn apply_list_action(app: &mut App, action: Action) -> Vec<Effect> {
+    match action {
         Action::MoveDown => {
             move_selection(&mut app.list, 1);
-            maybe_paginate(&mut app.list)
+            let mut effects = maybe_paginate(&mut app.list);
+            effects.extend(maybe_fetch_preview(app));
+            effects
         }
         Action::MoveUp => {
             move_selection(&mut app.list, -1);
-            Vec::new()
+            maybe_fetch_preview(app)
         }
         Action::PageDown => {
             move_selection(&mut app.list, PAGE_JUMP_ROWS as isize);
-            maybe_paginate(&mut app.list)
+            let mut effects = maybe_paginate(&mut app.list);
+            effects.extend(maybe_fetch_preview(app));
+            effects
         }
         Action::PageUp => {
             move_selection(&mut app.list, -(PAGE_JUMP_ROWS as isize));
-            Vec::new()
+            maybe_fetch_preview(app)
         }
         Action::JumpTop => {
             app.list.selected = 0;
-            Vec::new()
+            maybe_fetch_preview(app)
         }
         Action::JumpBottom => {
             if !app.list.filtered_indices.is_empty() {
                 app.list.selected = app.list.filtered_indices.len() - 1;
             }
-            maybe_paginate(&mut app.list)
+            let mut effects = maybe_paginate(&mut app.list);
+            effects.extend(maybe_fetch_preview(app));
+            effects
         }
         Action::OpenSelected => {
-            if let Some(issue) = app.list.selected_issue() {
-                let key = issue.key.clone();
-                app.screens.push(Screen::Detail { key });
+            if let Some(issue) = app.list.selected_issue().cloned() {
+                push_detail_screen(app, issue.key.clone(), Some(issue))
+            } else {
+                Vec::new()
             }
-            Vec::new()
         }
         Action::SelectFilter(idx) => {
             if let Some(filter) = app.list.filters.get(idx) {
@@ -614,21 +894,227 @@ fn apply_action(app: &mut App, action: Action) -> Vec<Effect> {
             Vec::new()
         }
         Action::Refresh => vec![start_fresh_search(&mut app.list)],
-        Action::OpenPalette => {
-            app.toast = Some(Toast {
-                message: "Command palette will be enabled in M6.".to_string(),
-                level: ToastLevel::Info,
-            });
+        _ => Vec::new(),
+    }
+}
+
+fn apply_detail_action(app: &mut App, action: Action) -> Vec<Effect> {
+    // Handle actions that push onto `app.screens` separately to avoid overlapping borrows.
+    if action == Action::OpenSelected {
+        let target_key = match app.active_screen() {
+            Screen::Detail(detail) if detail.tab == DetailTab::Links => {
+                detail.selected_link().map(|item| item.target)
+            }
+            _ => None,
+        };
+        if let Some(stub) = target_key {
+            let seed = Issue {
+                key: stub.key.clone(),
+                summary: stub.summary,
+                issue_type: stub.issue_type,
+                status: stub.status,
+                status_category: stub.status_category,
+                ..Issue::default()
+            };
+            return push_detail_screen(app, stub.key, Some(seed));
+        }
+        return Vec::new();
+    }
+
+    if action == Action::Refresh {
+        app.next_detail_seq = app.next_detail_seq.saturating_add(1);
+        let seq = app.next_detail_seq;
+        if let Some(Screen::Detail(detail)) = app.screens.last_mut() {
+            detail.seq = seq;
+            detail.loading = true;
+            detail.error = None;
+            let key = detail.key.clone();
+            return vec![Effect::FetchIssue { seq, key }];
+        }
+        return Vec::new();
+    }
+
+    let Some(Screen::Detail(detail)) = app.screens.last_mut() else {
+        return Vec::new();
+    };
+
+    match action {
+        Action::SelectDetailTab(idx) => {
+            if let Some(tab) = DetailTab::from_index(idx) {
+                detail.tab = tab;
+                return maybe_load_comments_on_tab_open(detail);
+            }
             Vec::new()
         }
-        Action::ToggleHelp => {
-            app.toast = Some(Toast {
-                message: "Keys: j/k move · Enter open · 1-9 filters · J edit JQL · / fuzzy · r refresh · q quit".to_string(),
-                level: ToastLevel::Info,
-            });
+        Action::NextTab => {
+            detail.tab = detail.tab.next();
+            maybe_load_comments_on_tab_open(detail)
+        }
+        Action::PrevTab => {
+            detail.tab = detail.tab.prev();
+            maybe_load_comments_on_tab_open(detail)
+        }
+        Action::MoveDown => scroll_or_select_detail(detail, 1),
+        Action::MoveUp => scroll_or_select_detail(detail, -1),
+        Action::PageDown => scroll_or_select_detail(detail, PAGE_JUMP_ROWS as isize),
+        Action::PageUp => scroll_or_select_detail(detail, -(PAGE_JUMP_ROWS as isize)),
+        Action::JumpTop => {
+            match detail.tab {
+                DetailTab::Overview => detail.overview_scroll = 0,
+                DetailTab::Comments => detail.comments_scroll = 0,
+                DetailTab::Attachments => detail.attachment_selected = 0,
+                DetailTab::Links => detail.link_selected = 0,
+            }
+            Vec::new()
+        }
+        Action::JumpBottom => {
+            match detail.tab {
+                DetailTab::Overview => detail.overview_scroll = usize::MAX,
+                DetailTab::Comments => {
+                    detail.comments_scroll = usize::MAX;
+                    return maybe_paginate_comments(detail);
+                }
+                DetailTab::Attachments => {
+                    let len = detail.issue.as_ref().map_or(0, |i| i.attachments.len());
+                    detail.attachment_selected = len.saturating_sub(1);
+                }
+                DetailTab::Links => {
+                    let len = detail.navigable_links().len();
+                    detail.link_selected = len.saturating_sub(1);
+                }
+            }
+            Vec::new()
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn push_detail_screen(app: &mut App, key: String, fallback_seed: Option<Issue>) -> Vec<Effect> {
+    app.next_detail_seq = app.next_detail_seq.saturating_add(1);
+    let seq = app.next_detail_seq;
+
+    let cached = app.issue_cache.get(&key).cloned();
+    let (seed, full_loaded) = match cached {
+        Some(full) => (Some(full), true),
+        None => (fallback_seed, false),
+    };
+
+    app.screens.push(Screen::Detail(Box::new(DetailState::new(
+        key.clone(),
+        seed,
+        full_loaded,
+        seq,
+    ))));
+
+    if full_loaded {
+        Vec::new()
+    } else {
+        vec![Effect::FetchIssue { seq, key }]
+    }
+}
+
+fn scroll_or_select_detail(detail: &mut DetailState, delta: isize) -> Vec<Effect> {
+    match detail.tab {
+        DetailTab::Overview => {
+            apply_scroll_delta(&mut detail.overview_scroll, delta);
+            Vec::new()
+        }
+        DetailTab::Comments => {
+            apply_scroll_delta(&mut detail.comments_scroll, delta);
+            if delta > 0 {
+                maybe_paginate_comments(detail)
+            } else {
+                Vec::new()
+            }
+        }
+        DetailTab::Attachments => {
+            let len = detail.issue.as_ref().map_or(0, |i| i.attachments.len());
+            if len == 0 {
+                detail.attachment_selected = 0;
+            } else {
+                detail.attachment_selected = (detail.attachment_selected as isize + delta)
+                    .clamp(0, (len - 1) as isize)
+                    as usize;
+            }
+            Vec::new()
+        }
+        DetailTab::Links => {
+            let len = detail.navigable_links().len();
+            if len == 0 {
+                detail.link_selected = 0;
+            } else {
+                detail.link_selected =
+                    (detail.link_selected as isize + delta).clamp(0, (len - 1) as isize) as usize;
+            }
             Vec::new()
         }
     }
+}
+
+fn apply_scroll_delta(offset: &mut usize, delta: isize) {
+    if delta >= 0 {
+        *offset = offset.saturating_add(delta as usize);
+    } else {
+        let step = delta.unsigned_abs();
+        if *offset == usize::MAX {
+            // Coming back up from a bottom-snap sentinel: step back conservatively.
+            *offset = 0;
+        } else {
+            *offset = offset.saturating_sub(step);
+        }
+    }
+}
+
+fn maybe_load_comments_on_tab_open(detail: &mut DetailState) -> Vec<Effect> {
+    if detail.tab != DetailTab::Comments || detail.comments_loading {
+        return Vec::new();
+    }
+    let expected = detail.effective_comment_count();
+    if detail.comments.is_empty() && expected > 0 {
+        detail.comments_loading = true;
+        return vec![Effect::FetchComments {
+            seq: detail.seq,
+            key: detail.key.clone(),
+            cursor: None,
+            append: false,
+        }];
+    }
+    Vec::new()
+}
+
+fn maybe_paginate_comments(detail: &mut DetailState) -> Vec<Effect> {
+    if detail.comments_loading {
+        return Vec::new();
+    }
+    if let Some(cursor) = detail.comments_next.clone() {
+        detail.comments_loading = true;
+        return vec![Effect::FetchComments {
+            seq: detail.seq,
+            key: detail.key.clone(),
+            cursor: Some(cursor),
+            append: true,
+        }];
+    }
+    Vec::new()
+}
+
+fn maybe_fetch_preview(app: &mut App) -> Vec<Effect> {
+    if !matches!(app.active_screen(), Screen::List) {
+        return Vec::new();
+    }
+    if app.terminal_size.0 < app.config.ui.preview_min_width {
+        return Vec::new();
+    }
+    let Some(key) = app.list.selected_issue().map(|i| i.key.clone()) else {
+        return Vec::new();
+    };
+    if app.issue_cache.contains_key(&key)
+        || app.preview_loading_key.as_deref() == Some(key.as_str())
+    {
+        return Vec::new();
+    }
+    app.preview_loading_key = Some(key.clone());
+    vec![Effect::FetchPreview { key }]
 }
 
 fn start_fresh_search(list: &mut ListState) -> Effect {
@@ -812,17 +1298,19 @@ mod tests {
         app.list.issues = sample_issues();
         app.list.recompute_fuzzy();
 
-        // Enter pushes Detail screen; Esc pops back to List; q quits at root.
-        update(
+        // Enter pushes Detail screen and emits FetchIssue; Esc pops back to List; q quits at root.
+        let open_effects = update(
             &mut app,
             Msg::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
         );
-        assert_eq!(
+        assert!(matches!(
             app.active_screen(),
-            &Screen::Detail {
-                key: "PROJ-1042".into()
-            }
-        );
+            Screen::Detail(d) if d.key == "PROJ-1042"
+        ));
+        assert!(matches!(
+            open_effects.as_slice(),
+            [Effect::FetchIssue { key, .. }] if key == "PROJ-1042"
+        ));
         update(
             &mut app,
             Msg::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),

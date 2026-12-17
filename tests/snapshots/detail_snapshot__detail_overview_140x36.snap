@@ -1,0 +1,40 @@
+---
+source: tests/detail_snapshot.rs
+expression: rendered
+---
+  JIRA   ▸ PROJ ▸ Current sprint ▸ PROJ-1042                                                      :cmd  Ctrl+P palette  │  @minh  │  ? help
+  ● 1 Overview    2 Comments (3)    3 Attachments (3)    4 Links & Subtasks (4)                          Tab / [ ] switch tabs  ·  Esc back
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ ● PROJ-1042  Sửa lỗi hiển thị danh sách khi tên dài có dấu                                                                   In Progress │
+│ Type: Bug    Priority: ▲ High    Assignee: Minh Pham (@minh)    Reporter: Alice Nguyen (@alice)    Sprint: Sprint 24                     │
+│ Components: frontend, ui-table   │   Epic/Parent: ◈ PROJ-980 · UX Polish Q4   │   Updated: 12m ago   │   Labels: vi-i18n, regression     │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ Description & Activity ─────────────────────── j/k scroll (1/21) · o browser · y/Y copy ╮╭ Attachments (3) ─────────────────────── 3 tab ╮
+│ ## Root Cause & Repro 🐛                                                                 ││ ▸ 1. screenshot.png                           │
+│                                                                                         ││     IMG · 248 KB · Alice Nguyen (2h)          │
+│ Long Vietnamese titles like Khách sạn Sài Gòn — Đà Nẵng with diacritics break           ││   2. mobile-overflow.png                      │
+│ `flex-shrink: 0` column bounds. Target milestone: 2025-12-18 [BLOCKER]                  ││     IMG · 192 KB · Lan Tran (45m)             │
+│                                                                                         ││   3. api-trace.har                            │
+│ • Confirmed on Chrome 131 (1280x720) & Mobile Safari 18 (390px)                         ││     application/json · 84 KB · Bob Wilson (…  │
+│   1. Open booking table with Tiếng Việt có dấu                                          ││                                               │
+│   2. Resize viewport to 390px — action buttons clip off-screen                          ││                                               │
+│ • Spec: UI Table Grid Guidelines (https://docs.example.internal/ui/table-grid) — cc     ││                                               │
+│   @alice @lan                                                                           ││                                               │
+│                                                                                         ││                                               │
+│ │ css                                                                                   │╰───────────────────────────────────────────────╯
+│ │ .cell-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; }              │╭ Subtasks & Linked Issues (4) ────────── 4 tab ╮
+│ │ .cell-meta  { flex-shrink: 0; white-space: nowrap; }                                  ││ Parent       PROJ-980  In Progress            │
+│                                                                                         ││   UX Polish Q4                                │
+│ Browser    │ Viewport │ Result  │ Notes                                                 ││ ············································  │
+│ ───────────┼──────────┼─────────┼──────────────────────────────────────────────         ││ Subtask      PROJ-1043  Done                  │
+│ Chrome 131 │ 1280x720 │ Overlap │ Khách sạn Hương Sen pushes Guest col +42px 🚀          ││   Thêm unit test cho Unicode truncate helper  │
+│ Safari 18  │ 390x844  │ Clipped │ cc @lan verify staging build                          ││ ············································  │
+│                                                                                         ││ Subtask      PROJ-1044  In Progress           │
+│ ╭─ WARNING ───────────────────────────────────────────────────────────────────────────╮ ││   Verify table layout at 1280px & 390px       │
+│ │ Verify both NFC and NFD Vietnamese diacritics before merging.                       │ ││ ············································  │
+│ ╰─────────────────────────────────────────────────────────────────────────────────────╯ ││ Blocks       PROJ-1045  Ready for staging     │
+│                                                                                         ││   Cập nhật bộ lọc tìm kiếm theo ngày nhận p…  │
+│ ▎ Every table cell must honour min-width: 0 inside flex rows.                           ││                                               │
+╰─────────────────────────────────────────────────────────────────────────────────────────╯╰───────────────────────────────────────────────╯
+ 1-4/Tab tabs  j/k scroll  Enter open link  o browser  y/Y copy key/url  r refresh  Esc back                      [PAGE: DETAIL · OVERVIEW]

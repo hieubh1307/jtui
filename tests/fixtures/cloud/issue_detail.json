@@ -1,0 +1,399 @@
+{
+  "id": "10042",
+  "key": "PROJ-1042",
+  "fields": {
+    "summary": "Sửa lỗi hiển thị danh sách khi tên dài có dấu",
+    "issuetype": { "name": "Bug" },
+    "status": {
+      "name": "In Progress",
+      "statusCategory": { "key": "indeterminate" }
+    },
+    "priority": { "name": "High" },
+    "assignee": {
+      "accountId": "5b10ac8d82e05b22cc7d4ef5",
+      "displayName": "Minh Pham",
+      "emailAddress": "minh@example.com",
+      "active": true
+    },
+    "reporter": {
+      "accountId": "5b10a2844c20165700ede21g",
+      "displayName": "Alice Nguyen",
+      "emailAddress": "alice@example.com",
+      "active": true
+    },
+    "updated": "2026-12-17T10:08:00.000+0700",
+    "created": "2026-12-16T08:15:00.000+0700",
+    "labels": ["vi-i18n", "regression"],
+    "components": [{ "name": "frontend" }, { "name": "ui-table" }],
+    "sprint": [
+      { "id": 24, "name": "Sprint 24", "state": "active" }
+    ],
+    "parent": {
+      "key": "PROJ-980",
+      "fields": {
+        "summary": "UX Polish Q4",
+        "issuetype": { "name": "Epic" },
+        "status": {
+          "name": "In Progress",
+          "statusCategory": { "key": "indeterminate" }
+        }
+      }
+    },
+    "subtasks": [
+      {
+        "key": "PROJ-1043",
+        "fields": {
+          "summary": "Thêm unit test cho Unicode truncate helper",
+          "issuetype": { "name": "Sub-task" },
+          "status": {
+            "name": "Done",
+            "statusCategory": { "key": "done" }
+          }
+        }
+      },
+      {
+        "key": "PROJ-1044",
+        "fields": {
+          "summary": "Verify table layout at 1280px & 390px",
+          "issuetype": { "name": "Sub-task" },
+          "status": {
+            "name": "In Progress",
+            "statusCategory": { "key": "indeterminate" }
+          }
+        }
+      }
+    ],
+    "issuelinks": [
+      {
+        "type": {
+          "name": "Blocks",
+          "inward": "Is blocked by",
+          "outward": "Blocks"
+        },
+        "outwardIssue": {
+          "key": "PROJ-1045",
+          "fields": {
+            "summary": "Cập nhật bộ lọc tìm kiếm theo ngày nhận phòng",
+            "issuetype": { "name": "Task" },
+            "status": {
+              "name": "Ready for staging",
+              "statusCategory": { "key": "indeterminate" }
+            }
+          }
+        }
+      }
+    ],
+    "attachment": [
+      {
+        "id": "att-101",
+        "filename": "screenshot.png",
+        "mimeType": "image/png",
+        "size": 253952,
+        "content": "https://example-site.atlassian.net/rest/api/3/attachment/content/att-101",
+        "author": {
+          "accountId": "5b10a2844c20165700ede21g",
+          "displayName": "Alice Nguyen",
+          "emailAddress": "alice@example.com",
+          "active": true
+        },
+        "created": "2026-12-17T08:20:00.000+0700"
+      },
+      {
+        "id": "att-102",
+        "filename": "mobile-overflow.png",
+        "mimeType": "image/png",
+        "size": 196608,
+        "content": "https://example-site.atlassian.net/rest/api/3/attachment/content/att-102",
+        "author": {
+          "accountId": "5b10ac8d82e05b22cc7d4ef9",
+          "displayName": "Lan Tran",
+          "emailAddress": "lan@example.com",
+          "active": true
+        },
+        "created": "2026-12-17T09:35:00.000+0700"
+      },
+      {
+        "id": "att-103",
+        "filename": "api-trace.har",
+        "mimeType": "application/json",
+        "size": 86016,
+        "content": "https://example-site.atlassian.net/rest/api/3/attachment/content/att-103",
+        "author": {
+          "accountId": "5b10ac8d82e05b22cc7d4ef8",
+          "displayName": "Bob Wilson",
+          "emailAddress": "bob@example.com",
+          "active": true
+        },
+        "created": "2026-12-17T09:20:00.000+0700"
+      }
+    ],
+    "description": {
+      "version": 1,
+      "type": "doc",
+      "content": [
+        {
+          "type": "heading",
+          "attrs": { "level": 2 },
+          "content": [
+            { "type": "text", "text": "Root Cause & Repro " },
+            { "type": "emoji", "attrs": { "shortName": ":bug:", "text": "🐛" } }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            { "type": "text", "text": "Long Vietnamese titles like " },
+            { "type": "text", "text": "Khách sạn Sài Gòn — Đà Nẵng", "marks": [{ "type": "strong" }] },
+            { "type": "text", "text": " with diacritics break " },
+            { "type": "text", "text": "flex-shrink: 0", "marks": [{ "type": "code" }] },
+            { "type": "text", "text": " column bounds. Target milestone: " },
+            { "type": "date", "attrs": { "timestamp": "1766016000000" } },
+            { "type": "text", "text": " " },
+            { "type": "status", "attrs": { "text": "BLOCKER", "color": "red" } }
+          ]
+        },
+        {
+          "type": "bulletList",
+          "content": [
+            {
+              "type": "listItem",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    { "type": "text", "text": "Confirmed on Chrome 131 (1280x720) & Mobile Safari 18 (390px)" }
+                  ]
+                },
+                {
+                  "type": "orderedList",
+                  "attrs": { "order": 1 },
+                  "content": [
+                    {
+                      "type": "listItem",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            { "type": "text", "text": "Open booking table with " },
+                            { "type": "text", "text": "Tiếng Việt có dấu", "marks": [{ "type": "em" }] }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "listItem",
+                      "content": [
+                        {
+                          "type": "paragraph",
+                          "content": [
+                            { "type": "text", "text": "Resize viewport to 390px — action buttons clip off-screen" }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    { "type": "text", "text": "Spec: " },
+                    {
+                      "type": "text",
+                      "text": "UI Table Grid Guidelines",
+                      "marks": [
+                        { "type": "link", "attrs": { "href": "https://docs.example.internal/ui/table-grid" } }
+                      ]
+                    },
+                    { "type": "text", "text": " — cc " },
+                    { "type": "mention", "attrs": { "id": "5b10a2844c20165700ede21g", "text": "@alice" } },
+                    { "type": "text", "text": " " },
+                    { "type": "mention", "attrs": { "id": "5b10ac8d82e05b22cc7d4ef9", "text": "@lan" } }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "codeBlock",
+          "attrs": { "language": "css" },
+          "content": [
+            {
+              "type": "text",
+              "text": ".cell-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; }\n.cell-meta  { flex-shrink: 0; white-space: nowrap; }"
+            }
+          ]
+        },
+        {
+          "type": "table",
+          "content": [
+            {
+              "type": "tableRow",
+              "content": [
+                { "type": "tableHeader", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Browser" }] }] },
+                { "type": "tableHeader", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Viewport" }] }] },
+                { "type": "tableHeader", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Result" }] }] },
+                { "type": "tableHeader", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Notes" }] }] }
+              ]
+            },
+            {
+              "type": "tableRow",
+              "content": [
+                { "type": "tableCell", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Chrome 131" }] }] },
+                { "type": "tableCell", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "1280x720" }] }] },
+                { "type": "tableCell", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Overlap" }] }] },
+                { "type": "tableCell", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Khách sạn Hương Sen pushes Guest col +42px 🚀" }] }] }
+              ]
+            },
+            {
+              "type": "tableRow",
+              "content": [
+                { "type": "tableCell", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Safari 18" }] }] },
+                { "type": "tableCell", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "390x844" }] }] },
+                { "type": "tableCell", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Clipped" }] }] },
+                { "type": "tableCell", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "cc " }, { "type": "mention", "attrs": { "id": "acc-lan", "text": "@lan" } }, { "type": "text", "text": " verify staging build" }] }] }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "panel",
+          "attrs": { "panelType": "warning" },
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                { "type": "text", "text": "Verify both NFC and NFD Vietnamese diacritics before merging." }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "blockquote",
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                { "type": "text", "text": "Every table cell must honour min-width: 0 inside flex rows." }
+              ]
+            }
+          ]
+        },
+        { "type": "rule" },
+        {
+          "type": "mediaSingle",
+          "content": [
+            {
+              "type": "media",
+              "attrs": {
+                "id": "media-uuid-0001",
+                "type": "file",
+                "alt": "screenshot.png",
+                "width": 1280,
+                "height": 720
+              }
+            }
+          ]
+        },
+        {
+          "type": "customEmbeddedDiagram",
+          "content": [
+            { "type": "text", "text": "Booking grid sequence chart" }
+          ]
+        }
+      ]
+    },
+    "comment": {
+      "total": 3,
+      "comments": [
+        {
+          "id": "c-201",
+          "author": {
+            "accountId": "5b10a2844c20165700ede21g",
+            "displayName": "Alice Nguyen",
+            "emailAddress": "alice@example.com",
+            "active": true
+          },
+          "created": "2026-12-17T08:20:00.000+0700",
+          "body": {
+            "version": 1,
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  { "type": "text", "text": "Reproduced on staging with " },
+                  { "type": "mention", "attrs": { "id": "acc-bob", "text": "@bob" } },
+                  { "type": "text", "text": " — flex-shrink is missing on .cell-meta." }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "c-202",
+          "author": {
+            "accountId": "5b10ac8d82e05b22cc7d4ef9",
+            "displayName": "Lan Tran",
+            "emailAddress": "lan@example.com",
+            "active": true
+          },
+          "created": "2026-12-17T09:35:00.000+0700",
+          "body": {
+            "version": 1,
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  { "type": "text", "text": "Clipped on iPhone 15 Safari too — see capture below:" }
+                ]
+              },
+              {
+                "type": "mediaSingle",
+                "content": [
+                  {
+                    "type": "media",
+                    "attrs": {
+                      "id": "media-uuid-0002",
+                      "alt": "mobile-overflow.png",
+                      "width": 750,
+                      "height": 1334
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "id": "c-203",
+          "author": {
+            "accountId": "5b10ac8d82e05b22cc7d4ef5",
+            "displayName": "Minh Pham",
+            "emailAddress": "minh@example.com",
+            "active": true
+          },
+          "created": "2026-12-17T10:08:00.000+0700",
+          "body": {
+            "version": 1,
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph",
+                "content": [
+                  { "type": "text", "text": "Fix PR #418 is merged to staging. Ready for verification." }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

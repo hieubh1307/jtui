@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::io;
+use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -19,7 +20,7 @@ use tokio::sync::mpsc;
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::EnvFilter;
 
-use crate::app::{App, Effect, Msg, update};
+use crate::app::{App, Effect, Msg, Toast, ToastLevel, update};
 use crate::backend::{DEFAULT_LIST_FIELDS, JiraBackend};
 use crate::config::default_log_dir;
 use crate::ui;
@@ -90,6 +91,10 @@ pub async fn run_tui(mut app: App, backend: Arc<dyn JiraBackend>) -> Result<()> 
     let term_backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(term_backend)?;
     terminal.clear()?;
+
+    if let Ok(size) = terminal.size() {
+        app.terminal_size = (size.width, size.height);
+    }
 
     let (tx, mut rx) = mpsc::unbounded_channel::<Msg>();
     let mut events = EventStream::new();
@@ -209,7 +214,100 @@ fn spawn_effects(
                         result,
                     });
                 }
+                Effect::FetchIssue { seq, key } => {
+                    let result = backend.issue(&key).await.map_err(|e| e.to_string());
+                    let _ = tx.send(Msg::IssueLoaded { seq, key, result });
+                }
+                Effect::FetchComments {
+                    seq,
+                    key,
+                    cursor,
+                    append,
+                } => {
+                    let result = backend
+                        .comments(&key, cursor.as_ref())
+                        .await
+                        .map_err(|e| e.to_string());
+                    let _ = tx.send(Msg::CommentsLoaded {
+                        seq,
+                        key,
+                        append,
+                        result,
+                    });
+                }
+                Effect::FetchPreview { key } => {
+                    let result = backend.issue(&key).await.map_err(|e| e.to_string());
+                    let _ = tx.send(Msg::PreviewLoaded { key, result });
+                }
+                Effect::OpenBrowser { url, key } => {
+                    let toast =
+                        tokio::task::spawn_blocking(move || open_url_in_browser(&url, &key))
+                            .await
+                            .unwrap_or_else(|err| Toast {
+                                message: format!("Browser task failed: {err}"),
+                                level: ToastLevel::Error,
+                            });
+                    let _ = tx.send(Msg::ActionFeedback(toast));
+                }
+                Effect::CopyToClipboard { label, text } => {
+                    let toast =
+                        tokio::task::spawn_blocking(move || copy_to_clipboard(label, &text))
+                            .await
+                            .unwrap_or_else(|err| Toast {
+                                message: format!("Clipboard task failed: {err}"),
+                                level: ToastLevel::Error,
+                            });
+                    let _ = tx.send(Msg::ActionFeedback(toast));
+                }
             }
         });
+    }
+}
+
+fn open_url_in_browser(url: &str, key: &str) -> Toast {
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        return Toast {
+            message: format!("Cannot open non-HTTP URL for {key}"),
+            level: ToastLevel::Error,
+        };
+    }
+
+    #[cfg(target_os = "macos")]
+    let spawn_result = Command::new("open").arg(url).spawn();
+
+    #[cfg(target_os = "linux")]
+    let spawn_result = Command::new("xdg-open").arg(url).spawn();
+
+    #[cfg(target_os = "windows")]
+    let spawn_result = Command::new("cmd").args(["/C", "start", "", url]).spawn();
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    let spawn_result: io::Result<std::process::Child> = Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "unsupported platform for browser launch",
+    ));
+
+    match spawn_result {
+        Ok(_) => Toast {
+            message: format!("Opened {key} in browser"),
+            level: ToastLevel::Info,
+        },
+        Err(err) => Toast {
+            message: format!("Failed to open browser: {err}"),
+            level: ToastLevel::Error,
+        },
+    }
+}
+
+fn copy_to_clipboard(label: &'static str, text: &str) -> Toast {
+    match arboard::Clipboard::new().and_then(|mut cb| cb.set_text(text.to_string())) {
+        Ok(()) => Toast {
+            message: format!("Copied {label}: {text}"),
+            level: ToastLevel::Info,
+        },
+        Err(err) => Toast {
+            message: format!("Clipboard unavailable ({label}): {err}"),
+            level: ToastLevel::Error,
+        },
     }
 }

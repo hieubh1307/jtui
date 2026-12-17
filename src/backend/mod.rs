@@ -18,9 +18,10 @@ use crate::backend::cloud::CloudBackend;
 use crate::backend::dc::DcBackend;
 use crate::backend::http::{AuthScheme, HttpClient, HttpClientConfig};
 use crate::config::{DeploymentMode, ProfileConfig, SecretString};
+use crate::doc::{adf, wiki};
 use crate::domain::{
-    Attachment, Comment, CommentPage, ComposedBody, DeploymentType, FieldMeta, Issue, PageCursor,
-    SearchPage, ServerInfo, StatusCategory, Transition, User,
+    Attachment, Comment, CommentPage, ComposedBody, DeploymentType, Doc, FieldMeta, Issue,
+    IssueLink, IssueStub, PageCursor, SearchPage, ServerInfo, StatusCategory, Transition, User,
 };
 
 /// Default Jira fields requested when loading the issue list screen.
@@ -40,8 +41,31 @@ pub const DEFAULT_LIST_FIELDS: &[&str] = &[
     "attachment",
 ];
 
+/// Default Jira fields requested when loading a single issue detail view.
+pub const DEFAULT_DETAIL_FIELDS: &[&str] = &[
+    "summary",
+    "description",
+    "issuetype",
+    "status",
+    "priority",
+    "assignee",
+    "reporter",
+    "updated",
+    "created",
+    "labels",
+    "components",
+    "parent",
+    "subtasks",
+    "issuelinks",
+    "comment",
+    "attachment",
+];
+
 /// Default page size for issue search requests.
 pub const DEFAULT_PAGE_SIZE: u32 = 50;
+
+/// Default page size for issue comment pagination requests.
+pub const DEFAULT_COMMENTS_PAGE_SIZE: u32 = 50;
 
 /// Errors produced by Jira backend implementations.
 #[derive(Debug, Error)]
@@ -321,22 +345,187 @@ pub(crate) struct RawStatus {
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
-pub(crate) struct RawParentFields {
+pub(crate) struct RawStubFields {
     pub summary: String,
+    pub issuetype: Option<RawNamed>,
+    pub status: Option<RawStatus>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
-pub(crate) struct RawParent {
+pub(crate) struct RawIssueStub {
     pub key: String,
-    pub fields: RawParentFields,
+    pub fields: RawStubFields,
+}
+
+impl RawIssueStub {
+    pub(crate) fn into_domain(self) -> IssueStub {
+        let status = self
+            .fields
+            .status
+            .as_ref()
+            .map(|s| s.name.clone())
+            .unwrap_or_default();
+        let cat_key = self
+            .fields
+            .status
+            .as_ref()
+            .and_then(|s| s.status_category.as_ref())
+            .map(|c| c.key.as_str());
+        let status_category = StatusCategory::from_jira(cat_key, &status);
+
+        IssueStub {
+            key: self.key,
+            summary: self.fields.summary,
+            issue_type: self
+                .fields
+                .issuetype
+                .map(|t| t.name)
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| "Issue".to_string()),
+            status,
+            status_category,
+        }
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
+pub(crate) struct RawIssueLinkType {
+    pub name: String,
+    pub inward: String,
+    pub outward: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct RawIssueLink {
+    #[serde(rename = "type")]
+    pub link_type: RawIssueLinkType,
+    pub inward_issue: Option<RawIssueStub>,
+    pub outward_issue: Option<RawIssueStub>,
+}
+
+impl RawIssueLink {
+    pub(crate) fn into_domain(self) -> Option<IssueLink> {
+        if let Some(outward) = self.outward_issue {
+            let relation = if !self.link_type.outward.is_empty() {
+                self.link_type.outward
+            } else if !self.link_type.name.is_empty() {
+                self.link_type.name
+            } else {
+                "Relates to".to_string()
+            };
+            return Some(IssueLink {
+                relation,
+                target: outward.into_domain(),
+            });
+        }
+        if let Some(inward) = self.inward_issue {
+            let relation = if !self.link_type.inward.is_empty() {
+                self.link_type.inward
+            } else if !self.link_type.name.is_empty() {
+                self.link_type.name
+            } else {
+                "Related from".to_string()
+            };
+            return Some(IssueLink {
+                relation,
+                target: inward.into_domain(),
+            });
+        }
+        None
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct RawComment {
+    pub id: String,
+    pub author: Option<RawUser>,
+    pub body: serde_json::Value,
+    pub created: Option<String>,
+    pub updated: Option<String>,
+}
+
+impl RawComment {
+    pub(crate) fn into_domain(self, cloud: bool) -> Comment {
+        Comment {
+            id: self.id,
+            author: self.author.map(|u| u.into_domain(cloud)),
+            body: parse_rich_text(&self.body, cloud),
+            created: self.created,
+            updated: self.updated,
+        }
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub(crate) struct RawCommentContainer {
     pub total: usize,
-    pub comments: Vec<serde_json::Value>,
+    pub comments: Vec<RawComment>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct RawCommentsResponse {
+    pub start_at: u32,
+    pub max_results: u32,
+    pub total: u32,
+    pub comments: Vec<RawComment>,
+}
+
+impl RawCommentsResponse {
+    pub(crate) fn into_domain(self, cloud: bool, requested_max: u32) -> CommentPage {
+        let comments: Vec<Comment> = self
+            .comments
+            .into_iter()
+            .map(|c| c.into_domain(cloud))
+            .collect();
+        let next_start = self.start_at.saturating_add(comments.len() as u32);
+        let page_size = if self.max_results > 0 {
+            self.max_results
+        } else {
+            requested_max.max(1)
+        };
+        let next = if comments.is_empty() || next_start >= self.total {
+            None
+        } else {
+            Some(PageCursor::Offset {
+                start_at: next_start,
+                max_results: page_size,
+            })
+        };
+        CommentPage {
+            comments,
+            next,
+            total: Some(self.total),
+        }
+    }
+}
+
+pub(crate) fn parse_rich_text(value: &serde_json::Value, cloud: bool) -> Doc {
+    if value.is_null() {
+        return Doc::default();
+    }
+    if cloud {
+        adf::parse_adf(value)
+    } else if let Some(raw) = value.as_str() {
+        wiki::parse_wiki(raw)
+    } else {
+        adf::parse_adf(value)
+    }
+}
+
+pub(crate) fn comment_page_params(page: Option<&PageCursor>) -> (u32, u32) {
+    match page {
+        Some(PageCursor::Offset {
+            start_at,
+            max_results,
+        }) => (*start_at, (*max_results).max(1)),
+        _ => (0, DEFAULT_COMMENTS_PAGE_SIZE),
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -355,6 +544,7 @@ pub(crate) struct RawAttachment {
 #[serde(default)]
 pub(crate) struct RawIssueFields {
     pub summary: String,
+    pub description: serde_json::Value,
     pub issuetype: Option<RawNamed>,
     pub status: Option<RawStatus>,
     pub priority: Option<RawNamed>,
@@ -364,9 +554,12 @@ pub(crate) struct RawIssueFields {
     pub created: Option<String>,
     pub labels: Vec<String>,
     pub components: Vec<RawNamed>,
-    pub parent: Option<RawParent>,
+    pub parent: Option<RawIssueStub>,
+    pub subtasks: Vec<RawIssueStub>,
+    pub issuelinks: Vec<RawIssueLink>,
     pub comment: Option<RawCommentContainer>,
     pub attachment: Vec<RawAttachment>,
+    pub sprint: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -410,20 +603,45 @@ impl RawIssue {
         let image_count = attachments.iter().filter(|a| a.is_image()).count();
         let attachment_count = attachments.len();
 
-        let comment_count = self
-            .fields
-            .comment
-            .as_ref()
-            .map(|c| c.total.max(c.comments.len()))
-            .unwrap_or(0);
-
-        let (epic_key, epic_summary) = match self.fields.parent {
-            Some(parent) => (
-                (!parent.key.is_empty()).then_some(parent.key),
-                (!parent.fields.summary.is_empty()).then_some(parent.fields.summary),
-            ),
-            None => (None, None),
+        let (comment_count, comments) = match self.fields.comment {
+            Some(c) => {
+                let total = c.total.max(c.comments.len());
+                let parsed: Vec<Comment> = c
+                    .comments
+                    .into_iter()
+                    .map(|raw| raw.into_domain(cloud))
+                    .collect();
+                (total, parsed)
+            }
+            None => (0, Vec::new()),
         };
+
+        let parent_stub = self
+            .fields
+            .parent
+            .map(RawIssueStub::into_domain)
+            .filter(|p| !p.key.is_empty());
+        let epic_key = parent_stub.as_ref().map(|p| p.key.clone());
+        let epic_summary = parent_stub
+            .as_ref()
+            .map(|p| p.summary.clone())
+            .filter(|s| !s.is_empty());
+
+        let description = parse_rich_text(&self.fields.description, cloud);
+        let subtasks: Vec<IssueStub> = self
+            .fields
+            .subtasks
+            .into_iter()
+            .map(RawIssueStub::into_domain)
+            .filter(|s| !s.key.is_empty())
+            .collect();
+        let links: Vec<IssueLink> = self
+            .fields
+            .issuelinks
+            .into_iter()
+            .filter_map(RawIssueLink::into_domain)
+            .collect();
+        let sprint = self.fields.sprint.as_ref().and_then(extract_sprint_name);
 
         Issue {
             key: self.key,
@@ -455,15 +673,40 @@ impl RawIssue {
                 .collect(),
             epic_key,
             epic_summary,
-            sprint: None,
+            parent: parent_stub,
+            sprint,
             comment_count,
             image_count,
             attachment_count,
-            description: Default::default(),
-            comments: Vec::new(),
+            description,
+            comments,
             attachments,
-            subtasks: Vec::new(),
-            links: Vec::new(),
+            subtasks,
+            links,
         }
     }
+}
+
+fn extract_sprint_name(value: &serde_json::Value) -> Option<String> {
+    if let Some(name) = value.as_str() {
+        return (!name.trim().is_empty()).then(|| name.trim().to_string());
+    }
+    if let Some(obj) = value.as_object() {
+        return obj
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+    }
+    if let Some(arr) = value.as_array() {
+        // Prefer an active sprint, falling back to the last sprint entry.
+        let active = arr.iter().find(|v| {
+            v.get("state")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|s| s.eq_ignore_ascii_case("active"))
+        });
+        let chosen = active.or_else(|| arr.last())?;
+        return extract_sprint_name(chosen);
+    }
+    None
 }

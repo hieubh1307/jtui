@@ -1,0 +1,18 @@
+{
+  "startAt": 0,
+  "maxResults": 1,
+  "total": 2,
+  "comments": [
+    {
+      "id": "dc-c-1",
+      "author": {
+        "name": "alice",
+        "key": "alice",
+        "displayName": "Alice Nguyen",
+        "active": true
+      },
+      "created": "2026-12-17T08:00:00.000+0700",
+      "body": "Confirmed on staging cluster with [~bob]."
+    }
+  ]
+}

@@ -8,18 +8,24 @@ use jtui::config::{DeploymentMode, SecretString};
 use jtui::domain::{DeploymentType, PageCursor, StatusCategory};
 use pretty_assertions::assert_eq;
 use serde_json::json;
-use wiremock::matchers::{body_partial_json, header, method, path};
+use wiremock::matchers::{body_partial_json, header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const CLOUD_SERVER_INFO: &str = include_str!("fixtures/cloud/server_info.json");
 const CLOUD_MYSELF: &str = include_str!("fixtures/cloud/myself.json");
 const CLOUD_PAGE1: &str = include_str!("fixtures/cloud/search_page1.json");
 const CLOUD_PAGE2: &str = include_str!("fixtures/cloud/search_page2.json");
+const CLOUD_ISSUE_DETAIL: &str = include_str!("fixtures/cloud/issue_detail.json");
+const CLOUD_COMMENTS_PAGE1: &str = include_str!("fixtures/cloud/comments_page1.json");
+const CLOUD_COMMENTS_PAGE2: &str = include_str!("fixtures/cloud/comments_page2.json");
 
 const DC_SERVER_INFO: &str = include_str!("fixtures/dc/server_info.json");
 const DC_MYSELF: &str = include_str!("fixtures/dc/myself.json");
 const DC_PAGE1: &str = include_str!("fixtures/dc/search_page1.json");
 const DC_PAGE2: &str = include_str!("fixtures/dc/search_page2.json");
+const DC_ISSUE_DETAIL: &str = include_str!("fixtures/dc/issue_detail.json");
+const DC_COMMENTS_PAGE1: &str = include_str!("fixtures/dc/comments_page1.json");
+const DC_COMMENTS_PAGE2: &str = include_str!("fixtures/dc/comments_page2.json");
 
 fn fast_http_config(base_url: String, auth: AuthScheme) -> HttpClientConfig {
     let mut cfg = HttpClientConfig::new(base_url, auth);
@@ -133,9 +139,191 @@ async fn cloud_detect_myself_and_token_pagination() {
     assert_eq!(page2.issues[1].key, "PROJ-1033");
     assert_eq!(page2.issues[1].status_category, StatusCategory::Done);
 
-    // M2+ methods return BackendError::NotYet cleanly without panicking.
-    let err = backend.issue("PROJ-1042").await.unwrap_err();
-    assert!(matches!(err, BackendError::NotYet("issue")));
+    // M4+ methods return BackendError::NotYet cleanly without panicking.
+    let err = backend.transitions("PROJ-1042").await.unwrap_err();
+    assert!(matches!(err, BackendError::NotYet("transitions")));
+}
+
+#[tokio::test]
+async fn cloud_issue_detail_and_paginated_comments() {
+    let server = MockServer::start().await;
+    let expected_auth = "Basic bWluaEBleGFtcGxlLmNvbTpmYWtlLWNsb3VkLXRva2Vu";
+
+    Mock::given(method("GET"))
+        .and(path("/rest/api/3/issue/PROJ-1042"))
+        .and(header("authorization", expected_auth))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(CLOUD_ISSUE_DETAIL, "application/json"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/rest/api/3/issue/PROJ-1042/comment"))
+        .and(query_param("startAt", "0"))
+        .and(header("authorization", expected_auth))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(CLOUD_COMMENTS_PAGE1, "application/json"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/rest/api/3/issue/PROJ-1042/comment"))
+        .and(query_param("startAt", "2"))
+        .and(query_param("maxResults", "2"))
+        .and(header("authorization", expected_auth))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(CLOUD_COMMENTS_PAGE2, "application/json"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let cfg = fast_http_config(
+        server.uri(),
+        AuthScheme::Basic {
+            username: "minh@example.com".to_string(),
+            secret: SecretString::new("fake-cloud-token"),
+        },
+    );
+    let backend = connect_with_http_config(cfg, DeploymentMode::Cloud)
+        .await
+        .expect("cloud backend should connect");
+
+    let issue = backend
+        .issue("PROJ-1042")
+        .await
+        .expect("cloud issue detail should succeed");
+    assert_eq!(issue.key, "PROJ-1042");
+    assert_eq!(issue.sprint.as_deref(), Some("Sprint 24"));
+    assert_eq!(
+        issue.parent.as_ref().map(|p| p.key.as_str()),
+        Some("PROJ-980")
+    );
+    assert_eq!(issue.subtasks.len(), 2);
+    assert_eq!(issue.links.len(), 1);
+    assert_eq!(issue.links[0].relation, "Blocks");
+    assert_eq!(issue.links[0].target.key, "PROJ-1045");
+    assert_eq!(issue.attachments.len(), 3);
+    assert_eq!(issue.image_count, 2);
+    assert!(!issue.description.is_empty());
+    assert_eq!(issue.comments.len(), 3);
+
+    let c_page1 = backend
+        .comments("PROJ-1042", None)
+        .await
+        .expect("cloud comments page 1 should succeed");
+    assert_eq!(c_page1.comments.len(), 2);
+    assert_eq!(c_page1.total, Some(3));
+    assert_eq!(
+        c_page1.next,
+        Some(PageCursor::Offset {
+            start_at: 2,
+            max_results: 2
+        })
+    );
+
+    let c_page2 = backend
+        .comments("PROJ-1042", c_page1.next.as_ref())
+        .await
+        .expect("cloud comments page 2 should succeed");
+    assert_eq!(c_page2.comments.len(), 1);
+    assert_eq!(c_page2.next, None);
+    assert!(
+        c_page2.comments[0]
+            .body
+            .plain_text()
+            .contains("Fix PR #418")
+    );
+}
+
+#[tokio::test]
+async fn dc_issue_detail_and_paginated_comments() {
+    let server = MockServer::start().await;
+    let expected_auth = "Bearer fake-dc-pat-value";
+
+    Mock::given(method("GET"))
+        .and(path("/rest/api/2/issue/PROJ-1039"))
+        .and(header("authorization", expected_auth))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(DC_ISSUE_DETAIL, "application/json"))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/rest/api/2/issue/PROJ-1039/comment"))
+        .and(query_param("startAt", "0"))
+        .and(header("authorization", expected_auth))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(DC_COMMENTS_PAGE1, "application/json"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/rest/api/2/issue/PROJ-1039/comment"))
+        .and(query_param("startAt", "1"))
+        .and(query_param("maxResults", "1"))
+        .and(header("authorization", expected_auth))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(DC_COMMENTS_PAGE2, "application/json"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let cfg = fast_http_config(
+        server.uri(),
+        AuthScheme::Bearer {
+            token: SecretString::new("fake-dc-pat-value"),
+        },
+    );
+    let backend = connect_with_http_config(cfg, DeploymentMode::DataCenter)
+        .await
+        .expect("dc backend should connect");
+
+    let issue = backend
+        .issue("PROJ-1039")
+        .await
+        .expect("dc issue detail should succeed");
+    assert_eq!(issue.key, "PROJ-1039");
+    assert_eq!(
+        issue.parent.as_ref().map(|p| p.key.as_str()),
+        Some("PROJ-990")
+    );
+    assert_eq!(issue.subtasks.len(), 1);
+    assert_eq!(issue.links.len(), 1);
+    assert_eq!(issue.links[0].target.key, "PROJ-1049");
+    assert_eq!(issue.attachments.len(), 1);
+    assert!(!issue.description.is_empty());
+    assert!(issue.description.plain_text().contains("SKIP LOCKED"));
+    assert_eq!(issue.comments.len(), 2);
+
+    let c_page1 = backend
+        .comments("PROJ-1039", None)
+        .await
+        .expect("dc comments page 1 should succeed");
+    assert_eq!(c_page1.comments.len(), 1);
+    assert_eq!(c_page1.total, Some(2));
+    assert_eq!(
+        c_page1.next,
+        Some(PageCursor::Offset {
+            start_at: 1,
+            max_results: 1
+        })
+    );
+
+    let c_page2 = backend
+        .comments("PROJ-1039", c_page1.next.as_ref())
+        .await
+        .expect("dc comments page 2 should succeed");
+    assert_eq!(c_page2.comments.len(), 1);
+    assert_eq!(c_page2.next, None);
+    assert!(c_page2.comments[0].body.plain_text().contains("500 req/s"));
 }
 
 #[tokio::test]

@@ -1,0 +1,30 @@
+---
+source: tests/detail_snapshot.rs
+expression: "render_to_string(&app, 140, 26)"
+---
+  JIRA   ▸ PROJ ▸ Current sprint ▸ PROJ-1042                                                      :cmd  Ctrl+P palette  │  @minh  │  ? help
+  1 Overview    ● 2 Comments (3)    3 Attachments (3)    4 Links & Subtasks (4)                          Tab / [ ] switch tabs  ·  Esc back
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ ● PROJ-1042  Sửa lỗi hiển thị danh sách khi tên dài có dấu                                                                   In Progress │
+│ Type: Bug    Priority: ▲ High    Assignee: Minh Pham (@minh)    Reporter: Alice Nguyen (@alice)    Sprint: Sprint 24                     │
+│ Components: frontend, ui-table   │   Epic/Parent: ◈ PROJ-980 · UX Polish Q4   │   Updated: 12m ago   │   Labels: vi-i18n, regression     │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ Comments Timeline · PROJ-1042 (3) ─────────────────────────────────────────────────────────────────────────────────────────── j/k scroll ╮
+│ ● @alice Alice Nguyen · 2h ago                                                                                                           │
+│   Reproduced on staging with @bob — flex-shrink is missing on .cell-meta.                                                                │
+│ ········································································································································ │
+│ ● @lan Lan Tran · 45m ago                                                                                                                │
+│   Clipped on iPhone 15 Safari too — see capture below:                                                                                   │
+│                                                                                                                                          │
+│   ┌──────────────────────────────────────────────────────────────────┐                                                                   │
+│   │ [image: mobile-overflow.png 750x1334]                            │                                                                   │
+│   └──────────────────────────────────────────────────────────────────┘                                                                   │
+│ ········································································································································ │
+│ ● @minh Minh Pham · 12m ago                                                                                                              │
+│   Fix PR #418 is merged to staging. Ready for verification.                                                                              │
+│                                                                                                                                          │
+│   ─── 3 of 3 comments shown ───                                                                                                          │
+│                                                                                                                                          │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ 1-4/Tab tabs  j/k scroll  Enter open link  o browser  y/Y copy key/url  r refresh  Esc back                      [PAGE: DETAIL · COMMENTS]

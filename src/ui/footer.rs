@@ -70,6 +70,8 @@ fn page_badge(app: &App) -> String {
                 format!("[PAGE: LIST]  {}/{}", app.list.selected + 1, visible)
             }
         }
-        Screen::Detail { key } => format!("[PAGE: DETAIL · {key}]"),
+        Screen::Detail(detail) => {
+            format!("[PAGE: DETAIL · {}]", detail.tab.badge_label())
+        }
     }
 }

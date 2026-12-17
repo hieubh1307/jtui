@@ -1,6 +1,10 @@
 //! Backend-neutral Jira domain types (`Issue`, `User`, `Comment`, `Attachment`, `Doc`, `SearchPage`).
 
+pub mod doc;
+
 use serde::{Deserialize, Serialize};
+
+pub use doc::{BlockNode, Doc, Inline, ListItem, PanelKind, TableCell, TableRow, TextMarks};
 
 /// Jira deployment flavour detected from `/rest/api/2/serverInfo` or configured explicitly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,28 +154,6 @@ impl StatusCategory {
             }
         }
     }
-}
-
-/// Backend-neutral rich text document tree (populated by ADF/wiki parsers in M2).
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Doc {
-    /// Top-level block nodes in display order.
-    pub blocks: Vec<BlockNode>,
-}
-
-/// Top-level rich text block node (expanded in M2).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum BlockNode {
-    /// Plain paragraph text placeholder.
-    Paragraph(String),
-    /// Fallback for unsupported markup.
-    Unsupported {
-        /// Original node/macro type name.
-        name: String,
-        /// Plain fallback text.
-        text: String,
-    },
 }
 
 /// Compact reference to a related or subtask issue.
@@ -340,6 +322,8 @@ pub struct Issue {
     pub epic_key: Option<String>,
     /// Optional parent/epic summary.
     pub epic_summary: Option<String>,
+    /// Optional full parent issue stub (for navigation on the Links tab).
+    pub parent: Option<IssueStub>,
     /// Optional active sprint name.
     pub sprint: Option<String>,
     /// Total comment count reported by Jira.
@@ -499,6 +483,24 @@ pub fn format_relative_time(raw: Option<&str>, now_unix_secs: i64) -> String {
         format!("{}mo", diff / (86_400 * 30))
     } else {
         format!("{}y", diff / (86_400 * 365))
+    }
+}
+
+/// Formats a byte count into a compact human-readable string (e.g. `"248 KB"`, `"1.4 MB"`).
+#[must_use]
+pub fn format_bytes(bytes: u64) -> String {
+    const KB: u64 = 1024;
+    const MB: u64 = 1024 * 1024;
+    const GB: u64 = 1024 * 1024 * 1024;
+
+    if bytes < KB {
+        format!("{bytes} B")
+    } else if bytes < MB {
+        format!("{} KB", bytes / KB)
+    } else if bytes < GB {
+        format!("{:.1} MB", bytes as f64 / MB as f64)
+    } else {
+        format!("{:.1} GB", bytes as f64 / GB as f64)
     }
 }
 

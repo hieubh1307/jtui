@@ -1,0 +1,48 @@
+---
+source: tests/doc_snapshot.rs
+expression: rendered
+---
+## Root Cause & Repro 🐛
+
+Long Vietnamese titles like Khách sạn Sài Gòn — Đà Nẵng with
+diacritics break `flex-shrink: 0` column bounds. Target
+milestone: 2025-12-18 [BLOCKER]
+
+• Confirmed on Chrome 131 (1280x720) & Mobile Safari 18
+  (390px)
+  1. Open booking table with Tiếng Việt có dấu
+  2. Resize viewport to 390px — action buttons clip
+     off-screen
+• Spec: UI Table Grid Guidelines
+  (https://docs.example.internal/ui/table-grid) — cc @alice
+  @lan
+
+│ css
+│ .cell-title { min-width: 0; overflow: hidden; text-overflo
+│ w: ellipsis; }
+│ .cell-meta  { flex-shrink: 0; white-space: nowrap; }
+
+Browser  │ Viewpor │ Result │ Notes
+         │ t       │        │
+─────────┼─────────┼────────┼───────────────────────────────
+Chrome   │ 1280x72 │ Overla │ Khách sạn Hương Sen pushes
+131      │ 0       │ p      │ Guest col +42px 🚀
+Safari   │ 390x844 │ Clippe │ cc @lan verify staging build
+18       │         │ d      │
+
+╭─ WARNING ────────────────────────────────────────────────╮
+│ Verify both NFC and NFD Vietnamese diacritics before     │
+│ merging.                                                 │
+╰──────────────────────────────────────────────────────────╯
+
+▎ Every table cell must honour min-width: 0 inside flex
+▎ rows.
+
+────────────────────────────────────────────────────────────
+
+┌──────────────────────────────────────────────────────────┐
+│ [image: screenshot.png 1280x720]                         │
+└──────────────────────────────────────────────────────────┘
+
+Booking grid sequence chart [unsupported:
+customEmbeddedDiagram]

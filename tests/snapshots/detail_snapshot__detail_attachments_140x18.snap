@@ -1,0 +1,22 @@
+---
+source: tests/detail_snapshot.rs
+expression: "render_to_string(&app, 140, 18)"
+---
+  JIRA   ▸ PROJ ▸ Current sprint ▸ PROJ-1042                                                      :cmd  Ctrl+P palette  │  @minh  │  ? help
+  1 Overview    2 Comments (3)    ● 3 Attachments (3)    4 Links & Subtasks (4)                          Tab / [ ] switch tabs  ·  Esc back
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ ● PROJ-1042  Sửa lỗi hiển thị danh sách khi tên dài có dấu                                                                   In Progress │
+│ Type: Bug    Priority: ▲ High    Assignee: Minh Pham (@minh)    Reporter: Alice Nguyen (@alice)    Sprint: Sprint 24                     │
+│ Components: frontend, ui-table   │   Epic/Parent: ◈ PROJ-980 · UX Polish Q4   │   Updated: 12m ago   │   Labels: vi-i18n, regression     │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ Attachments · PROJ-1042 (3) ───────────────────────────────────────────────────────────────────────────────────────────────── j/k select ╮
+│   #   FILENAME                                                                                TYPE           SIZE     AUTHOR     UPLOADED│
+│                                                                                                                                          │
+│ ▸  1  screenshot.png                                                                          image            248 KB @alice           2h│
+│    2  mobile-overflow.png                                                                     image            192 KB @lan            45m│
+│    3  api-trace.har                                                                           application/j…    84 KB @bob             1h│
+│                                                                                                                                          │
+│  Selected: screenshot.png (248 KB)  │  Inline image preview & full-screen viewer arrive in M3                                            │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ 1-4/Tab tabs  j/k scroll  Enter open link  o browser  y/Y copy key/url  r refresh  Esc back                   [PAGE: DETAIL · ATTACHMENTS]

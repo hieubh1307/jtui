@@ -1,0 +1,53 @@
+{
+  "startAt": 0,
+  "maxResults": 2,
+  "total": 3,
+  "comments": [
+    {
+      "id": "c-201",
+      "author": {
+        "accountId": "5b10a2844c20165700ede21g",
+        "displayName": "Alice Nguyen",
+        "emailAddress": "alice@example.com",
+        "active": true
+      },
+      "created": "2026-12-17T08:20:00.000+0700",
+      "body": {
+        "version": 1,
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              { "type": "text", "text": "Reproduced on staging with " },
+              { "type": "mention", "attrs": { "id": "acc-bob", "text": "@bob" } },
+              { "type": "text", "text": "." }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "c-202",
+      "author": {
+        "accountId": "5b10ac8d82e05b22cc7d4ef9",
+        "displayName": "Lan Tran",
+        "emailAddress": "lan@example.com",
+        "active": true
+      },
+      "created": "2026-12-17T09:35:00.000+0700",
+      "body": {
+        "version": 1,
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              { "type": "text", "text": "Verified clipped header on Mobile Safari 18." }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

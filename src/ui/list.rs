@@ -9,17 +9,22 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::app::{App, ListInputMode};
 use crate::domain::{Issue, format_relative_time};
+use crate::ui::detail::{format_priority, issue_type_glyph};
 use crate::ui::layout::{fit_to_width, truncate_tail_to_width, truncate_to_width};
+use crate::ui::preview::render_preview;
 use crate::ui::theme::Theme;
 
 /// Renders the issue list screen matching `docs/design/mockup-B.txt` screen B1.
+///
+/// When terminal width is at least `app.config.ui.preview_min_width` (default 160),
+/// splits the main area horizontally with a live issue preview pane on the right.
 pub fn render_list(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) {
     let chunks = Layout::vertical([
         Constraint::Length(1), // Breadcrumb header
         Constraint::Length(1), // Saved filter pills
         Constraint::Length(1), // JQL bar
         Constraint::Length(3), // Quick fuzzy filter box
-        Constraint::Min(6),    // Issues table box
+        Constraint::Min(6),    // Issues table (or table | preview when wide)
     ])
     .split(area);
 
@@ -27,7 +32,15 @@ pub fn render_list(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) 
     render_filter_bar(frame, chunks[1], app, theme);
     render_jql_bar(frame, chunks[2], app, theme);
     render_fuzzy_box(frame, chunks[3], app, theme);
-    render_issue_table(frame, chunks[4], app, theme);
+
+    if area.width >= app.config.ui.preview_min_width {
+        let panes = Layout::horizontal([Constraint::Percentage(58), Constraint::Percentage(42)])
+            .split(chunks[4]);
+        render_issue_table(frame, panes[0], app, theme);
+        render_preview(frame, panes[1], app, theme);
+    } else {
+        render_issue_table(frame, chunks[4], app, theme);
+    }
 }
 
 fn render_header(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) {
@@ -497,28 +510,6 @@ fn render_selected_meta(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Th
         Paragraph::new(Line::from(Span::styled(clipped, theme.muted))),
         area,
     );
-}
-
-fn issue_type_glyph(issue_type: &str) -> &'static str {
-    match issue_type.to_ascii_lowercase().as_str() {
-        "bug" | "defect" => "●",
-        "story" | "feature" => "■",
-        "epic" => "◈",
-        "sub-task" | "subtask" => "└",
-        _ => "◆",
-    }
-}
-
-fn format_priority(priority: Option<&str>) -> String {
-    match priority.unwrap_or_default().to_ascii_lowercase().as_str() {
-        "highest" | "blocker" | "critical" => "▲ Crit".to_string(),
-        "high" => "▲ High".to_string(),
-        "medium" | "normal" => "═ Med".to_string(),
-        "low" | "minor" => "▼ Low".to_string(),
-        "lowest" => "▼ Min".to_string(),
-        "" => "-".to_string(),
-        other => other.to_string(),
-    }
 }
 
 fn format_media(images: usize, comments: usize) -> String {

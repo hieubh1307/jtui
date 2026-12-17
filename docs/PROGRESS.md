@@ -73,3 +73,45 @@
 - `domain::Doc` and `domain::BlockNode` in `src/domain/mod.rs` are minimal placeholders ready to be expanded with the full rich-text AST from `docs/PLAN.md` §5.
 - `Screen::Detail { key }` is already wired into the screen stack (`Enter` push, `Esc` pop) and `ui::view()`.
 - `tests/fixtures/{cloud,dc}/` already exists for adding M2 ADF and wiki detail fixtures.
+
+
+## M2 — Detail screen + Doc model
+
+### What was built
+- **Rich-text domain AST (`src/domain/doc.rs`, `src/domain/mod.rs`)**: backend-neutral `Doc`, `BlockNode` (`Paragraph`, `Heading`, `List`, `Code`, `Quote`, `Panel`, `Table`, `Rule`, `Image`, `Unsupported`), `Inline` (`Text` with `TextMarks`, `Mention`, `Link`, `Emoji`, `Status`, `Date`, `HardBreak`), `ListItem` (with optional task checkbox), `PanelKind`, `TableRow`/`TableCell`, plus `Issue::parent: Option<IssueStub>` and `format_bytes`.
+- **ADF & Jira wiki markup parsers (`src/doc/{adf,wiki}.rs`)**:
+  - `doc::adf::parse_adf`: converts all PLAN §5 ADF nodes + marks (`strong`, `em`, `code`, `strike`, `underline`, `subsup`, `textColor`, `link`), `taskList`/`expand`/`inlineCard`, `mediaSingle`/`mediaGroup`/`media` (preferring `attrs.alt` / `__fileName` over Media-Services UUID), epoch-ms date formatting, recursion depth guard (`MAX_DEPTH = 64`), and graceful `BlockNode::Unsupported` fallback that never panics on arbitrary/malformed JSON.
+  - `doc::wiki::parse_wiki`: converts Jira DC/Server wiki markup (`h1.`–`h6.`, `*bold*`, `_italic_`, `{{mono}}`, `-strike-`, `+underline+`, `^sup^`/`~sub~`, `{color:...}`, nested `*`/`#`/`-` lists, `{code}`/`{noformat}`, `{quote}`/`bq.`, `{panel}`/`{info}`/`{note}`/`{warning}`/`{tip}`, bracket-aware `||`/`|` tables, `[label|url]`/`[url]`/bare URLs, `[~user]`, `!img.png|...!`, `----`, and unknown macros).
+- **Width-aware Doc renderer (`src/doc/render.rs`)**: `render_doc(doc, width, theme) -> Vec<RenderedBlock>` (`Text`, `Image` with `[image: name WxH]` placeholder, `Table`, `Rule`) plus `flatten_blocks` and `render_doc_plain`; grapheme-cluster & `unicode-width` aware wrapping preserving inline styles across line breaks (Vietnamese diacritics, CJK, emoji) and proportional column-fitting/wrapping tables.
+- **Backends (`src/backend/{mod,cloud,dc}.rs`)**: implemented `issue(key)` (requesting `DEFAULT_DETAIL_FIELDS`: summary, description, issuetype, status, priority, assignee, reporter, updated, created, labels, components, parent, subtasks, issuelinks, comment, attachment) and paginated `comments(key, page)` on both `CloudBackend` (`/rest/api/3/issue/{key}`, ADF) and `DcBackend` (`/rest/api/2/issue/{key}`, wiki markup).
+- **Detail TEA state, keymap & effects (`src/app/{detail,mod,keymap,runtime}.rs`)**:
+  - `DetailState` + `DetailTab` (`Overview`, `Comments`, `Attachments`, `Links`) boxed in `Screen::Detail(Box<DetailState>)`, in-memory `App::issue_cache` for preview & revisits, and stacked detail breadcrumbs.
+  - Keybindings & footer hints for `KeyContext::Detail`: `1`–`4` / `Tab` / `Shift+Tab` / `[` / `]` tabs, `j`/`k`/`Ctrl+d`/`Ctrl+u`/`g`/`G` scroll & selection, `Enter` on Links tab pushes target issue onto screen stack, `o` open in OS browser, `y` copy key & `Y` copy URL via `arboard`, `r` refresh, `Esc` pop.
+- **Detail UI & responsive List preview (`src/ui/detail/{mod,overview,comments,attachments,links}.rs`, `src/ui/{preview,list,mod,footer}.rs`)**:
+  - Full screen B2 layout: stacked breadcrumb, tab strip with counts, rounded metadata header card, two-column Overview (`Description & Activity` + `Attachments`/`Subtasks & Linked Issues` sidebar when width ≥ 115, single-column when narrow), full Comments timeline, selectable Attachments table, and selectable Links & Subtasks table.
+  - Responsive List preview pane when width ≥ `config.ui.preview_min_width` (default 160), reusing `ui::detail::overview::build_overview_lines` and background-fetching full details on selection change.
+- **Fixtures & tests**: anonymised Cloud ADF & DC wiki detail/comment fixtures under `tests/fixtures/{cloud,dc}/`, wiremock tests for `issue()` and paginated `comments()` in `tests/backend_wiremock.rs`, `insta` snapshots of ADF & wiki fixtures at 60/100/140 cols plus 400-case random/garbage ADF JSON non-panic test in `tests/doc_snapshot.rs`, and `TestBackend` `insta` snapshots + TEA navigation tests in `tests/detail_snapshot.rs`.
+
+### Files touched
+- `Cargo.toml`, `Cargo.lock`
+- `src/domain/{doc,mod}.rs`
+- `src/doc/{mod,adf,wiki,render}.rs`
+- `src/backend/{mod,cloud,dc}.rs`
+- `src/app/{detail,mod,keymap,runtime}.rs`
+- `src/ui/{mod,footer,list,preview}.rs`
+- `src/ui/detail/{mod,overview,comments,attachments,links}.rs`
+- `tests/fixtures/cloud/{issue_detail,comments_page1,comments_page2}.json`
+- `tests/fixtures/dc/{issue_detail,comments_page1,comments_page2}.json`
+- `tests/backend_wiremock.rs`, `tests/doc_snapshot.rs`, `tests/detail_snapshot.rs`
+- `tests/snapshots/doc_snapshot__*.snap`, `tests/snapshots/detail_snapshot__*.snap`
+- `docs/PROGRESS.md`
+
+### Known gaps / TODOs
+- Image blocks in Overview/Comments render bordered `[image: name WxH]` placeholders and Attachments lists metadata only; real inline protocol rendering (`ratatui-image`), `AttachmentIndex`, disk cache, and full-screen Image Viewer arrive in M3.
+- Pressing `G` (jump to bottom) uses a `usize::MAX` sentinel clamped cleanly in `view()`, and stepping back up with `k` jumps to top until viewport-aware scroll tracking or M3 block-based virtual scrolling refines it.
+- Comment composer (`c`) and workflow transitions (`t`) arrive in M4/M5; palette (`:`/`Ctrl+P`) and help overlay (`?`) arrive in M6.
+
+### Notes for M3
+- `doc::render::RenderedBlock::Image` already carries `filename`, `alt`, `width`, `height`, `height_rows`, and `placeholder` so M3 can swap in lazy `ratatui-image` rendering via `AttachmentIndex { by_filename }` without changing the `Doc` AST or parsers.
+- `Attachment` on `Issue` already contains `id`, `filename`, `mime_type`, `size_bytes`, `content_url`, `author`, `created`, and `Attachment::is_image()`.
+- `JiraBackend::attachment_bytes(&self, attachment: &Attachment)` is already declared on the trait and ready to implement in `CloudBackend` / `DcBackend`.

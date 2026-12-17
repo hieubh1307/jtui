@@ -1,0 +1,22 @@
+---
+source: tests/detail_snapshot.rs
+expression: "render_to_string(&app, 140, 18)"
+---
+  JIRA   ▸ PROJ ▸ Current sprint ▸ PROJ-1042                                                      :cmd  Ctrl+P palette  │  @minh  │  ? help
+  1 Overview    2 Comments (3)    3 Attachments (3)    ● 4 Links & Subtasks (4)                          Tab / [ ] switch tabs  ·  Esc back
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ ● PROJ-1042  Sửa lỗi hiển thị danh sách khi tên dài có dấu                                                                   In Progress │
+│ Type: Bug    Priority: ▲ High    Assignee: Minh Pham (@minh)    Reporter: Alice Nguyen (@alice)    Sprint: Sprint 24                     │
+│ Components: frontend, ui-table   │   Epic/Parent: ◈ PROJ-980 · UX Polish Q4   │   Updated: 12m ago   │   Labels: vi-i18n, regression     │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ Links & Subtasks · PROJ-1042 (4) ─────────────────────────────────────────────────────────────────────────────── j/k select · Enter open ╮
+│   RELATION       KEY         TYPE       STATUS         SUMMARY                                                                           │
+│                                                                                                                                          │
+│ ▸ Parent         PROJ-980    ◈ Epic     In Progress    UX Polish Q4                                                                      │
+│   Subtask        PROJ-1043   └ Sub-task Done           Thêm unit test cho Unicode truncate helper                                        │
+│   Subtask        PROJ-1044   └ Sub-task In Progress    Verify table layout at 1280px & 390px                                             │
+│   Blocks         PROJ-1045   ◆ Task     Ready for sta… Cập nhật bộ lọc tìm kiếm theo ngày nhận phòng                                     │
+│  Row 1 of 4  │  Press Enter to open PROJ-980 (Parent) onto the detail stack                                                              │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ 1-4/Tab tabs  j/k scroll  Enter open link  o browser  y/Y copy key/url  r refresh  Esc back                         [PAGE: DETAIL · LINKS]

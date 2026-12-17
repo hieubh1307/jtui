@@ -1,0 +1,39 @@
+---
+source: tests/doc_snapshot.rs
+expression: rendered
+---
+## Tổng quan sự cố & tái hiện ⚡
+
+Two worker threads can lease the same webhook_retry job when clock skew exceeds `250ms`. See Runbook
+(https://docs.example.internal/ops/webhooks) and ping @alice / @minh.
+
+• Impacted queues:
+  ◦ `partner-events` (high traffic — Khách sạn Đà Nẵng & Hội An)
+  1. Duplicate POST delivery with legacy backoff
+  2. Missing idempotency-key header
+
+│ sql
+│ SELECT id, payload FROM webhook_jobs
+│ WHERE status = 'PENDING' FOR UPDATE SKIP LOCKED;
+
+▎ Never poll without row-level locking on multi-node clusters.
+
+╭─ INFO: Rollout Checklist ────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ Deploy migration before enabling worker concurrency > 2.                                                                                 │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+Node      │ Concurrency │ Observed                          │ Owner
+──────────┼─────────────┼───────────────────────────────────┼──────
+worker-01 │ 4 threads   │ Duplicate delivery on Partner API │ @bob
+          │             │ (https://docs.example.internal/ap │
+          │             │ i)                                │
+worker-02 │ 4 threads   │ Clean after `SKIP LOCKED` patch   │ @lan
+          │             │ 🚀                                │
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+┌──────────────────────────────────────────────────────────────────┐
+│ [image: queue-timeline.png 1024x512]                             │
+└──────────────────────────────────────────────────────────────────┘
+
+Latency histogram p99=420ms [unsupported: chart]
