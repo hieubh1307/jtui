@@ -1,0 +1,24 @@
+---
+source: tests/list_snapshot.rs
+expression: rendered
+---
+  JIRA   ▸ PROJ ▸ Issues ▸ Current sprint       :cmd  Ctrl+P palette  │  @minh  │  ? help
+  1 My issues (6)    2 In progress (4)    ● 3 Current sprint (12)
+  JQL: …= PROJ AND sprint in openSprints() ORDER BY updated DESC█  Enter run · Esc cancel
+╭────────────────────────────────────────────────────────────────────────────────────────╮
+│ / Quick fuzzy filter: press / to filter loaded iss…  4/4 in Current sprint · Esc clear │
+╰────────────────────────────────────────────────────────────────────────────────────────╯
+╭ Issues · Current sprint (4/12) ─────────────────────────────── Enter open · : commands ╮
+│   KEY         TYPE     STATUS             PRI     SUMMARY                      UPDATED │
+│                                                                                        │
+│ ▶ PROJ-1042   ● Bug    In Progress        ▲ High  Sửa lỗi hiển thị danh sách…    12m   │
+│   PROJ-1048   ■ Story  New                ▲ High  Add multi-currency roundin…    28m   │
+│   PROJ-1045   ◆ Task   Ready for staging  ═ Med   Cập nhật bộ lọc tìm kiếm t…     1h   │
+│   PROJ-1033   ◆ Task   Done               ▼ Low   Migrate CI cache key to Ca…     2d   │
+│                                                                                        │
+│                                                                                        │
+│                                                                                        │
+│                                                                                        │
+│  Row 1 of 4  │  Epic: PROJ-980 · UX Polish Q4  │  Components: frontend, ui-table  │  S…│
+╰────────────────────────────────────────────────────────────────────────────────────────╯
+ Type edit JQL  Enter run query  Ctrl+U clear  Esc cancel               [PAGE: LIST]  1/4

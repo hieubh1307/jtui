@@ -1,2 +1,75 @@
 //! Footer status and key-hint bar generated from the active screen's keymap.
-// TODO(M1): implement footer hints and toast bar.
+
+use ratatui::Frame;
+use ratatui::layout::Rect;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::Paragraph;
+use unicode_width::UnicodeWidthStr;
+
+use crate::app::{App, Screen, ToastLevel};
+use crate::ui::theme::Theme;
+
+/// Renders the bottom single-line footer with keymap hints (or toast) and page badge.
+pub fn render_footer(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) {
+    if area.height == 0 || area.width == 0 {
+        return;
+    }
+
+    let right_badge = page_badge(app);
+    let right_width = UnicodeWidthStr::width(right_badge.as_str()) + 1;
+
+    let mut spans: Vec<Span<'_>> = vec![Span::raw(" ")];
+    let mut used_width = 1_usize;
+    let max_left = (area.width as usize).saturating_sub(right_width + 1);
+
+    if let Some(toast) = &app.toast {
+        let style = match toast.level {
+            ToastLevel::Error => theme.error,
+            ToastLevel::Info => theme.info,
+        };
+        let text = crate::ui::layout::truncate_to_width(&toast.message, max_left);
+        used_width += UnicodeWidthStr::width(text.as_str());
+        spans.push(Span::styled(text, style));
+    } else {
+        let context = app.active_key_context();
+        let hints = app.keymap.hints_for(context, app.list.filters.len());
+        for hint in hints {
+            let chunk_width = UnicodeWidthStr::width(hint.keys.as_str())
+                + 1
+                + UnicodeWidthStr::width(hint.label)
+                + 2;
+            if used_width + chunk_width > max_left {
+                break;
+            }
+            spans.push(Span::styled(hint.keys, theme.keycap));
+            spans.push(Span::raw(" "));
+            spans.push(Span::styled(hint.label, theme.muted));
+            spans.push(Span::raw("  "));
+            used_width += chunk_width;
+        }
+    }
+
+    let total_width = area.width as usize;
+    if used_width + right_width <= total_width {
+        let gap = total_width - used_width - right_width;
+        spans.push(Span::raw(" ".repeat(gap)));
+        spans.push(Span::styled(right_badge, theme.muted));
+        spans.push(Span::raw(" "));
+    }
+
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+fn page_badge(app: &App) -> String {
+    match app.active_screen() {
+        Screen::List => {
+            let visible = app.list.filtered_indices.len();
+            if visible == 0 {
+                "[PAGE: LIST]  0/0".to_string()
+            } else {
+                format!("[PAGE: LIST]  {}/{}", app.list.selected + 1, visible)
+            }
+        }
+        Screen::Detail { key } => format!("[PAGE: DETAIL · {key}]"),
+    }
+}

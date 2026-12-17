@@ -1,0 +1,61 @@
+{
+  "startAt": 0,
+  "maxResults": 2,
+  "total": 3,
+  "issues": [
+    {
+      "id": "20039",
+      "key": "PROJ-1039",
+      "fields": {
+        "summary": "Race condition on webhook retry queue",
+        "issuetype": { "name": "Bug" },
+        "status": {
+          "name": "In Progress",
+          "statusCategory": { "key": "indeterminate" }
+        },
+        "priority": { "name": "High" },
+        "assignee": {
+          "name": "bob",
+          "key": "JIRAUSER10101",
+          "displayName": "Bob Wilson",
+          "emailAddress": "bob@example.internal",
+          "active": true
+        },
+        "updated": "2026-12-17T08:20:00.000+0700",
+        "comment": { "total": 5 },
+        "attachment": [
+          {
+            "id": "dc-att-1",
+            "filename": "queue-graph.png",
+            "mimeType": "image/png",
+            "size": 65400,
+            "content": "https://jira.example.internal/secure/attachment/dc-att-1/queue-graph.png"
+          }
+        ]
+      }
+    },
+    {
+      "id": "20041",
+      "key": "PROJ-1041",
+      "fields": {
+        "summary": "Export monthly occupancy CSV with UTF-8 BOM",
+        "issuetype": { "name": "Story" },
+        "status": {
+          "name": "Ready for staging",
+          "statusCategory": { "key": "indeterminate" }
+        },
+        "priority": { "name": "Medium" },
+        "assignee": {
+          "name": "minh",
+          "key": "JIRAUSER10102",
+          "displayName": "Minh Pham",
+          "emailAddress": "minh@example.internal",
+          "active": true
+        },
+        "updated": "2026-12-17T07:20:00.000+0700",
+        "comment": { "total": 1 },
+        "attachment": []
+      }
+    }
+  ]
+}

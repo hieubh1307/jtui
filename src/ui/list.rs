@@ -1,2 +1,530 @@
 //! Issue list screen with saved filters, JQL input, fuzzy filter, and status badges.
-// TODO(M1): implement list view matching docs/design/mockup-B.txt screen B1.
+
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::Modifier;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, BorderType, Borders, Cell, Paragraph, Row, Table};
+use unicode_width::UnicodeWidthStr;
+
+use crate::app::{App, ListInputMode};
+use crate::domain::{Issue, format_relative_time};
+use crate::ui::layout::{fit_to_width, truncate_tail_to_width, truncate_to_width};
+use crate::ui::theme::Theme;
+
+/// Renders the issue list screen matching `docs/design/mockup-B.txt` screen B1.
+pub fn render_list(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) {
+    let chunks = Layout::vertical([
+        Constraint::Length(1), // Breadcrumb header
+        Constraint::Length(1), // Saved filter pills
+        Constraint::Length(1), // JQL bar
+        Constraint::Length(3), // Quick fuzzy filter box
+        Constraint::Min(6),    // Issues table box
+    ])
+    .split(area);
+
+    render_header(frame, chunks[0], app, theme);
+    render_filter_bar(frame, chunks[1], app, theme);
+    render_jql_bar(frame, chunks[2], app, theme);
+    render_fuzzy_box(frame, chunks[3], app, theme);
+    render_issue_table(frame, chunks[4], app, theme);
+}
+
+fn render_header(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) {
+    let filter_name = app.list.active_filter_name();
+    let user_handle = app
+        .current_user
+        .as_ref()
+        .map(|u| format!("@{}", u.short_handle()))
+        .unwrap_or_else(|| "@...".to_string());
+
+    let right_text = format!(":cmd  Ctrl+P palette  │  {user_handle}  │  ? help ");
+    let right_width = UnicodeWidthStr::width(right_text.as_str());
+
+    let mut left_spans = vec![
+        Span::raw(" "),
+        Span::styled(" JIRA ", theme.brand_badge),
+        Span::styled("  ▸ ", theme.muted),
+        Span::styled(
+            app.project_label.as_str(),
+            theme.text.add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(" ▸ Issues ▸ ", theme.muted),
+        Span::styled(filter_name, theme.accent),
+    ];
+
+    if app.list.loading {
+        left_spans.push(Span::styled("  [loading…]", theme.info));
+    } else if app.list.loading_more {
+        left_spans.push(Span::styled("  [loading more…]", theme.info));
+    }
+
+    let left_width: usize = left_spans
+        .iter()
+        .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
+        .sum();
+    let total_width = area.width as usize;
+
+    if left_width + right_width < total_width {
+        left_spans.push(Span::raw(
+            " ".repeat(total_width - left_width - right_width),
+        ));
+        left_spans.push(Span::styled(right_text, theme.muted));
+    }
+
+    frame.render_widget(Paragraph::new(Line::from(left_spans)), area);
+}
+
+fn render_filter_bar(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) {
+    let mut spans = vec![Span::raw("  ")];
+    for (idx, filter) in app.list.filters.iter().enumerate().take(9) {
+        let is_active = app.list.active_filter == Some(idx);
+        let num = idx + 1;
+        let count_suffix = app
+            .list
+            .filter_counts
+            .get(idx)
+            .and_then(|c| *c)
+            .map(|n| format!(" ({n})"))
+            .unwrap_or_default();
+
+        if is_active {
+            spans.push(Span::styled("● ", theme.accent));
+            spans.push(Span::styled(
+                format!("{num} {}{count_suffix}", filter.name),
+                theme.accent,
+            ));
+        } else {
+            spans.push(Span::styled(
+                format!("{num} {}{count_suffix}", filter.name),
+                theme.muted,
+            ));
+        }
+        spans.push(Span::raw("    "));
+    }
+
+    if app.list.active_filter.is_none() {
+        spans.push(Span::styled("● ", theme.accent));
+        spans.push(Span::styled("Custom JQL", theme.accent));
+    }
+
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+fn render_jql_bar(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) {
+    let editing = app.list.input_mode == ListInputMode::JqlEdit;
+    let hint = if editing {
+        "Enter run · Esc cancel ".to_string()
+    } else {
+        let n = app.list.filters.len().min(9);
+        if n > 1 {
+            format!("Press 1-{n} switch filter · J edit ")
+        } else {
+            "Press J edit JQL ".to_string()
+        }
+    };
+    let hint_width = UnicodeWidthStr::width(hint.as_str());
+    let total_width = area.width as usize;
+
+    let prefix = "  JQL: ";
+    let prefix_width = UnicodeWidthStr::width(prefix);
+    let max_jql = total_width.saturating_sub(prefix_width + hint_width + 2);
+
+    let jql_display = if editing {
+        let cursor_str = format!("{}█", app.list.jql_draft);
+        truncate_tail_to_width(&cursor_str, max_jql)
+    } else {
+        truncate_to_width(&app.list.active_jql, max_jql)
+    };
+    let jql_width = UnicodeWidthStr::width(jql_display.as_str());
+
+    let mut spans = vec![
+        Span::styled(prefix, if editing { theme.accent } else { theme.muted }),
+        Span::styled(
+            jql_display,
+            if editing {
+                theme.text.add_modifier(Modifier::BOLD)
+            } else {
+                theme.text
+            },
+        ),
+    ];
+
+    let used = prefix_width + jql_width;
+    if used + hint_width < total_width {
+        spans.push(Span::raw(" ".repeat(total_width - used - hint_width)));
+        spans.push(Span::styled(hint, theme.muted));
+    }
+
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+fn render_fuzzy_box(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) {
+    let focused = app.list.input_mode == ListInputMode::FuzzyFilter;
+    let border_style = if focused {
+        theme.border_focused
+    } else {
+        theme.border
+    };
+
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(border_style);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    if inner.height == 0 || inner.width == 0 {
+        return;
+    }
+
+    let shown = app.list.filtered_indices.len();
+    let loaded = app.list.issues.len();
+    let filter_name = app.list.active_filter_name();
+    let right_meta = format!("{shown}/{loaded} in {filter_name} · Esc clear ");
+    let right_width = UnicodeWidthStr::width(right_meta.as_str());
+
+    let prefix = " / Quick fuzzy filter: ";
+    let prefix_width = UnicodeWidthStr::width(prefix);
+    let inner_width = inner.width as usize;
+    let max_query = inner_width.saturating_sub(prefix_width + right_width + 2);
+
+    let (query_text, query_style) = if focused {
+        (
+            truncate_tail_to_width(&format!("{}█", app.list.fuzzy_query), max_query),
+            theme.text.add_modifier(Modifier::BOLD),
+        )
+    } else if app.list.fuzzy_query.is_empty() {
+        (
+            truncate_to_width("press / to filter loaded issues…", max_query),
+            theme.muted,
+        )
+    } else {
+        (
+            truncate_to_width(&app.list.fuzzy_query, max_query),
+            theme.accent,
+        )
+    };
+
+    let query_width = UnicodeWidthStr::width(query_text.as_str());
+    let mut spans = vec![
+        Span::styled(prefix, if focused { theme.accent } else { theme.muted }),
+        Span::styled(query_text, query_style),
+    ];
+
+    let used = prefix_width + query_width;
+    if used + right_width < inner_width {
+        spans.push(Span::raw(" ".repeat(inner_width - used - right_width)));
+        spans.push(Span::styled(right_meta, theme.muted));
+    }
+
+    frame.render_widget(Paragraph::new(Line::from(spans)), inner);
+}
+
+fn render_issue_table(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) {
+    let filter_name = app.list.active_filter_name();
+    let total_suffix = match app.list.total {
+        Some(total) => format!(" ({}/{total})", app.list.issues.len()),
+        None if !app.list.issues.is_empty() => format!(" ({})", app.list.issues.len()),
+        None => String::new(),
+    };
+    let left_title = format!(" Issues · {filter_name}{total_suffix} ");
+    let right_title = " Enter open · : commands ";
+
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(theme.border)
+        .title_top(Line::from(Span::styled(left_title, theme.accent)).left_aligned())
+        .title_top(Line::from(Span::styled(right_title, theme.muted)).right_aligned());
+
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    if inner.height < 3 || inner.width < 20 {
+        return;
+    }
+
+    let sections = Layout::vertical([
+        Constraint::Min(2),    // Table body
+        Constraint::Length(1), // Selected-row metadata bar
+    ])
+    .split(inner);
+
+    let table_area = sections[0];
+    let meta_area = sections[1];
+
+    if app.list.loading && app.list.issues.is_empty() {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                "  Loading issues from Jira…",
+                theme.info,
+            ))),
+            table_area,
+        );
+        render_selected_meta(frame, meta_area, app, theme);
+        return;
+    }
+
+    if let Some(err) = &app.list.last_error
+        && app.list.issues.is_empty()
+    {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                format!("  Failed to load issues: {err}"),
+                theme.error,
+            ))),
+            table_area,
+        );
+        render_selected_meta(frame, meta_area, app, theme);
+        return;
+    }
+
+    if app.list.filtered_indices.is_empty() {
+        let empty_msg = if app.list.issues.is_empty() {
+            "  No issues matched the active JQL query."
+        } else {
+            "  No issues match the quick fuzzy filter. Press Esc to clear."
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(empty_msg, theme.muted))),
+            table_area,
+        );
+        render_selected_meta(frame, meta_area, app, theme);
+        return;
+    }
+
+    let width = table_area.width as usize;
+    let show_assignee = width >= 106;
+    let show_media = width >= 124;
+
+    // Column widths in cells.
+    let sel_w = 2_usize;
+    let key_w = 11_usize;
+    let type_w = 8_usize;
+    let status_w = 18_usize;
+    let pri_w = 7_usize;
+    let assignee_w = if show_assignee { 10_usize } else { 0 };
+    let media_w = if show_media { 12_usize } else { 0 };
+    let updated_w = 8_usize;
+
+    let col_count = 7 + usize::from(show_assignee) + usize::from(show_media);
+    let fixed_sum =
+        sel_w + key_w + type_w + status_w + pri_w + assignee_w + media_w + updated_w + col_count;
+    let summary_w = width.saturating_sub(fixed_sum).max(16);
+
+    let mut header_cells = vec![
+        Cell::from("  "),
+        Cell::from(Span::styled("KEY", theme.table_header)),
+        Cell::from(Span::styled("TYPE", theme.table_header)),
+        Cell::from(Span::styled("STATUS", theme.table_header)),
+        Cell::from(Span::styled("PRI", theme.table_header)),
+        Cell::from(Span::styled("SUMMARY", theme.table_header)),
+    ];
+    let mut constraints = vec![
+        Constraint::Length(sel_w as u16),
+        Constraint::Length(key_w as u16),
+        Constraint::Length(type_w as u16),
+        Constraint::Length(status_w as u16),
+        Constraint::Length(pri_w as u16),
+        Constraint::Min(summary_w as u16),
+    ];
+
+    if show_assignee {
+        header_cells.push(Cell::from(Span::styled("ASSIGNEE", theme.table_header)));
+        constraints.push(Constraint::Length(assignee_w as u16));
+    }
+    if show_media {
+        header_cells.push(Cell::from(Span::styled("MEDIA", theme.table_header)));
+        constraints.push(Constraint::Length(media_w as u16));
+    }
+    header_cells.push(Cell::from(Span::styled("UPDATED", theme.table_header)));
+    constraints.push(Constraint::Length(updated_w as u16));
+
+    // Compute visible row slice keeping `app.list.selected` inside viewport.
+    let available_rows = (table_area.height as usize).saturating_sub(2).max(1);
+    let total_visible = app.list.filtered_indices.len();
+    let scroll_start = if app.list.selected >= available_rows {
+        (app.list.selected + 1)
+            .saturating_sub(available_rows)
+            .min(total_visible.saturating_sub(available_rows))
+    } else {
+        0
+    };
+    let scroll_end = (scroll_start + available_rows).min(total_visible);
+
+    let cols = TableColumns {
+        summary_w,
+        show_assignee,
+        show_media,
+    };
+
+    let rows = (scroll_start..scroll_end).filter_map(|vis_idx| {
+        let issue_idx = *app.list.filtered_indices.get(vis_idx)?;
+        let issue = app.list.issues.get(issue_idx)?;
+        let selected = vis_idx == app.list.selected;
+        Some(build_issue_row(
+            issue,
+            selected,
+            cols,
+            app.now_unix_secs,
+            theme,
+        ))
+    });
+
+    let header = Row::new(header_cells).height(1).bottom_margin(1);
+    let table = Table::new(rows, constraints)
+        .header(header)
+        .column_spacing(1);
+    frame.render_widget(table, table_area);
+
+    render_selected_meta(frame, meta_area, app, theme);
+}
+
+#[derive(Debug, Clone, Copy)]
+struct TableColumns {
+    summary_w: usize,
+    show_assignee: bool,
+    show_media: bool,
+}
+
+fn build_issue_row<'a>(
+    issue: &'a Issue,
+    selected: bool,
+    cols: TableColumns,
+    now_unix_secs: i64,
+    theme: &Theme,
+) -> Row<'a> {
+    let marker = if selected { " ▶" } else { "  " };
+    let type_glyph = issue_type_glyph(&issue.issue_type);
+    let type_label = fit_to_width(&format!("{type_glyph} {}", issue.issue_type), 8);
+    let status_label = fit_to_width(&issue.status, 18);
+    let pri_label = fit_to_width(&format_priority(issue.priority.as_deref()), 7);
+    let summary_label = truncate_to_width(&issue.summary, cols.summary_w);
+    let updated_label = format_relative_time(issue.updated.as_deref(), now_unix_secs);
+
+    let mut cells = vec![
+        Cell::from(Span::styled(marker, theme.accent)),
+        Cell::from(Span::styled(
+            fit_to_width(&issue.key, 11),
+            if selected {
+                theme.accent
+            } else {
+                theme.text.add_modifier(Modifier::BOLD)
+            },
+        )),
+        Cell::from(Span::styled(
+            type_label,
+            theme.issue_type_style(&issue.issue_type),
+        )),
+        Cell::from(Span::styled(
+            status_label,
+            theme.status_badge(issue.status_category),
+        )),
+        Cell::from(Span::styled(
+            pri_label,
+            theme.priority_style(issue.priority.as_deref()),
+        )),
+        Cell::from(Span::styled(summary_label, theme.text)),
+    ];
+
+    if cols.show_assignee {
+        let assignee = issue
+            .assignee
+            .as_ref()
+            .map(|u| format!("@{}", u.short_handle()))
+            .unwrap_or_else(|| "-".to_string());
+        cells.push(Cell::from(Span::styled(
+            fit_to_width(&assignee, 10),
+            theme.muted,
+        )));
+    }
+
+    if cols.show_media {
+        let media = format_media(issue.image_count, issue.comment_count);
+        cells.push(Cell::from(Span::styled(
+            fit_to_width(&media, 12),
+            theme.muted,
+        )));
+    }
+
+    cells.push(Cell::from(Span::styled(
+        format!("{updated_label:>5}"),
+        theme.muted,
+    )));
+
+    let row = Row::new(cells).height(1);
+    if selected {
+        row.style(theme.selected_row)
+    } else {
+        row
+    }
+}
+
+fn render_selected_meta(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) {
+    let visible = app.list.filtered_indices.len();
+    let mut parts: Vec<String> = Vec::new();
+    if visible > 0 {
+        parts.push(format!("Row {} of {visible}", app.list.selected + 1));
+    } else {
+        parts.push("0 rows".to_string());
+    }
+
+    if let Some(issue) = app.list.selected_issue() {
+        if let Some(epic_key) = &issue.epic_key {
+            let epic_part = match &issue.epic_summary {
+                Some(sum) => format!("Epic: {epic_key} · {sum}"),
+                None => format!("Epic: {epic_key}"),
+            };
+            parts.push(epic_part);
+        }
+        if !issue.components.is_empty() {
+            parts.push(format!("Components: {}", issue.components.join(", ")));
+        }
+    }
+
+    if app.list.loading_more {
+        parts.push("Loading next page…".to_string());
+    } else if !app.list.is_last && app.list.next_cursor.is_some() {
+        parts.push("Scroll down for more".to_string());
+    } else {
+        parts.push("Press Enter for detail".to_string());
+    }
+
+    let line = format!("  {}", parts.join("  │  "));
+    let clipped = truncate_to_width(&line, area.width as usize);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(clipped, theme.muted))),
+        area,
+    );
+}
+
+fn issue_type_glyph(issue_type: &str) -> &'static str {
+    match issue_type.to_ascii_lowercase().as_str() {
+        "bug" | "defect" => "●",
+        "story" | "feature" => "■",
+        "epic" => "◈",
+        "sub-task" | "subtask" => "└",
+        _ => "◆",
+    }
+}
+
+fn format_priority(priority: Option<&str>) -> String {
+    match priority.unwrap_or_default().to_ascii_lowercase().as_str() {
+        "highest" | "blocker" | "critical" => "▲ Crit".to_string(),
+        "high" => "▲ High".to_string(),
+        "medium" | "normal" => "═ Med".to_string(),
+        "low" | "minor" => "▼ Low".to_string(),
+        "lowest" => "▼ Min".to_string(),
+        "" => "-".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn format_media(images: usize, comments: usize) -> String {
+    match (images, comments) {
+        (0, 0) => String::new(),
+        (0, c) => format!("      cmt:{c}"),
+        (i, c) => format!("img:{i} cmt:{c}"),
+    }
+}

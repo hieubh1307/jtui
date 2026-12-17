@@ -1,0 +1,30 @@
+{
+  "startAt": 2,
+  "maxResults": 2,
+  "total": 3,
+  "issues": [
+    {
+      "id": "20051",
+      "key": "PROJ-1051",
+      "fields": {
+        "summary": "Tối ưu truy vấn phân trang lịch sử đặt phòng",
+        "issuetype": { "name": "Task" },
+        "status": {
+          "name": "Done",
+          "statusCategory": { "key": "done" }
+        },
+        "priority": { "name": "Low" },
+        "assignee": {
+          "name": "lan",
+          "key": "JIRAUSER10103",
+          "displayName": "Lan Tran",
+          "emailAddress": "lan@example.internal",
+          "active": true
+        },
+        "updated": "2026-12-17T06:20:00.000+0700",
+        "comment": { "total": 0 },
+        "attachment": []
+      }
+    }
+  ]
+}

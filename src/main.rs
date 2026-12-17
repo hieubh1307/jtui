@@ -1,9 +1,15 @@
 //! Entry point for the `jtui` binary.
 
+use std::io::{self, BufReader};
 use std::path::PathBuf;
 
 use clap::Parser;
-use color_eyre::Result;
+use color_eyre::eyre::{Context, Result};
+
+use jtui::app::App;
+use jtui::app::runtime::{init_logging, run_tui};
+use jtui::backend::connect_profile;
+use jtui::config::{Config, default_config_path, run_first_run_setup};
 
 /// Terminal UI client for Jira Cloud and Jira Data Center / Server.
 #[derive(Debug, Parser)]
@@ -22,17 +28,55 @@ struct Cli {
     log_level: String,
 }
 
-fn main() -> Result<()> {
+#[tokio::main]
+async fn main() -> Result<()> {
     color_eyre::install()?;
     let cli = Cli::parse();
 
-    // TODO(M1): initialize logging, load config/profile, detect backend, and launch TEA loop.
-    let _ = (&cli.config, &cli.profile, &cli.log_level);
-    println!(
-        "jtui is under construction (M0 skeleton). Run `cargo run --example image_demo` for the image spike."
+    let _log_guard = init_logging(&cli.log_level)?;
+
+    let config_path = cli.config.unwrap_or_else(default_config_path);
+    let config = if config_path.exists() {
+        Config::load_from_path(&config_path)?
+    } else {
+        let stdin = io::stdin();
+        let mut reader = BufReader::new(stdin.lock());
+        let mut stdout = io::stdout().lock();
+        run_first_run_setup(&mut reader, &mut stdout, &config_path)?
+    };
+
+    let (profile_name, profile) = config.resolve_profile(cli.profile.as_deref())?;
+    let profile_name = profile_name.to_string();
+    let profile_clone = profile.clone();
+
+    let token = profile_clone
+        .resolve_token()
+        .with_context(|| format!("failed to load credentials for profile `{profile_name}`"))?;
+
+    let backend = connect_profile(&profile_clone, token)
+        .await
+        .with_context(|| {
+            format!(
+                "failed to connect to Jira at `{}` for profile `{profile_name}`",
+                profile_clone.base_url
+            )
+        })?;
+
+    tracing::info!(
+        profile = %profile_name,
+        deployment = ?backend.deployment_type(),
+        base_url = %backend.base_url(),
+        "connected Jira backend"
     );
 
-    Ok(())
+    let app = App::new(
+        config,
+        profile_name,
+        &profile_clone,
+        backend.deployment_type(),
+    );
+
+    run_tui(app, backend).await
 }
 
 #[cfg(test)]

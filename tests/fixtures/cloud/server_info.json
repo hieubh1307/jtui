@@ -1,0 +1,6 @@
+{
+  "baseUrl": "https://example-site.atlassian.net",
+  "version": "1001.0.0-SNAPSHOT",
+  "deploymentType": "Cloud",
+  "serverTitle": "Example Jira Cloud"
+}

@@ -1,0 +1,6 @@
+{
+  "baseUrl": "https://jira.example.internal",
+  "version": "9.12.4",
+  "deploymentType": "Server",
+  "serverTitle": "Example Jira Data Center"
+}

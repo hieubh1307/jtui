@@ -1,0 +1,49 @@
+{
+  "issues": [
+    {
+      "id": "10045",
+      "key": "PROJ-1045",
+      "fields": {
+        "summary": "Cập nhật bộ lọc tìm kiếm theo ngày nhận phòng",
+        "issuetype": { "name": "Task" },
+        "status": {
+          "name": "Ready for staging",
+          "statusCategory": { "key": "indeterminate" }
+        },
+        "priority": { "name": "Medium" },
+        "assignee": {
+          "accountId": "acc-lan",
+          "displayName": "Lan Tran",
+          "emailAddress": "lan@example.com",
+          "active": true
+        },
+        "updated": "2026-12-17T09:20:00.000+0700",
+        "comment": { "total": 4 },
+        "attachment": []
+      }
+    },
+    {
+      "id": "10033",
+      "key": "PROJ-1033",
+      "fields": {
+        "summary": "Migrate CI cache key to Cargo.lock v4 hash",
+        "issuetype": { "name": "Task" },
+        "status": {
+          "name": "Done",
+          "statusCategory": { "key": "done" }
+        },
+        "priority": { "name": "Low" },
+        "assignee": {
+          "accountId": "acc-bob",
+          "displayName": "Bob Wilson",
+          "emailAddress": "bob@example.com",
+          "active": true
+        },
+        "updated": "2026-12-15T10:20:00.000+0700",
+        "comment": { "total": 2 },
+        "attachment": []
+      }
+    }
+  ],
+  "isLast": true
+}
