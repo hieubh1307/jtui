@@ -539,3 +539,40 @@
 ### Notes for next steps
 - All planned milestones (`M0`–`M6`, `P1a`–`P1f`) from `docs/PLAN.md` are now complete.
 - Pre-release manual verification against the terminal matrix (`iTerm2`, `Kitty`/`Ghostty`, `WezTerm`, `Terminal.app`, `tmux`) is tracked in `docs/RELEASING.md`.
+
+
+## FIX1 — Never crash when the terminal doesn't answer queries
+
+### What was built
+- **Resilient terminal backend & fullscreen viewport setup (`src/app/terminal.rs`, `src/app/mod.rs`)**:
+  - Identified the root cause of `Error: The cursor position could not be read within a normal duration`: `ratatui 0.30`'s `Terminal::clear()` unconditionally invokes `Backend::get_cursor_position()` (`crossterm::cursor::position()` → `CSI 6n`), which times out and errors when a terminal, multiplexer, serial console, or slow SSH link does not answer.
+  - Added `ResilientBackend<B>` (`DEFAULT_TERMINAL_SIZE = 80x24`), `ViewportInit`, `resolve_fullscreen_viewport`, `resolve_cursor_position`, and `init_fullscreen_terminal`:
+    - Always initializes `Terminal::with_options(..., TerminalOptions { viewport: Viewport::Fullscreen })` without requiring cursor-position queries.
+    - In fullscreen mode (`ResilientBackend::fullscreen`), `get_cursor_position()` returns `Position::ORIGIN` directly without emitting `CSI 6n`, so `terminal.clear()` (both at startup and after returning from `$EDITOR`) never stalls or fails.
+    - In cursor-fallback mode (`ResilientBackend::with_cursor_fallback`), cursor-position errors/timeouts are caught, logged with `tracing::warn!`, and replaced with `Position::ORIGIN`.
+    - `size()` and `window_size()` cache the last valid non-zero dimensions and fall back to `80x24` with a warning log on errors or `0x0` dimensions.
+- **Bounded image capability probing with `8x16` half-blocks fallback (`src/media/{protocol,mod}.rs`, `src/app/media_state.rs`)**:
+  - Replaced default 2000 ms `Picker::from_query_stdio()` with bounded `Picker::from_query_stdio_with_options(picker_query_options())` (`PICKER_QUERY_TIMEOUT_MS = 400`, explicitly keeping `text_sizing_protocol = false` and `terminal_background_color_osc = false` so no extra `CSI 6n` or `OSC 11` queries are emitted).
+  - Added `DEFAULT_FALLBACK_FONT_SIZE = 8x16`, `fallback_halfblocks_picker()`, and `detect_picker_with_result` (injectable fallible query hook) that logs a `tracing::warn!` and falls back to Halfblocks (`8x16`) on timeout/error/non-TTY/silent responses while preserving tmux passthrough hints.
+- **Safe startup termios ordering (`src/app/runtime.rs`, `examples/image_demo.rs`)**:
+  - Updated `TerminalGuard` (`enter_raw()` before `detect_picker()`, then `enter_alternate_screen()`) so `crossterm` captures the true original shell termios before `ratatui-image` runs its stdio probe (preventing termios `~ICANON & ~ECHO` leaks when `ratatui-image` returns early on query timeout), wired `init_fullscreen_terminal` and resize fallback tracking into `run_tui_with_cache`, `run_external_editor_suspended`, and `examples/image_demo.rs`.
+- **Fallback tests & Troubleshooting docs (`tests/terminal_fallback.rs`, `README.md`)**:
+  - Added unit tests in `src/app/terminal.rs` and `src/media/protocol.rs`, plus end-to-end integration tests in `tests/terminal_fallback.rs` exercising timing-out cursor, size, window-size, and image-capability queries through to the first rendered `jtui` frame (`ui::view`).
+  - Added a `## Troubleshooting` section to `README.md` covering non-answering terminals / fallbacks and `tmux` `allow-passthrough`.
+
+### Files touched
+- `src/app/terminal.rs`
+- `src/app/mod.rs`
+- `src/app/runtime.rs`
+- `src/app/media_state.rs`
+- `src/media/{protocol,mod}.rs`
+- `examples/image_demo.rs`
+- `tests/terminal_fallback.rs`
+- `README.md`
+- `docs/PROGRESS.md`
+
+### Known gaps / TODOs
+- `ratatui-image` 12.0 only exposes custom fallback font sizes via the deprecated `Picker::from_fontsize` constructor (`Picker::halfblocks` hardcodes `10x20`), so `fallback_halfblocks_picker()` uses a locally documented `#[allow(deprecated)]` and forces `ProtocolType::Halfblocks` immediately; revisit if a future `ratatui-image` release adds a non-deprecated font-size setter.
+
+### Notes for next milestone
+- All startup terminal queries (`CSI 6n`, size/window-size, image capability/font-size) are now non-fatal and tested via injectable query hooks (`detect_picker_with_result`, `resolve_fullscreen_viewport`, `resolve_cursor_position`, `ResilientBackend`).

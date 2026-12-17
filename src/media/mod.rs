@@ -31,8 +31,9 @@ pub use crate::media::clipboard::{
 };
 pub use crate::media::index::AttachmentIndex;
 pub use crate::media::protocol::{
-    ImageProtocolConfig, PickerInit, detect_picker, detect_picker_with, protocol_display_label,
-    tmux_fallback_toast,
+    DEFAULT_FALLBACK_FONT_SIZE, ImageProtocolConfig, PICKER_QUERY_TIMEOUT_MS, PickerInit,
+    detect_picker, detect_picker_with, detect_picker_with_result, fallback_halfblocks_picker,
+    picker_query_options, protocol_display_label, tmux_fallback_toast,
 };
 
 /// Errors produced by media caching, decoding, encoding, or OS file helpers.

@@ -9,6 +9,7 @@ pub mod media_state;
 pub mod overlay;
 pub mod palette;
 pub mod runtime;
+pub mod terminal;
 pub mod upload;
 
 use std::collections::{HashMap, HashSet};

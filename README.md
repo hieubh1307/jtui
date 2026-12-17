@@ -283,6 +283,11 @@ cargo run --example image_demo
 
 > **Jira Cloud inline image limitation (`Ctrl+V` paste):** Jira Cloud's ADF `mediaSingle` / `media` node requires an internal Atlassian Media-Services file UUID (`attrs.id`) and `collection`, which Jira Cloud's public REST attachment upload endpoint (`POST /rest/api/3/issue/{key}/attachments`) does not return (it exposes only the numeric attachment ID and `content` download URL). Because passing a numeric attachment ID in ADF `media` fails validation or renders broken media, `jtui` uploads the pasted PNG as an issue attachment and composes Markdown `![name.png](name.png)` into a clean ADF text reference (`[Attachment: name.png]`) on Cloud, while Jira Data Center / Server composes it into native `!name.png|thumbnail!` wiki markup.
 
+## Troubleshooting
+
+- **Terminal does not answer startup queries (slow SSH, serial consoles, minimal terminals, multiplexers):** `jtui` never crashes if a terminal ignores control-sequence queries (such as `CSI 6n` cursor-position reports or graphics capability probes). Startup uses a fullscreen viewport that does not require cursor-position replies, bounds the image capability query timeout (400 ms), logs a warning to the rolling log file, and falls back automatically to Unicode half-blocks (`8x16` default cell size) and `80x24` if terminal size queries fail. To skip startup graphics probing entirely on slow links, set `image_protocol = "halfblocks"` (or `"off"`) under `[ui]` in `config.toml`.
+- **Images render as half-blocks inside `tmux`:** `tmux` blocks terminal capability queries and native graphics escape sequences by default. Add `set -g allow-passthrough on` to `~/.tmux.conf`, reload your tmux config (`tmux source-file ~/.tmux.conf`), and restart `jtui` (or set `[ui] image_protocol = "halfblocks"` to silence the one-time tmux hint).
+
 ## Development
 
 All tests run completely offline using `wiremock`, anonymised fixtures under `tests/fixtures/{cloud,dc}/`, and `insta` `TestBackend` snapshots — no live Jira instance or credentials are ever used.

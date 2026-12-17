@@ -8,7 +8,10 @@ use ratatui_image::picker::{Picker, ProtocolType};
 use ratatui_image::protocol::Protocol;
 use ratatui_image::sliced::SlicedProtocol;
 
-use crate::media::{DecodedImage, ImageProtocolConfig, PickerInit, protocol_display_label};
+use crate::media::{
+    DecodedImage, ImageProtocolConfig, PickerInit, fallback_halfblocks_picker,
+    protocol_display_label,
+};
 
 /// Download and decode lifecycle for a single image attachment.
 #[derive(Debug, Clone)]
@@ -166,7 +169,7 @@ impl MediaState {
         if configured == ImageProtocolConfig::Off {
             return Self::from_picker_init(PickerInit::disabled());
         }
-        let mut picker = Picker::halfblocks();
+        let mut picker = fallback_halfblocks_picker();
         if let Some(forced) = configured.explicit_protocol_type() {
             picker.set_protocol_type(forced);
         }
@@ -176,6 +179,7 @@ impl MediaState {
             configured,
             resolved,
             tmux_fallback_hint: None,
+            fallback_warning: None,
         })
     }
 

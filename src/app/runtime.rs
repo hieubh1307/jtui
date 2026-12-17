@@ -17,12 +17,14 @@ use crossterm::terminal::{
 use futures::StreamExt;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
+use ratatui::layout::Size;
 use tokio::sync::mpsc;
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::EnvFilter;
 
 use crate::app::composer::{resolve_editor_command, split_editor_command};
 use crate::app::media_state::{EncodeTarget, EncodedImage, ImageLoadState, MediaState};
+use crate::app::terminal::{ResilientBackend, init_fullscreen_terminal};
 use crate::app::{App, Effect, Msg, Toast, ToastLevel, update};
 use crate::backend::{BackendError, DEFAULT_LIST_FIELDS, JiraBackend};
 use crate::cache::CacheStore;
@@ -73,23 +75,38 @@ pub fn install_panic_hook() {
     }));
 }
 
-/// RAII guard that enters raw mode and alternate screen and always restores on drop.
-struct TerminalGuard;
+/// RAII guard that enters raw mode (and optionally the alternate screen) and always restores on drop.
+struct TerminalGuard {
+    in_alt_screen: bool,
+}
 
 impl TerminalGuard {
-    fn enter() -> Result<Self> {
+    /// Enters raw mode first so crossterm snapshots the original shell termios before any
+    /// startup stdio queries run (protecting against termios leaks when a query times out).
+    fn enter_raw() -> Result<Self> {
         enable_raw_mode().wrap_err("failed to enable terminal raw mode")?;
-        if let Err(err) = execute!(io::stdout(), EnterAlternateScreen, Hide) {
-            let _ = disable_raw_mode();
-            return Err(err).wrap_err("failed to enter alternate screen");
-        }
-        Ok(Self)
+        Ok(Self {
+            in_alt_screen: false,
+        })
+    }
+
+    /// Switches to the alternate screen buffer and hides the terminal cursor.
+    fn enter_alternate_screen(&mut self) -> Result<()> {
+        execute!(io::stdout(), EnterAlternateScreen, Hide)
+            .wrap_err("failed to enter alternate screen")?;
+        self.in_alt_screen = true;
+        Ok(())
     }
 }
 
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
-        restore_terminal();
+        if self.in_alt_screen {
+            restore_terminal();
+        } else {
+            let _ = disable_raw_mode();
+            let _ = execute!(io::stdout(), Show);
+        }
     }
 }
 
@@ -106,11 +123,14 @@ pub async fn run_tui_with_cache(
 ) -> Result<()> {
     install_panic_hook();
 
+    let mut guard = TerminalGuard::enter_raw()?;
+
     // Query terminal image graphics capabilities before entering the alternate screen (PLAN §6).
     let picker_init = detect_picker(&app.config.ui.image_protocol);
     tracing::info!(
         configured = ?picker_init.configured,
         resolved = ?picker_init.resolved,
+        fallback_warning = ?picker_init.fallback_warning,
         "initialized terminal image protocol picker"
     );
     app.set_picker_init(picker_init);
@@ -123,16 +143,12 @@ pub async fn run_tui_with_cache(
         .max(1024 * 1024);
     let disk_cache = Arc::new(DiskCache::for_site(&app.base_url, max_cache_bytes));
 
-    let _guard = TerminalGuard::enter()?;
+    guard.enter_alternate_screen()?;
 
     let stdout = io::stdout();
     let term_backend = CrosstermBackend::new(stdout);
-    let mut terminal = Terminal::new(term_backend)?;
-    terminal.clear()?;
-
-    if let Ok(size) = terminal.size() {
-        app.terminal_size = (size.width, size.height);
-    }
+    let (mut terminal, viewport_init) = init_fullscreen_terminal(term_backend)?;
+    app.terminal_size = (viewport_init.size.width, viewport_init.size.height);
 
     let (tx, mut rx) = mpsc::unbounded_channel::<Msg>();
     let user_search_seqs: Arc<Mutex<HashMap<String, u64>>> = Arc::new(Mutex::new(HashMap::new()));
@@ -185,6 +201,7 @@ pub async fn run_tui_with_cache(
                         needs_redraw = true;
                     }
                     Some(Ok(Event::Resize(w, h))) => {
+                        terminal.backend().set_fallback_size(Size::new(w, h));
                         let effects = update(&mut app, Msg::Resize(w, h));
                         let (editor_req, async_effects) = split_editor_effects(effects);
                         pending_editor = editor_req;
@@ -847,7 +864,7 @@ fn split_editor_effects(effects: Vec<Effect>) -> (Option<(u64, String, String)>,
 }
 
 fn run_external_editor_suspended(
-    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    terminal: &mut Terminal<ResilientBackend<CrosstermBackend<io::Stdout>>>,
     issue_key: &str,
     seq: u64,
     initial_text: &str,

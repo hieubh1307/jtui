@@ -15,6 +15,8 @@ use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
+use jtui::app::terminal::init_fullscreen_terminal;
+use jtui::media::{detect_picker as detect_terminal_picker, fallback_halfblocks_picker};
 use ratatui::backend::{CrosstermBackend, TestBackend};
 use ratatui::layout::{Constraint, Layout};
 use ratatui::style::{Color, Modifier, Style};
@@ -37,22 +39,34 @@ struct DemoCaption {
 }
 
 /// RAII guard that always restores terminal state on normal exit or early error.
-struct TerminalGuard;
+struct TerminalGuard {
+    in_alt_screen: bool,
+}
 
 impl TerminalGuard {
-    fn enter() -> Result<Self> {
+    fn enter_raw() -> Result<Self> {
         enable_raw_mode().wrap_err("failed to enable terminal raw mode")?;
-        if let Err(err) = execute!(io::stdout(), EnterAlternateScreen, Hide) {
-            let _ = disable_raw_mode();
-            return Err(err).wrap_err("failed to enter alternate screen");
-        }
-        Ok(Self)
+        Ok(Self {
+            in_alt_screen: false,
+        })
+    }
+
+    fn enter_alternate_screen(&mut self) -> Result<()> {
+        execute!(io::stdout(), EnterAlternateScreen, Hide)
+            .wrap_err("failed to enter alternate screen")?;
+        self.in_alt_screen = true;
+        Ok(())
     }
 }
 
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
-        restore_terminal();
+        if self.in_alt_screen {
+            restore_terminal();
+        } else {
+            let _ = disable_raw_mode();
+            let _ = execute!(io::stdout(), Show);
+        }
     }
 }
 
@@ -78,20 +92,9 @@ fn resolve_probe_path() -> PathBuf {
 }
 
 fn detect_picker() -> (Picker, Option<String>) {
-    if !io::stdout().is_terminal() || !io::stdin().is_terminal() {
-        return (
-            Picker::halfblocks(),
-            Some("stdio is not a TTY; using halfblocks".to_string()),
-        );
-    }
-
-    match Picker::from_query_stdio() {
-        Ok(picker) => (picker, None),
-        Err(err) => (
-            Picker::halfblocks(),
-            Some(format!("protocol query failed ({err}); using halfblocks")),
-        ),
-    }
+    let init = detect_terminal_picker("auto");
+    let picker = init.picker.unwrap_or_else(fallback_halfblocks_picker);
+    (picker, init.fallback_warning)
 }
 
 fn render_frame(frame: &mut Frame<'_>, image_state: &mut StatefulProtocol, caption: &DemoCaption) {
@@ -160,21 +163,20 @@ fn main() -> Result<()> {
     let image_width = dyn_img.width();
     let image_height = dyn_img.height();
 
-    // Query protocol capabilities before entering the alternate screen.
-    let (picker, fallback_note) = detect_picker();
-    let font_size = picker.font_size();
-    let caption = DemoCaption {
-        protocol: picker.protocol_type(),
-        font_width: font_size.width,
-        font_height: font_size.height,
-        image_width,
-        image_height,
-        fallback_note,
-    };
+    let is_tty = io::stdout().is_terminal() && io::stdin().is_terminal();
 
-    let mut image_state = picker.new_resize_protocol(dyn_img);
-
-    if !io::stdout().is_terminal() || !io::stdin().is_terminal() {
+    if !is_tty {
+        let (picker, fallback_note) = detect_picker();
+        let font_size = picker.font_size();
+        let caption = DemoCaption {
+            protocol: picker.protocol_type(),
+            font_width: font_size.width,
+            font_height: font_size.height,
+            image_width,
+            image_height,
+            fallback_note,
+        };
+        let mut image_state = picker.new_resize_protocol(dyn_img);
         let backend = TestBackend::new(80, 24);
         let mut terminal = Terminal::new(backend)?;
         terminal.draw(|frame| render_frame(frame, &mut image_state, &caption))?;
@@ -189,10 +191,25 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    let _guard = TerminalGuard::enter()?;
+    let mut guard = TerminalGuard::enter_raw()?;
+
+    // Query protocol capabilities before entering the alternate screen.
+    let (picker, fallback_note) = detect_picker();
+    let font_size = picker.font_size();
+    let caption = DemoCaption {
+        protocol: picker.protocol_type(),
+        font_width: font_size.width,
+        font_height: font_size.height,
+        image_width,
+        image_height,
+        fallback_note,
+    };
+
+    let mut image_state = picker.new_resize_protocol(dyn_img);
+
+    guard.enter_alternate_screen()?;
     let backend = CrosstermBackend::new(io::stdout());
-    let mut terminal = Terminal::new(backend)?;
-    terminal.clear()?;
+    let (mut terminal, _viewport_init) = init_fullscreen_terminal(backend)?;
 
     let mut needs_redraw = true;
     loop {
