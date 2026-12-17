@@ -8,7 +8,7 @@ A fast, standalone terminal UI client for **Jira Cloud** and **Jira Data Center 
 
 - **Jira Cloud & Data Center / Server**: Automatic deployment detection via `/rest/api/2/serverInfo`, REST v3 + ADF on Cloud, REST v2 + Jira wiki markup on Data Center / Server, Basic (`email:token` / `user:pass`) and Bearer PAT authentication, and automatic `429 Retry-After` / `503` backoff.
 - **Issue List & Responsive Preview**: Numbered saved JQL filters (`1`–`9`), built-in `m` (`:mine`) quick toggle for all issues assigned to you across every status (including Done/resolved), inline JQL editing (`J`), instant local fuzzy filtering (`/`, Unicode/diacritic-aware via `nucleo-matcher`), lazy scroll-to-end pagination, status category badges, and an automatic live preview split when terminal width ≥ `preview_min_width` (default `160` cols).
-- **Stacked Issue Detail Views**: Breadcrumb navigation stack (`Enter` pushes linked issues/subtasks, `Esc` pops back), tabs for **Overview**, **Comments**, **Attachments**, and **Links & Subtasks**, rich-text rendering (headings, lists, task lists, code blocks, callout panels, quotes, tables, mentions, links, status pills), browser launch (`o`), and clipboard copy (`y` / `Y`).
+- **Stacked Issue Detail Views**: Breadcrumb navigation stack (`Enter` pushes linked issues/subtasks, `Esc` pops back), tabs for **Overview**, **Comments**, **Attachments**, and **Links & Subtasks**, rich-text rendering (headings, lists, task lists, code blocks, callout panels, quotes, tables, mentions, links, status pills), rich-text link picker (`f` / `:link`) for opening or copying URLs from descriptions and comments, browser launch (`o`), and clipboard copy (`y` / `Y`).
 - **Inline Images, Uploads & Full-Screen Viewer**: Auto-detected terminal graphics protocols (Kitty, iTerm2, Sixel, or Unicode half-blocks fallback), lazy inline images in descriptions and comments, Attachments tab thumbnails, local file uploads (`u` / `:upload`) with path completion and progress toasts, full-screen gallery viewer with zoom (`+`/`-`/`z`), OS open (`o`), Save to Downloads (`s`), and an LRU disk cache.
 - **Workflow Transitions, Field Editing & Issue Creation**: Fuzzy transition picker (`t` or `:move <status>`) and `editmeta`/`createmeta`-driven forms for editing fields (`e`, `a` assign, `p` priority, `l` labels) and creating issues or sub-tasks (`n` / `N` with reusable `[[profiles.<name>.templates]]`), supporting single/multi-select, tags, text, textarea, number, date/datetime, debounced assignable-user pickers, and per-field server validation errors.
 - **Markdown Comment Composer**: Inline multi-line editing (`c`) or external `$VISUAL` / `$EDITOR` (`Ctrl+E` / `Ctrl+G`), clipboard image paste (`Ctrl+V`, saving a temporary PNG, uploading as an issue attachment, and inserting an image reference), `@` mention autocomplete (`@[Display Name](id)` → ADF mention on Cloud / `[~username]` on DC), live rendered ADF/Wiki preview (`Ctrl+P`), and edit/delete (`e`/`d`) for your latest own comment.
@@ -203,6 +203,7 @@ Footer hints and the `?` help overlay are generated directly from the active key
 | Detail | `n` / `N` | Create new issue / create sub-task under current issue |
 | Detail | `B` | Open Kanban / Scrum board |
 | Detail | `o` | Open issue in browser (or open attachment with OS app on Attachments tab) |
+| Detail | `f` | Open link picker for URLs in the description and loaded comments (`open_link`) |
 | Detail | `s` | Save selected attachment to Downloads (on Attachments tab) |
 | Detail | `u` | Upload a local file attachment (path input with Tab completion) |
 | Detail | `y` / `Y` | Copy issue key / issue browse URL |
@@ -227,6 +228,7 @@ Footer hints and the `?` help overlay are generated directly from the active key
 | Modal | Key | Action |
 |---|---|---|
 | Transition / Field / Board Picker | `Type`, `↑`/`↓`, `Enter`, `Esc` | Fuzzy-filter, select, or cancel |
+| Link Picker | `Type`, `↑`/`↓`, `Enter`, `Ctrl+Y`, `Esc` | Fuzzy-filter, open URL in browser (`http`/`https`/`mailto`), copy URL, or close |
 | Dynamic Forms (Transition / Edit / Create) | `Tab` / `Shift+Tab`, `j`/`k`, `Space`, `/` | Navigate fields, toggle options, filter multi-select |
 | Dynamic Forms | `Ctrl+E` (Create) / `Ctrl+S` / `Esc` | Open Markdown description composer / submit / back |
 | Comment Composer | `@` | Trigger assignable-user mention autocomplete |
@@ -249,6 +251,7 @@ Supported palette commands (leading `:` optional):
 - `filter <name|number>` — switch saved JQL filter
 - `mine` — toggle built-in "Mine · all statuses" quick filter from any screen (shows all issues assigned to you across every status, including Done/resolved)
 - `browser` — open active issue in web browser
+- `link` — open fuzzy link picker for URLs in the issue description and loaded comments
 - `copy key` / `copy url` — copy issue key or browse URL to clipboard
 - `image` — open full-screen Image Viewer
 - `upload [path]` / `attach [path]` — upload a local file attachment (opens path-completion modal or uploads immediately)

@@ -1,0 +1,40 @@
+---
+source: tests/link_picker.rs
+expression: rendered
+---
+  JIRA   ▸ PROJ ▸ Current sprint ▸ PROJ-1042                                                      :cmd  Ctrl+P palette  │  @minh  │  ? help
+  ● 1 Overview    2 Comments (2)    3 Attachments (0)    4 Links & Subtasks (0)                          Tab / [ ] switch tabs  ·  Esc back
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ ● PROJ-1042  Sửa lỗi hiển thị danh sách khi tên dài có dấu                                                                   In Progress │
+│ Type: Bug    Priority: ▲ High    Assignee: Minh Pham (@minh)    Reporter: Alice Nguyen (@alice)                                          │
+│ Updated: 12m ago    ╭ Open Link · PROJ-1042 ────────────────────────────────────────────────────── 5/5 · Esc close ╮                     │
+╰─────────────────────│ Sửa lỗi hiển thị danh sách khi tên dài có dấu                                                │─────────────────────╯
+╭ Description & Activi│ ──────────────────────────────────────────────────────────────────────────────────────────── │────────────── 3 tab ╮
+│ Spec: UI Table Grid │ / Filter links…█                                                                             │                     │
+│ related Epic PROJ-98│ ──────────────────────────────────────────────────────────────────────────────────────────── │                     │
+│                     │ ▸ UI Table Grid Guidelines   https://docs.example.internal/ui/table-grid    Description      │                     │
+│ ────────────────────│   Epic PROJ-980              https://example-site.atlassian.net/browse/PR…  Description      │                     │
+│ RECENT COMMENTS (2) │   https://staging.example.internal/builds/418                               Comment · @alice │                     │
+│ @alice 2h ago:      │   ⚠ Unsafe script            javascript:alert(1)                            Comment · @alice │                     │
+│   Repro build at htt│   QA Lead                    mailto:qa@example.com                          Comment · @bob   │                     │
+│   (javascript:alert(│                                                                                              │                     │
+│ @bob 1h ago:        │                                                                                              │                     │
+│   Contact QA Lead (m│                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │─────────────────────╯
+│                     │                                                                                              │(0) ────────── 4 tab ╮
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │ ──────────────────────────────────────────────────────────────────────────────────────────── │                     │
+│                     │ URL: https://docs.example.internal/ui/table-grid                                             │                     │
+│                     │ Enter open  ·  Ctrl+Y copy URL  ·  ↑/↓ select  ·  Esc close                                  │                     │
+│                     ╰──────────────────────────────────────────────────────────────────────────────────────────────╯                     │
+│                                                                                         ││                                               │
+│                                                                                         ││                                               │
+│                                                                                         ││                                               │
+│                                                                                         ││                                               │
+│                                                                                         ││                                               │
+│                                                                                         ││                                               │
+╰─────────────────────────────────────────────────────────────────────────────────────────╯╰───────────────────────────────────────────────╯
+ Type fuzzy filter  ↑/↓ select  Enter open  Ctrl+Y copy URL  Esc close                                           [MODAL: LINKS · PROJ-1042]

@@ -63,6 +63,8 @@ pub enum PaletteCommand {
     ToggleMine,
     /// Open the active issue in the system web browser (`browser`).
     OpenBrowser,
+    /// Open the rich-text link picker for URLs in the active issue (`link`).
+    OpenLink,
     /// Copy the active issue key to clipboard (`copy key`).
     CopyKey,
     /// Copy the active issue URL to clipboard (`copy url`).
@@ -416,6 +418,19 @@ impl PaletteOverlay {
             },
             PaletteEntry {
                 kind: PaletteEntryKind::Action,
+                label: ":link".to_string(),
+                description: format!("Open a link from {ctx_label} description or comments"),
+                shortcut: app
+                    .keymap
+                    .key_for(KeyContext::Detail, Action::OpenLink)
+                    .unwrap_or_else(|| "f".to_string()),
+                status_category: None,
+                search_aliases: "links url urls browser open_link".to_string(),
+                autocomplete: "link".to_string(),
+                direct_command: Some(PaletteCommand::OpenLink),
+            },
+            PaletteEntry {
+                kind: PaletteEntryKind::Action,
                 label: ":copy key".to_string(),
                 description: format!("Copy {ctx_label} key to system clipboard"),
                 shortcut: app
@@ -724,6 +739,7 @@ pub fn parse_palette_command(raw: &str) -> Result<Option<PaletteCommand>, String
         "browser" | "open-browser" | "open_browser" | "web" => {
             Ok(Some(PaletteCommand::OpenBrowser))
         }
+        "link" | "links" | "open-link" | "open_link" => Ok(Some(PaletteCommand::OpenLink)),
         "copy" => match rest.to_ascii_lowercase().as_str() {
             "" | "key" => Ok(Some(PaletteCommand::CopyKey)),
             "url" | "link" => Ok(Some(PaletteCommand::CopyUrl)),

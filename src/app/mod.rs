@@ -41,9 +41,10 @@ pub use crate::app::media_state::{
 pub use crate::app::overlay::{
     BoardPickerOverlay, BoardPickerState, BoardPickerStep, ConfirmAction, ConfirmOverlay,
     CreateIssueOverlay, CreateIssueStep, CreateIssueTypePickerState, CreatePickerItem,
-    EditFieldOverlay, EditFieldStep, FieldPickerState, HelpOverlay, Overlay, TransitionOverlay,
-    TransitionPickerState, TransitionStep, match_boards, resolve_create_picker_hint,
-    resolve_issue_type_for_template, resolve_target_field, resolve_target_transition,
+    EditFieldOverlay, EditFieldStep, FieldPickerState, HelpOverlay, LinkPickerOverlay, Overlay,
+    TransitionOverlay, TransitionPickerState, TransitionStep, match_boards, match_links,
+    resolve_create_picker_hint, resolve_issue_type_for_template, resolve_target_field,
+    resolve_target_transition,
 };
 pub use crate::app::palette::{
     MAX_RECENT_ISSUES, PaletteCommand, PaletteEntry, PaletteEntryKind, PaletteOverlay,
@@ -59,6 +60,7 @@ use crate::cache::{
 };
 use crate::config::{Config, IssueTemplate, ProfileConfig, SavedFilter, mine_all_statuses_jql};
 use crate::doc::compose::{compose_body, doc_to_markdown};
+use crate::doc::links::{escape_control_chars, extract_issue_links, validate_openable_url};
 use crate::domain::{
     Attachment, Board, BoardConfig, BoardPage, Comment, CommentPage, ComposedBody, DeploymentType,
     FieldMeta, Issue, IssueStub, IssueTypeMeta, PageCursor, SearchPage, Sprint, StatusCategory,
@@ -966,6 +968,7 @@ impl App {
                 }
                 Overlay::UploadAttachment(_) => KeyContext::UploadAttachment,
                 Overlay::BoardPicker(_) => KeyContext::BoardPicker,
+                Overlay::LinkPicker(_) => KeyContext::LinkPicker,
                 Overlay::Confirm(_) => KeyContext::Confirm,
                 Overlay::Palette(_) => KeyContext::Palette,
                 Overlay::Help(_) => KeyContext::Help,
@@ -1506,6 +1509,115 @@ impl App {
         }]
     }
 
+    /// Opens the rich-text link picker modal (`f` on Detail / `:link`) for URLs in the active
+    /// issue's description and loaded comments.
+    ///
+    /// Always shows the picker when at least one link exists (including when there is exactly one),
+    /// and displays an informational toast when no links are present.
+    pub fn open_link_picker(&mut self) -> Vec<Effect> {
+        let base_url = (!self.base_url.is_empty()).then_some(self.base_url.as_str());
+        let extracted = match self.active_screen() {
+            Screen::Detail(detail) => {
+                let key = detail.key.clone();
+                let summary = detail
+                    .issue
+                    .as_ref()
+                    .map(|i| i.summary.clone())
+                    .unwrap_or_default();
+                let links = extract_issue_links(
+                    detail.issue.as_ref().map(|i| &i.description),
+                    detail.effective_comments(),
+                    base_url,
+                );
+                Some((key, summary, links))
+            }
+            Screen::List | Screen::Board | Screen::ImageViewer(_) => {
+                if let Some(key) = self.active_issue_key().map(ToString::to_string)
+                    && let Some(cached) = self.issue_cache.get(&key)
+                {
+                    let comments = self
+                        .cached_comments
+                        .get(&key)
+                        .map(|c| c.comments.as_slice())
+                        .unwrap_or(&cached.comments);
+                    let links = extract_issue_links(Some(&cached.description), comments, base_url);
+                    Some((key, cached.summary.clone(), links))
+                } else {
+                    None
+                }
+            }
+        };
+
+        let Some((key, summary, links)) = extracted else {
+            self.set_toast(Toast {
+                message: "Open an issue detail screen (Enter) to view links.".to_string(),
+                level: ToastLevel::Info,
+            });
+            return Vec::new();
+        };
+
+        if links.is_empty() {
+            self.set_toast(Toast {
+                message: format!("No links found in {key}."),
+                level: ToastLevel::Info,
+            });
+            return Vec::new();
+        }
+
+        self.overlay = Some(Overlay::LinkPicker(Box::new(LinkPickerOverlay::new(
+            key, summary, links,
+        ))));
+        Vec::new()
+    }
+
+    /// Refreshes an open [`Overlay::LinkPicker`] for `key` when the issue or comments finish loading,
+    /// preserving the currently selected URL so selection never jumps.
+    pub fn sync_link_picker_if_open(&mut self, key: &str) {
+        if !matches!(self.overlay, Some(Overlay::LinkPicker(ref lp)) if lp.issue_key == key) {
+            return;
+        }
+        let base_url = (!self.base_url.is_empty()).then_some(self.base_url.as_str());
+        let refreshed = self
+            .screens
+            .iter()
+            .rev()
+            .find_map(|screen| match screen {
+                Screen::Detail(detail) if detail.key == key => {
+                    let summary = detail
+                        .issue
+                        .as_ref()
+                        .map(|i| i.summary.clone())
+                        .unwrap_or_default();
+                    let links = extract_issue_links(
+                        detail.issue.as_ref().map(|i| &i.description),
+                        detail.effective_comments(),
+                        base_url,
+                    );
+                    Some((summary, links))
+                }
+                _ => None,
+            })
+            .or_else(|| {
+                let cached = self.issue_cache.get(key)?;
+                let comments = self
+                    .cached_comments
+                    .get(key)
+                    .map(|c| c.comments.as_slice())
+                    .unwrap_or(&cached.comments);
+                let links = extract_issue_links(Some(&cached.description), comments, base_url);
+                Some((cached.summary.clone(), links))
+            });
+
+        if let (Some((summary, links)), Some(Overlay::LinkPicker(lp))) =
+            (refreshed, self.overlay.as_mut())
+        {
+            if !summary.is_empty() {
+                lp.issue_summary = summary;
+            }
+            lp.refresh_links(links);
+        }
+    }
+
     /// Switches to `Screen::Board` and begins loading `board_id` configuration, sprint, and issues.
     pub fn activate_board(&mut self, board_id: u64, board_meta: Option<&Board>) -> Vec<Effect> {
         self.ensure_board_screen_active();
@@ -1690,6 +1802,7 @@ impl App {
                     Vec::new()
                 }
             }
+            PaletteCommand::OpenLink => self.open_link_picker(),
             PaletteCommand::CopyKey => {
                 if let Some(key) = self.active_issue_key().map(ToString::to_string) {
                     vec![Effect::CopyToClipboard {
@@ -2482,6 +2595,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Effect> {
                     if let Some(persist) = app.record_issue_seen(&issue, &effective_comments) {
                         effects.push(persist);
                     }
+                    app.sync_link_picker_if_open(&key);
                     effects.extend(plan_visible_media_effects(app));
                     return effects;
                 }
@@ -2564,6 +2678,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Effect> {
                             }
                         }
                     }
+                    app.sync_link_picker_if_open(&key);
                     effects.extend(plan_visible_media_effects(app));
                     return effects;
                 }
@@ -3095,6 +3210,10 @@ fn apply_detail_action(app: &mut App, action: Action) -> Vec<Effect> {
     // Handle actions that push onto `app.screens` separately to avoid overlapping borrows.
     if action == Action::OpenImageViewer {
         return open_image_viewer_from_detail(app, None);
+    }
+
+    if action == Action::OpenLink {
+        return app.open_link_picker();
     }
 
     if action == Action::SaveAttachment {
@@ -4052,6 +4171,9 @@ fn handle_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
     }
     if matches!(app.overlay.as_ref(), Some(Overlay::BoardPicker(_))) {
         return handle_board_picker_overlay_key(app, key);
+    }
+    if matches!(app.overlay.as_ref(), Some(Overlay::LinkPicker(_))) {
+        return handle_link_picker_overlay_key(app, key);
     }
 
     let is_submitting = matches!(
@@ -6376,6 +6498,129 @@ fn handle_board_picker_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> 
             app.overlay = None;
             app.activate_board(board.id, Some(&board))
         }
+    }
+}
+
+fn handle_link_picker_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
+    enum LinkAction {
+        None,
+        Close,
+        Open { url: String, label: String },
+        Copy(String),
+    }
+
+    let action = match app.overlay.as_mut() {
+        Some(Overlay::LinkPicker(picker)) => match key.code {
+            KeyCode::Esc => {
+                if !picker.query.is_empty() {
+                    picker.query.clear();
+                    picker.recompute_fuzzy();
+                    LinkAction::None
+                } else {
+                    LinkAction::Close
+                }
+            }
+            KeyCode::Up => {
+                picker.move_selection(-1);
+                LinkAction::None
+            }
+            KeyCode::Down => {
+                picker.move_selection(1);
+                LinkAction::None
+            }
+            KeyCode::PageUp => {
+                picker.move_selection(-(PAGE_JUMP_ROWS as isize));
+                LinkAction::None
+            }
+            KeyCode::PageDown => {
+                picker.move_selection(PAGE_JUMP_ROWS as isize);
+                LinkAction::None
+            }
+            KeyCode::Home => {
+                picker.selected = 0;
+                LinkAction::None
+            }
+            KeyCode::End => {
+                if !picker.filtered_indices.is_empty() {
+                    picker.selected = picker.filtered_indices.len() - 1;
+                }
+                LinkAction::None
+            }
+            KeyCode::Char('p' | 'P' | 'k' | 'K')
+                if key.modifiers.contains(KeyModifiers::CONTROL) =>
+            {
+                picker.move_selection(-1);
+                LinkAction::None
+            }
+            KeyCode::Char('n' | 'N' | 'j' | 'J')
+                if key.modifiers.contains(KeyModifiers::CONTROL) =>
+            {
+                picker.move_selection(1);
+                LinkAction::None
+            }
+            KeyCode::Char('y' | 'Y') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                if let Some(link) = picker.selected_link() {
+                    LinkAction::Copy(link.url.clone())
+                } else {
+                    LinkAction::None
+                }
+            }
+            KeyCode::Enter => {
+                if let Some(link) = picker.selected_link() {
+                    LinkAction::Open {
+                        url: link.url.clone(),
+                        label: escape_control_chars(&link.text),
+                    }
+                } else {
+                    LinkAction::None
+                }
+            }
+            KeyCode::Backspace => {
+                picker.query.pop();
+                picker.recompute_fuzzy();
+                LinkAction::None
+            }
+            KeyCode::Char('u' | 'U') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                picker.query.clear();
+                picker.recompute_fuzzy();
+                LinkAction::None
+            }
+            KeyCode::Char(c) if !has_non_text_modifier(key.modifiers) => {
+                picker.query.push(c);
+                picker.recompute_fuzzy();
+                LinkAction::None
+            }
+            _ => LinkAction::None,
+        },
+        _ => LinkAction::None,
+    };
+
+    match action {
+        LinkAction::None => Vec::new(),
+        LinkAction::Close => {
+            app.overlay = None;
+            Vec::new()
+        }
+        LinkAction::Copy(url) => {
+            app.overlay = None;
+            vec![Effect::CopyToClipboard {
+                label: "URL",
+                text: url,
+            }]
+        }
+        LinkAction::Open { url, label } => match validate_openable_url(&url) {
+            Ok(()) => {
+                app.overlay = None;
+                vec![Effect::OpenBrowser { url, key: label }]
+            }
+            Err(reason) => {
+                app.set_toast(Toast {
+                    message: reason,
+                    level: ToastLevel::Error,
+                });
+                Vec::new()
+            }
+        },
     }
 }
 

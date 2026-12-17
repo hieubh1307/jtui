@@ -24,6 +24,8 @@ pub enum KeyContext {
     BoardFilter,
     /// Picking a Jira Agile board from the board picker modal.
     BoardPicker,
+    /// Picking a hyperlink from an issue's description or comments (`f` on Detail / `:link`).
+    LinkPicker,
     /// Picking a workflow transition inside the transition modal overlay.
     TransitionPicker,
     /// Editing required/optional fields inside the transition form overlay.
@@ -132,6 +134,8 @@ pub enum Action {
     Refresh,
     /// Open the active issue in the system web browser.
     OpenBrowser,
+    /// Open the rich-text link picker for URLs in the issue description and comments (`f` on Detail).
+    OpenLink,
     /// Copy the active issue key to the clipboard.
     CopyKey,
     /// Copy the active issue URL to the clipboard.
@@ -721,6 +725,11 @@ impl Default for Keymap {
             },
             KeyBinding {
                 context: Some(KeyContext::Detail),
+                chord: KeyChord::plain(KeyCode::Char('f')),
+                action: Action::OpenLink,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Detail),
                 chord: KeyChord::plain(KeyCode::Char('y')),
                 action: Action::CopyKey,
             },
@@ -1304,6 +1313,7 @@ impl Keymap {
                         | KeyContext::ComposerMention
                         | KeyContext::UploadAttachment
                         | KeyContext::BoardPicker
+                        | KeyContext::LinkPicker
                         | KeyContext::Confirm
                         | KeyContext::Palette
                 ),
@@ -1412,6 +1422,11 @@ impl Keymap {
                     HelpRow {
                         keys: "browser".to_string(),
                         description: "Open active issue in the system web browser".to_string(),
+                    },
+                    HelpRow {
+                        keys: "link".to_string(),
+                        description: "Open link picker for URLs in description & comments"
+                            .to_string(),
                     },
                     HelpRow {
                         keys: "copy key | copy url".to_string(),
@@ -1752,6 +1767,9 @@ impl Keymap {
                 let back = self
                     .key_for_with_cmd(context, Action::Back, show_cmd_p)
                     .unwrap_or_else(|| "Esc".to_string());
+                let links = self
+                    .key_for_with_cmd(context, Action::OpenLink, show_cmd_p)
+                    .unwrap_or_else(|| "f".to_string());
 
                 vec![
                     KeyHint {
@@ -1793,6 +1811,10 @@ impl Keymap {
                     KeyHint {
                         keys: back,
                         label: "back",
+                    },
+                    KeyHint {
+                        keys: links,
+                        label: "links",
                     },
                 ]
             }
@@ -1961,6 +1983,28 @@ impl Keymap {
                 KeyHint {
                     keys: "Esc".to_string(),
                     label: "cancel",
+                },
+            ],
+            KeyContext::LinkPicker => vec![
+                KeyHint {
+                    keys: "Type".to_string(),
+                    label: "fuzzy filter",
+                },
+                KeyHint {
+                    keys: "↑/↓".to_string(),
+                    label: "select",
+                },
+                KeyHint {
+                    keys: "Enter".to_string(),
+                    label: "open",
+                },
+                KeyHint {
+                    keys: "Ctrl+Y".to_string(),
+                    label: "copy URL",
+                },
+                KeyHint {
+                    keys: "Esc".to_string(),
+                    label: "close",
                 },
             ],
             KeyContext::TransitionPicker => vec![
@@ -2300,6 +2344,7 @@ fn default_scopes_for_action(action: Action) -> Vec<Option<KeyContext>> {
         Action::SelectDetailTab(_)
         | Action::NextTab
         | Action::PrevTab
+        | Action::OpenLink
         | Action::OpenImageViewer
         | Action::UploadAttachment
         | Action::NewSubtask
@@ -2345,6 +2390,7 @@ fn action_description(action: Action, context: Option<KeyContext>) -> &'static s
             "Open issue in browser (or attachment in OS app)"
         }
         (Action::OpenBrowser, _) => "Open issue in system web browser",
+        (Action::OpenLink, _) => "Open link from description or comments",
         (Action::CopyKey, _) => "Copy issue key to clipboard",
         (Action::CopyUrl, _) => "Copy issue URL to clipboard",
         (Action::OpenImageViewer, _) => "Open full-screen image viewer",
@@ -2400,6 +2446,7 @@ fn parse_action_name(raw: &str) -> Option<Action> {
         "jql" => Some(Action::StartJqlEdit),
         "refresh" => Some(Action::Refresh),
         "browser" | "open_browser" => Some(Action::OpenBrowser),
+        "open_link" | "open-link" | "link" | "links" => Some(Action::OpenLink),
         "copy_key" => Some(Action::CopyKey),
         "copy_url" => Some(Action::CopyUrl),
         "images" | "image_viewer" => Some(Action::OpenImageViewer),

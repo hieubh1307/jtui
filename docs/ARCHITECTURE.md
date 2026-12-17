@@ -83,6 +83,7 @@ Overlays render above the topmost screen and capture input until dismissed or su
 - `Overlay::Composer(Box<ComposerOverlay>)` — inline `ratatui-textarea` Markdown composer (`c`, `e` on Comments tab, `Ctrl+E` in Create Issue) with floating `@` mention autocomplete popup, `Ctrl+V` clipboard image paste/upload, `Ctrl+E`/`Ctrl+G` external `$EDITOR` handoff, `Ctrl+P` live rendered ADF/Wiki preview, and dirty-draft discard confirmation.
 - `Overlay::UploadAttachment(Box<UploadAttachmentOverlay>)` — local file path modal (`u` / `:upload`) with `~` expansion, drag-and-drop quote unwrapping, and shell-style `Tab` path completion.
 - `Overlay::BoardPicker(Box<BoardPickerOverlay>)` — fuzzy picker over `/rest/agile/1.0/board` (`b` on Board or `:board pick`).
+- `Overlay::LinkPicker(Box<LinkPickerOverlay>)` — fuzzy hyperlink picker (`f` on Detail / `:link`) listing deduplicated URLs from description and loaded comments in reading order (`Enter` opens allowed `http`/`https`/`mailto` URLs, `Ctrl+Y` copies URL, selection stays anchored if comments finish loading while open).
 - `Overlay::Palette(Box<PaletteOverlay>)` — fuzzy command palette (`:` / `Ctrl+P`).
 - `Overlay::Help(HelpOverlay)` — scrollable shortcut reference generated live from `Keymap` (`?`), including any startup config validation warnings.
 - `Overlay::Confirm(ConfirmOverlay)` — reusable confirmation prompt (`y`/`Enter` confirm, `n`/`Esc` cancel), used for comment deletion and dirty-draft discard.
@@ -91,7 +92,7 @@ Overlays render above the topmost screen and capture input until dismissed or su
 
 ## 4. Keymap & Command Palette
 
-- **Keymap (`src/app/keymap.rs`)**: Single `(Option<KeyContext>, KeyChord) -> Action` binding table with 21 `KeyContext` variants (screens + modal states).
+- **Keymap (`src/app/keymap.rs`)**: Single `(Option<KeyContext>, KeyChord) -> Action` binding table with 22 `KeyContext` variants (screens + modal states).
   - User overrides under `[keys]` in `config.toml` may be unscoped (`"ctrl+k" = "palette"`) or scope-prefixed (`global.`, `list.`, `detail.`, `board.`, `image_viewer.`), and accept `cmd+`, `command+`, and `super+` modifiers (displayed as `Cmd+` on macOS and `Super+` elsewhere; `meta+` remains an alias of `Alt+`).
   - `normalize_key_event` maps `Cmd+P` (`KeyModifiers::SUPER` + `p`) to `Ctrl+P` in one place (`handle_key`, after checking explicit `[keys]` overrides for `SUPER` bindings) so `Cmd+P` works identically across screens, composer preview, and pickers. `has_non_text_modifier` guards all text inputs (including `ratatui-textarea`) so unbound `Cmd+<letter>` chords are ignored and never insert characters. `KeyChord::from_event` strips `SHIFT` from `BackTab` and printable chars so disambiguated keys (`Shift+Tab`, `?`, `:`, `G`, `J`, `+`) match identically.
   - User overrides are inserted ahead of defaults so footer hints (`Keymap::hints_for_with_cmd`) and `?` help sections (`Keymap::help_sections_with_cmd`) reflect active user bindings automatically; `App::show_cmd_p_hint` controls `Cmd+P` vs `Ctrl+P` hint labels as explicit state (set at runtime on macOS only when keyboard enhancement is active, defaulting to `false` for platform-deterministic tests and snapshots).
@@ -99,7 +100,7 @@ Overlays render above the topmost screen and capture input until dismissed or su
 - **Command Palette (`src/app/palette.rs`, `src/ui/palette.rs`)**:
   - Accessible from all screens via `:` or `Ctrl+P`.
   - Fuzzy-searches both context-aware commands (`MATCHING ACTIONS`) and up to 20 recently viewed/loaded issues (`RECENT ISSUES`) via `nucleo-matcher`, with `Tab` prefix autocomplete.
-  - Parses explicit commands (leading `:` optional): `open <KEY>` (or bare `PROJ-123`), `move <status>` / `transition`, `edit [field]`, `assign [me|none|<user>]`, `priority [value]`, `label [tag]`, `new [type|template]`, `subtask [template]`, `comment`, `upload [path]`, `jql [query]`, `filter <name|number>`, `mine`, `browser`, `copy key`, `copy url`, `image`, `board [id|pick|query]` / `boards`, `theme dark|light|toggle`, `refresh`, `help`, `quit`.
+  - Parses explicit commands (leading `:` optional): `open <KEY>` (or bare `PROJ-123`), `move <status>` / `transition`, `edit [field]`, `assign [me|none|<user>]`, `priority [value]`, `label [tag]`, `new [type|template]`, `subtask [template]`, `comment`, `upload [path]`, `jql [query]`, `filter <name|number>`, `mine`, `browser`, `link`, `copy key`, `copy url`, `image`, `board [id|pick|query]` / `boards`, `theme dark|light|toggle`, `refresh`, `help`, `quit`.
 
 ---
 
@@ -123,6 +124,7 @@ src/
 │  ├─ mod.rs                     # Rich-text subsystem module exports
 │  ├─ adf.rs                     # Atlassian Document Format (ADF JSON) -> Doc parser (depth-guarded, non-panicking)
 │  ├─ wiki.rs                    # Jira wiki markup -> Doc parser (headings, marks, lists, tables, panels, macros, !img!)
+│  ├─ links.rs                   # Pure Doc link extraction, relative URL resolution, scheme validation, control-char escaping
 │  ├─ render.rs                  # Width-aware Doc -> Vec<RenderedBlock> & ratatui Lines (grapheme/unicode-width wrapping)
 │  └─ compose.rs                 # Markdown (pulldown-cmark) + @[Name](id) -> ADF / wiki, preview round-trip, doc_to_markdown
 ├─ media/
@@ -153,6 +155,7 @@ src/
    ├─ mod.rs                     # Top-level pure ui::view() dispatcher (offline banner, active screen, overlay, footer)
    ├─ theme.rs                   # Dark (RGB/xterm-256/ANSI-16) & Light Theme tokens, ColorDepth detection, xterm-256 mapper
    ├─ layout.rs                  # Grapheme/unicode-width-safe truncation, wrapping, and modal clear/surface helpers
+   ├─ link_picker.rs             # Rich-text hyperlink picker modal overlay (`f` / `:link`) with control-char escaping
    ├─ footer.rs                  # Footer status bar, keymap hints, active mode badges, and auto-expiring toasts
    ├─ list.rs                    # Issue list screen (breadcrumbs, filter pills, JQL bar, fuzzy input, responsive table)
    ├─ preview.rs                 # Responsive List | Preview split pane rendered when width >= preview_min_width
@@ -215,6 +218,7 @@ Both backends implement `#[async_trait] pub trait JiraBackend: Send + Sync` (`sr
 - **Wiki parser (`src/doc/wiki.rs`)**: Converts Jira Data Center / Server wiki markup (`h1.`–`h6.`, `*bold*`, `_italic_`, `{{mono}}`, `-strike-`, `+underline+`, `^sup^`/`~sub~`, `{color:...}`, nested `*`/`#`/`-` lists, `{code}`/`{noformat}`, `{quote}`/`bq.`, `{panel}`/`{info}`/`{note}`/`{warning}`/`{tip}`, `||`/`|` tables, `[label|url]`, `[~user]`, `!image.png|...!`, `----`, and unknown macros) into the same `Doc` AST.
 - **Renderer (`src/doc/render.rs`)**: `render_doc(doc, width, theme) -> Vec<RenderedBlock>` produces styled ratatui lines, bordered code/quote/panel blocks, proportional column-wrapped tables, horizontal rules, and fixed-height image slots. Wrapping uses `unicode-segmentation` grapheme clusters and `unicode-width` so Vietnamese diacritics, CJK characters, and emoji never break layout alignment.
 - **Composer (`src/doc/compose.rs`)**: Uses `pulldown-cmark` to convert user Markdown + `@[Display Name](id)` tokens into Cloud ADF JSON or DC wiki markup (leaving emails, inline code, and fenced code blocks untouched). `preview_doc` performs a true round-trip through `parse_adf`/`parse_wiki` so `Ctrl+P` shows what Jira will store. `doc_to_markdown` converts existing descriptions/comments back to Markdown for editing.
+- **Link extraction & safety (`src/doc/links.rs`, `src/app/runtime.rs`)**: `extract_issue_links` walks the backend-neutral `Doc` AST (paragraphs, headings, nested lists, tables, panels, quotes) across description and loaded comments in reading order, collecting inline links, smart/inline/block cards, and bare URLs (stripping trailing punctuation while preserving balanced parentheses), excluding attachments (`BlockNode::Image`, wiki `^file`) and mentions (`Inline::Mention`, wiki `~user`), resolving relative/site-root URLs against the profile's `base_url`, and deduplicating by resolved URL. Untrusted text is escaped via `escape_control_chars`, and `validate_openable_url` / `open_url_in_browser_with` only launch `http`, `https`, and `mailto` URLs passed directly as process arguments (never through a shell), refusing all other schemes or control characters with an error toast.
 
 ---
 

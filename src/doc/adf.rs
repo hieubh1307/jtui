@@ -214,13 +214,26 @@ fn parse_block_into(node: &Value, depth: usize, out: &mut Vec<BlockNode>) {
             out.push(parse_media_node(attrs));
         }
         "blockCard" | "embedCard" => {
-            if let Some(url) = attrs
-                .and_then(|a| a.get("url"))
+            let url = attrs
+                .and_then(|a| {
+                    a.get("url").or_else(|| {
+                        a.get("data")
+                            .and_then(Value::as_object)
+                            .and_then(|d| d.get("url"))
+                    })
+                })
                 .and_then(Value::as_str)
-                .filter(|u| !u.is_empty())
-            {
+                .filter(|u| !u.is_empty());
+            if let Some(url) = url {
+                let label = attrs
+                    .and_then(|a| a.get("data").and_then(Value::as_object))
+                    .and_then(|d| d.get("name"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(url);
                 out.push(BlockNode::Paragraph(vec![Inline::Link {
-                    text: url.to_string(),
+                    text: label.to_string(),
                     url: url.to_string(),
                     marks: TextMarks::default(),
                 }]));
@@ -500,13 +513,27 @@ fn parse_inlines(content: &[Value], depth: usize) -> Vec<Inline> {
             }
             "inlineCard" => {
                 let url = attrs
-                    .and_then(|a| a.get("url"))
+                    .and_then(|a| {
+                        a.get("url").or_else(|| {
+                            a.get("data")
+                                .and_then(Value::as_object)
+                                .and_then(|d| d.get("url"))
+                        })
+                    })
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_string();
                 if !url.is_empty() {
+                    let label = attrs
+                        .and_then(|a| a.get("data").and_then(Value::as_object))
+                        .and_then(|d| d.get("name"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(&url)
+                        .to_string();
                     out.push(Inline::Link {
-                        text: url.clone(),
+                        text: label,
                         url,
                         marks: TextMarks::default(),
                     });

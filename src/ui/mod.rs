@@ -7,6 +7,7 @@ pub mod form;
 pub mod help;
 pub mod image_viewer;
 pub mod layout;
+pub mod link_picker;
 pub mod list;
 pub mod palette;
 pub mod preview;
@@ -30,6 +31,7 @@ use crate::ui::form::{
 use crate::ui::help::render_help_overlay;
 use crate::ui::image_viewer::render_image_viewer;
 use crate::ui::layout::truncate_to_width;
+use crate::ui::link_picker::render_link_picker_overlay;
 use crate::ui::list::render_list;
 use crate::ui::palette::render_palette_overlay;
 use crate::ui::theme::Theme;
@@ -96,6 +98,13 @@ pub fn view(frame: &mut Frame<'_>, app: &App) {
             }
             Overlay::BoardPicker(picker) => {
                 render_board_picker_overlay(frame, main_area, picker, &theme);
+            }
+            Overlay::LinkPicker(picker) => {
+                let comments_loading = matches!(
+                    app.active_screen(),
+                    Screen::Detail(d) if d.key == picker.issue_key && d.comments_loading
+                );
+                render_link_picker_overlay(frame, main_area, picker, comments_loading, &theme);
             }
             Overlay::Palette(palette) => {
                 render_palette_overlay(frame, main_area, palette, app.show_cmd_p_hint, &theme);

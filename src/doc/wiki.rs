@@ -726,16 +726,26 @@ fn parse_inline_with_marks(input: &str, base_marks: &TextMarks, depth: usize) ->
                 i += 1 + end + 1;
                 continue;
             }
-            if let Some((label, url)) = inner.split_once('|') {
-                let url_trim = url.trim();
+            if let Some((label, rest_after_pipe)) = inner.split_once('|') {
+                let label_trim = label.trim();
+                let (url_trim, resolved_label) = match rest_after_pipe.split_once('|') {
+                    Some((u, _extra)) => (u.trim(), label_trim),
+                    None if matches!(
+                        rest_after_pipe.trim().to_ascii_lowercase().as_str(),
+                        "smart-link" | "smart-card" | "smart-embed"
+                    ) && looks_like_url(label_trim) =>
+                    {
+                        (label_trim, label_trim)
+                    }
+                    None => (rest_after_pipe.trim(), label_trim),
+                };
                 if !url_trim.is_empty() {
                     flush_text(&mut text_buf, base_marks, &mut out);
-                    let label_trim = label.trim();
                     out.push(Inline::Link {
-                        text: if label_trim.is_empty() {
+                        text: if resolved_label.is_empty() {
                             url_trim.to_string()
                         } else {
-                            label_trim.to_string()
+                            resolved_label.to_string()
                         },
                         url: url_trim.to_string(),
                         marks: base_marks.clone(),
@@ -756,24 +766,22 @@ fn parse_inline_with_marks(input: &str, base_marks: &TextMarks, depth: usize) ->
             }
         }
 
-        // Bare URL: `https://...` or `http://...`
-        if (rest.starts_with("https://") || rest.starts_with("http://"))
+        // Bare URL: `https://...`, `http://...`, `mailto:...`
+        if (rest.starts_with("https://")
+            || rest.starts_with("http://")
+            || rest.starts_with("mailto:"))
             && is_delimiter_open_boundary(input, i)
+            && let Some(url_len) = crate::doc::links::scan_bare_url_end(rest)
         {
-            let url_len = rest
-                .find(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | '>' | '"' | '\''))
-                .unwrap_or(rest.len());
-            let raw_url = rest[..url_len].trim_end_matches(['.', ',', ';', ':']);
-            if raw_url.len() > "https://".len() {
-                flush_text(&mut text_buf, base_marks, &mut out);
-                out.push(Inline::Link {
-                    text: raw_url.to_string(),
-                    url: raw_url.to_string(),
-                    marks: base_marks.clone(),
-                });
-                i += raw_url.len();
-                continue;
-            }
+            let raw_url = &rest[..url_len];
+            flush_text(&mut text_buf, base_marks, &mut out);
+            out.push(Inline::Link {
+                text: raw_url.to_string(),
+                url: raw_url.to_string(),
+                marks: base_marks.clone(),
+            });
+            i += raw_url.len();
+            continue;
         }
 
         // Delimited emphasis: `*bold*`, `_italic_`, `-strike-`, `+underline+`, `^sup^`, `~sub~`

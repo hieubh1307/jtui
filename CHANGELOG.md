@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Open links from issue description and comments (`f` / `:link`)**:
+  - Added a pure backend-neutral `Doc` link extractor (`src/doc/links.rs`) collecting inline links, ADF/wiki smart cards, and bare URLs (stripping trailing sentence punctuation while preserving balanced parentheses) across descriptions, comments, lists, tables, panels, and quotes, deduplicated by resolved URL in reading order while excluding attachments and mentions.
+  - Added the `f` (`open_link`) shortcut on the Detail screen, the `:link` command palette entry, `[keys]` override support, `?` help entries, and the Detail footer hint when width permits; opens a fuzzy-filterable Link Picker modal showing link text, URL, and origin (`Description` or `Comment · @handle`), supporting `Enter` to open, `Ctrl+Y` to copy the URL, and `Esc` to clear/close.
+  - Shows the picker even when only a single link is present, shows an info toast when no links exist, and keeps selection anchored on the same URL if comments or full issue details finish loading while the picker is open.
+  - Hardened untrusted URL handling: resolves relative/site-root links against the profile's `base_url`, escapes all control characters in display and toast output, passes URLs strictly as direct process arguments without a shell (including `rundll32 url.dll,FileProtocolHandler` on Windows), and allows only `http`, `https`, and `mailto` URLs to open while still listing other schemes and refusing them with an error toast.
 - **macOS `Cmd+P` & Kitty keyboard protocol support**:
   - Added bounded, non-fatal Kitty keyboard protocol detection (`CSI ? u` + `CSI c` with a 200 ms timeout that drains Primary Device Attributes replies so silent terminals never stall and late replies never leak as typed keys), pushing only `KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES` when supported and popping it on every exit path (normal quit, error, panic hook, and around `$EDITOR` suspend).
   - Normalized `Cmd+P` (`KeyModifiers::SUPER` + `p`) to `Ctrl+P` in one central entry point so `Cmd+P` opens the Command Palette on List/Detail/Board/ImageViewer, toggles preview in the comment/description composer, and moves to the previous item in pickers, while `Ctrl+P` continues working on all platforms.

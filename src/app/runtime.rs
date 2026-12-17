@@ -35,6 +35,7 @@ use crate::app::{App, Effect, Msg, Toast, ToastLevel, update};
 use crate::backend::{BackendError, DEFAULT_LIST_FIELDS, JiraBackend};
 use crate::cache::CacheStore;
 use crate::config::default_log_dir;
+use crate::doc::links::{escape_control_chars, validate_openable_url};
 use crate::domain::Attachment;
 use crate::media::{
     DecodedImage, DiskCache, cleanup_temp_paste_file, decode_image_bytes, detect_picker,
@@ -1213,32 +1214,24 @@ async fn save_attachment_to_downloads(
     })
 }
 
-fn open_url_in_browser(url: &str, key: &str) -> Toast {
-    if !url.starts_with("http://") && !url.starts_with("https://") {
+/// Validates `url` and opens it with the injected `opener`, returning user-facing [`Toast`] feedback.
+///
+/// Only `http://`, `https://`, and `mailto:` URLs without control characters are passed to `opener`.
+pub fn open_url_in_browser_with<F>(url: &str, key: &str, opener: F) -> Toast
+where
+    F: FnOnce(&str) -> io::Result<()>,
+{
+    if let Err(reason) = validate_openable_url(url) {
         return Toast {
-            message: format!("Cannot open non-HTTP URL for {key}"),
+            message: reason,
             level: ToastLevel::Error,
         };
     }
 
-    #[cfg(target_os = "macos")]
-    let spawn_result = Command::new("open").arg(url).spawn();
-
-    #[cfg(target_os = "linux")]
-    let spawn_result = Command::new("xdg-open").arg(url).spawn();
-
-    #[cfg(target_os = "windows")]
-    let spawn_result = Command::new("cmd").args(["/C", "start", "", url]).spawn();
-
-    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-    let spawn_result: io::Result<std::process::Child> = Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "unsupported platform for browser launch",
-    ));
-
-    match spawn_result {
-        Ok(_) => Toast {
-            message: format!("Opened {key} in browser"),
+    let safe_label = escape_control_chars(key);
+    match opener(url) {
+        Ok(()) => Toast {
+            message: format!("Opened {safe_label} in browser"),
             level: ToastLevel::Info,
         },
         Err(err) => Toast {
@@ -1248,10 +1241,37 @@ fn open_url_in_browser(url: &str, key: &str) -> Toast {
     }
 }
 
+fn spawn_os_browser(url: &str) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    let spawn_result = Command::new("open").arg(url).spawn();
+
+    #[cfg(target_os = "linux")]
+    let spawn_result = Command::new("xdg-open").arg(url).spawn();
+
+    // Pass URL directly as a process argument to rundll32, never through `cmd /C`.
+    #[cfg(target_os = "windows")]
+    let spawn_result = Command::new("rundll32")
+        .args(["url.dll,FileProtocolHandler", url])
+        .spawn();
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    let spawn_result: io::Result<std::process::Child> = Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "unsupported platform for browser launch",
+    ));
+
+    spawn_result.map(|_| ())
+}
+
+fn open_url_in_browser(url: &str, key: &str) -> Toast {
+    open_url_in_browser_with(url, key, spawn_os_browser)
+}
+
 fn copy_to_clipboard(label: &'static str, text: &str) -> Toast {
+    let safe_display = escape_control_chars(text);
     match arboard::Clipboard::new().and_then(|mut cb| cb.set_text(text.to_string())) {
         Ok(()) => Toast {
-            message: format!("Copied {label}: {text}"),
+            message: format!("Copied {label}: {safe_display}"),
             level: ToastLevel::Info,
         },
         Err(err) => Toast {

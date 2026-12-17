@@ -8,6 +8,7 @@ use crate::app::keymap::KeyContext;
 use crate::app::palette::PaletteOverlay;
 use crate::app::upload::UploadAttachmentOverlay;
 use crate::config::IssueTemplate;
+use crate::doc::links::ExtractedLink;
 use crate::domain::{Board, BoardColumn, FieldMeta, IssueTypeMeta, StatusCategory, Transition};
 use crate::ui::form::FormState;
 
@@ -77,6 +78,8 @@ pub enum Overlay {
     Help(HelpOverlay),
     /// Agile Kanban/Scrum board picker modal when `board_id` is absent or switching boards (P1d).
     BoardPicker(Box<BoardPickerOverlay>),
+    /// Rich-text hyperlink picker modal listing URLs from an issue's description and comments (`f` / `:link`).
+    LinkPicker(Box<LinkPickerOverlay>),
 }
 
 /// Fuzzy-filterable transition list state.
@@ -985,6 +988,106 @@ pub fn match_boards(boards: &[Board], raw_query: &str) -> Vec<usize> {
                 board.project_key.as_deref().unwrap_or_default(),
                 board.project_name.as_deref().unwrap_or_default()
             );
+            let score = pattern.score(Utf32Str::new(&haystack, &mut buf), &mut matcher)?;
+            Some((score, idx))
+        })
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    scored.into_iter().map(|(_, idx)| idx).collect()
+}
+
+/// Fuzzy-filterable modal state for opening or copying links extracted from an issue's description and comments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkPickerOverlay {
+    /// Issue key whose description and comments are being inspected (e.g. `PROJ-1042`).
+    pub issue_key: String,
+    /// Issue summary shown in the modal header.
+    pub issue_summary: String,
+    /// Extracted links in reading order, deduplicated by resolved URL.
+    pub links: Vec<ExtractedLink>,
+    /// Active fuzzy filter text typed by the user.
+    pub query: String,
+    /// Indices into `links` matching `query` ordered by fuzzy relevance (or reading order when empty).
+    pub filtered_indices: Vec<usize>,
+    /// Currently highlighted row index inside `filtered_indices`.
+    pub selected: usize,
+}
+
+impl LinkPickerOverlay {
+    /// Creates a new link picker initialized with `links` and an empty fuzzy query.
+    #[must_use]
+    pub fn new(issue_key: String, issue_summary: String, links: Vec<ExtractedLink>) -> Self {
+        let filtered_indices = (0..links.len()).collect();
+        Self {
+            issue_key,
+            issue_summary,
+            links,
+            query: String::new(),
+            filtered_indices,
+            selected: 0,
+        }
+    }
+
+    /// Recomputes `filtered_indices` against `query`, resetting selection to the top match.
+    pub fn recompute_fuzzy(&mut self) {
+        self.filtered_indices = match_links(&self.links, &self.query);
+        self.selected = 0;
+    }
+
+    /// Replaces the underlying `links` (e.g. when comments finish loading) while keeping
+    /// selection anchored on the previously highlighted URL so the cursor never jumps.
+    pub fn refresh_links(&mut self, new_links: Vec<ExtractedLink>) {
+        let prev_url = self.selected_link().map(|link| link.url.clone());
+        self.links = new_links;
+        self.filtered_indices = match_links(&self.links, &self.query);
+
+        if self.filtered_indices.is_empty() {
+            self.selected = 0;
+        } else if let Some(url) = prev_url
+            && let Some(pos) = self
+                .filtered_indices
+                .iter()
+                .position(|&idx| self.links.get(idx).is_some_and(|l| l.url == url))
+        {
+            self.selected = pos;
+        } else {
+            self.selected = self.selected.min(self.filtered_indices.len() - 1);
+        }
+    }
+
+    /// Moves the highlighted selection by `delta` rows, clamped to valid bounds.
+    pub fn move_selection(&mut self, delta: isize) {
+        let len = self.filtered_indices.len();
+        if len == 0 {
+            self.selected = 0;
+            return;
+        }
+        self.selected = (self.selected as isize + delta).clamp(0, (len - 1) as isize) as usize;
+    }
+
+    /// Returns the currently highlighted [`ExtractedLink`], if any.
+    #[must_use]
+    pub fn selected_link(&self) -> Option<&ExtractedLink> {
+        let idx = *self.filtered_indices.get(self.selected)?;
+        self.links.get(idx)
+    }
+}
+
+/// Returns indices into `links` matching `raw_query` ordered by fuzzy relevance.
+#[must_use]
+pub fn match_links(links: &[ExtractedLink], raw_query: &str) -> Vec<usize> {
+    let query = raw_query.trim();
+    if query.is_empty() {
+        return (0..links.len()).collect();
+    }
+    let mut matcher = Matcher::new(MatcherConfig::DEFAULT);
+    let pattern = Pattern::parse(query, CaseMatching::Smart, Normalization::Smart);
+    let mut buf = Vec::new();
+    let mut scored: Vec<(u32, usize)> = links
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, link)| {
+            let haystack = format!("{} {} {}", link.text, link.url, link.source.label());
             let score = pattern.score(Utf32Str::new(&haystack, &mut buf), &mut matcher)?;
             Some((score, idx))
         })

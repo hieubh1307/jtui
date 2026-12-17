@@ -2,6 +2,7 @@
 
 pub mod adf;
 pub mod compose;
+pub mod links;
 pub mod render;
 pub mod wiki;
 
