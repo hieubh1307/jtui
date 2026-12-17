@@ -15,8 +15,11 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
 use serde_json::{Map, Value, json};
 
-use crate::app::{TransitionOverlay, TransitionStep};
-use crate::domain::{AllowedValue, DeploymentType, FieldMeta, User, plain_text_to_adf};
+use crate::app::{
+    EditFieldOverlay, EditFieldStep, FieldPickerState, TransitionOverlay, TransitionStep,
+};
+use crate::doc::compose::{doc_to_markdown, markdown_to_adf, markdown_to_wiki};
+use crate::domain::{AllowedValue, DeploymentType, FieldMeta, Issue, User};
 use crate::ui::layout::{fit_to_width, truncate_tail_to_width, truncate_to_width};
 use crate::ui::theme::Theme;
 
@@ -222,6 +225,8 @@ pub struct UserPickerState {
     pub query: String,
     /// Confirmed selected user, if any.
     pub selected: Option<User>,
+    /// Authenticated current user used to resolve the `"me"` shortcut.
+    pub me_user: Option<User>,
     /// Candidate assignable users returned by Jira.
     pub suggestions: Vec<User>,
     /// Highlighted suggestion index.
@@ -242,6 +247,7 @@ impl UserPickerState {
         Self {
             query: String::new(),
             selected,
+            me_user: None,
             suggestions: Vec::new(),
             cursor: 0,
             loading: false,
@@ -310,6 +316,41 @@ impl FormField {
             control,
             client_error: None,
             server_error: None,
+        }
+    }
+
+    /// Generates a [`FormField`] pre-populated with the current value from `issue` for editing.
+    #[must_use]
+    pub fn from_meta_for_edit(
+        meta: FieldMeta,
+        issue: Option<&Issue>,
+        current_user: Option<&User>,
+    ) -> Self {
+        let mut field = Self::from_meta(meta);
+        if let FieldControl::UserPicker(picker) = &mut field.control {
+            picker.me_user = current_user.cloned();
+        }
+        if let Some(issue) = issue {
+            seed_control_from_issue(&field.meta, &mut field.control, issue);
+        }
+        field
+    }
+
+    /// Resolves typed user-picker shortcuts (`"me"`, `"none"`/`"unassigned"`) before validation/save.
+    pub fn resolve_pending_shortcuts(&mut self) {
+        if let FieldControl::UserPicker(picker) = &mut self.control {
+            let trimmed = picker.query.trim();
+            if trimmed.eq_ignore_ascii_case("me")
+                && let Some(me) = picker.me_user.clone()
+            {
+                picker.selected = Some(me);
+                picker.query.clear();
+                self.clear_errors();
+            } else if !self.meta.required && is_unassign_keyword(trimmed) {
+                picker.selected = None;
+                picker.query.clear();
+                self.clear_errors();
+            }
         }
     }
 
@@ -452,9 +493,14 @@ impl FormField {
                 }
                 let rich_system = self.meta.schema_system.as_deref().is_some_and(|s| {
                     s.eq_ignore_ascii_case("description") || s.eq_ignore_ascii_case("environment")
-                });
-                if deployment.is_cloud() && rich_system {
-                    Some(plain_text_to_adf(trimmed))
+                }) || self.meta.key.eq_ignore_ascii_case("description")
+                    || self.meta.key.eq_ignore_ascii_case("environment");
+                if rich_system {
+                    if deployment.is_cloud() {
+                        Some(markdown_to_adf(trimmed))
+                    } else {
+                        Some(Value::String(markdown_to_wiki(trimmed)))
+                    }
                 } else {
                     Some(Value::String(trimmed.to_string()))
                 }
@@ -486,6 +532,42 @@ impl FormField {
                     Some(json!({ "name": user.id }))
                 }
             }
+        }
+    }
+
+    /// Serializes this field for an explicit `PUT /issue/{key}` edit, preserving cleared values (`[]` or `null`).
+    #[must_use]
+    pub fn to_jira_edit_value(&self, deployment: DeploymentType) -> Value {
+        if let Some(value) = self.to_jira_value(deployment) {
+            return value;
+        }
+        match &self.control {
+            FieldControl::MultiSelect(_) => Value::Array(Vec::new()),
+            _ => Value::Null,
+        }
+    }
+
+    /// Formats a short human-readable summary of this field's edit value (including cleared values).
+    #[must_use]
+    pub fn edit_preview_summary(&self) -> String {
+        if let FieldControl::UserPicker(picker) = &self.control {
+            let trimmed = picker.query.trim();
+            if trimmed.eq_ignore_ascii_case("me")
+                && let Some(me) = &picker.me_user
+            {
+                return format!("@{}", me.short_handle());
+            }
+            if !self.meta.required && is_unassign_keyword(trimmed) {
+                return "unassigned".to_string();
+            }
+        }
+        if let Some(summary) = self.preview_summary() {
+            return summary;
+        }
+        match &self.control {
+            FieldControl::MultiSelect(_) => "[]".to_string(),
+            FieldControl::UserPicker(_) => "unassigned".to_string(),
+            _ => "null".to_string(),
         }
     }
 
@@ -593,6 +675,60 @@ impl FormState {
             focused: 0,
             form_errors: Vec::new(),
             validation_attempted: false,
+        }
+    }
+
+    /// Builds a dynamic [`FormState`] for editing fields on an existing [`Issue`].
+    #[must_use]
+    pub fn from_edit_fields(
+        fields_meta: &[FieldMeta],
+        issue: Option<&Issue>,
+        current_user: Option<&User>,
+    ) -> Self {
+        let fields: Vec<FormField> = fields_meta
+            .iter()
+            .cloned()
+            .map(|meta| FormField::from_meta_for_edit(meta, issue, current_user))
+            .collect();
+        Self {
+            fields,
+            focused: 0,
+            form_errors: Vec::new(),
+            validation_attempted: false,
+        }
+    }
+
+    /// Resolves any pending user-picker text shortcuts (`me` / `none`) across all fields.
+    pub fn resolve_pending_shortcuts(&mut self) {
+        for field in &mut self.fields {
+            field.resolve_pending_shortcuts();
+        }
+    }
+
+    /// Applies an optional preset filter/query string (e.g. from `:priority`, `:label`, or `:assign <q>`) to the first field.
+    pub fn apply_preset_filter(&mut self, preset: &str) {
+        let trimmed = preset.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let Some(field) = self.fields.first_mut() else {
+            return;
+        };
+        match &mut field.control {
+            FieldControl::SingleSelect(sel) => {
+                sel.filter = trimmed.to_string();
+                sel.filtering = true;
+                sel.cursor = 0;
+            }
+            FieldControl::MultiSelect(multi) => {
+                multi.filter = trimmed.to_string();
+                multi.filtering = true;
+                multi.cursor = 0;
+            }
+            FieldControl::UserPicker(picker) => {
+                picker.query = trimmed.to_string();
+            }
+            _ => {}
         }
     }
 
@@ -713,7 +849,7 @@ impl FormState {
         }
     }
 
-    /// Returns `(field_key, seq)` pairs for any user-picker fields needing an initial fetch.
+    /// Returns `(field_key, query, seq)` tuples for any user-picker fields needing an initial fetch.
     pub fn take_initial_user_picker_queries(&mut self) -> Vec<(String, u64)> {
         let mut out = Vec::new();
         for field in &mut self.fields {
@@ -739,6 +875,34 @@ impl FormState {
             }
         }
         Value::Object(obj)
+    }
+
+    /// Builds the Jira `fields` JSON object for an explicit edit (`PUT /issue/{key}`), preserving cleared fields.
+    #[must_use]
+    pub fn build_edit_fields_payload(&self, deployment: DeploymentType) -> Value {
+        let mut obj = Map::new();
+        for field in &self.fields {
+            if !field.is_comment {
+                obj.insert(field.meta.key.clone(), field.to_jira_edit_value(deployment));
+            }
+        }
+        Value::Object(obj)
+    }
+
+    /// Formats a compact one-line API payload summary for the edit-field modal preview bar.
+    #[must_use]
+    pub fn edit_payload_preview(&self, issue_key: &str) -> String {
+        let mut parts = vec![format!("PUT /issue/{issue_key}")];
+        for field in &self.fields {
+            if !field.is_comment {
+                parts.push(format!(
+                    "{}={}",
+                    field.meta.key,
+                    field.edit_preview_summary()
+                ));
+            }
+        }
+        format!("API Payload Preview: {}", parts.join("  "))
     }
 
     /// Returns the trimmed optional transition note/comment text, if present and non-empty.
@@ -1032,6 +1196,21 @@ fn handle_field_key(field: &mut FormField, key: KeyEvent) -> FormKeyOutcome {
                 FormKeyOutcome::Consumed
             }
             KeyCode::Enter => {
+                let trimmed = picker.query.trim();
+                if trimmed.eq_ignore_ascii_case("me")
+                    && let Some(me) = picker.me_user.clone()
+                {
+                    picker.selected = Some(me);
+                    picker.query.clear();
+                    field.clear_errors();
+                    return FormKeyOutcome::Submit;
+                }
+                if !required && is_unassign_keyword(trimmed) {
+                    picker.selected = None;
+                    picker.query.clear();
+                    field.clear_errors();
+                    return FormKeyOutcome::Submit;
+                }
                 if let Some(user) = picker.suggestions.get(picker.cursor).cloned() {
                     picker.selected = Some(user);
                     field.clear_errors();
@@ -1198,6 +1377,134 @@ fn control_from_meta(meta: &FieldMeta) -> FieldControl {
         FieldControl::Text {
             value: default_text,
         }
+    }
+}
+
+fn is_unassign_keyword(trimmed: &str) -> bool {
+    matches!(
+        trimmed.to_ascii_lowercase().as_str(),
+        "none" | "unassign" | "unassigned" | "clear"
+    )
+}
+
+fn seed_control_from_issue(meta: &FieldMeta, control: &mut FieldControl, issue: &Issue) {
+    let sys = meta
+        .schema_system
+        .as_deref()
+        .unwrap_or(&meta.key)
+        .to_ascii_lowercase();
+
+    match sys.as_str() {
+        "summary" => {
+            if let FieldControl::Text { value } = control {
+                *value = issue.summary.clone();
+            }
+        }
+        "description" => {
+            if let FieldControl::Textarea { value } = control {
+                *value = doc_to_markdown(&issue.description);
+            }
+        }
+        "priority" => {
+            if let FieldControl::SingleSelect(sel) = control
+                && let Some(priority) = issue.priority.as_deref()
+                && let Some(pos) = sel
+                    .options
+                    .iter()
+                    .position(|o| o.name.eq_ignore_ascii_case(priority))
+            {
+                sel.selected = Some(pos);
+                sel.cursor = pos;
+            }
+        }
+        "assignee" => {
+            if let FieldControl::UserPicker(picker) = control
+                && let Some(user) = issue.assignee.clone()
+            {
+                picker.selected = Some(user);
+            }
+        }
+        "reporter" => {
+            if let FieldControl::UserPicker(picker) = control
+                && let Some(user) = issue.reporter.clone()
+            {
+                picker.selected = Some(user);
+            }
+        }
+        "labels" => {
+            if let FieldControl::MultiSelect(multi) = control {
+                for label in &issue.labels {
+                    if let Some(existing) = multi
+                        .options
+                        .iter()
+                        .position(|o| o.name.eq_ignore_ascii_case(label))
+                    {
+                        multi.selected.insert(existing);
+                    } else {
+                        let idx = multi.options.len();
+                        multi.options.push(AllowedValue {
+                            id: String::new(),
+                            name: label.clone(),
+                            description: None,
+                        });
+                        multi.selected.insert(idx);
+                    }
+                }
+            }
+        }
+        "components" => {
+            if let FieldControl::MultiSelect(multi) = control {
+                for comp in &issue.components {
+                    if let Some(existing) = multi
+                        .options
+                        .iter()
+                        .position(|o| o.name.eq_ignore_ascii_case(comp))
+                    {
+                        multi.selected.insert(existing);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Formats a compact summary of `issue`'s current value for a given [`FieldMeta`], when known.
+#[must_use]
+pub fn current_issue_field_summary(meta: &FieldMeta, issue: Option<&Issue>) -> Option<String> {
+    let issue = issue?;
+    let sys = meta
+        .schema_system
+        .as_deref()
+        .unwrap_or(&meta.key)
+        .to_ascii_lowercase();
+    match sys.as_str() {
+        "summary" => (!issue.summary.is_empty()).then(|| issue.summary.clone()),
+        "priority" => issue.priority.clone(),
+        "assignee" => Some(match &issue.assignee {
+            Some(u) => format!("@{}", u.short_handle()),
+            None => "Unassigned".to_string(),
+        }),
+        "reporter" => issue
+            .reporter
+            .as_ref()
+            .map(|u| format!("@{}", u.short_handle())),
+        "labels" => Some(if issue.labels.is_empty() {
+            "(none)".to_string()
+        } else {
+            issue.labels.join(", ")
+        }),
+        "components" => Some(if issue.components.is_empty() {
+            "(none)".to_string()
+        } else {
+            issue.components.join(", ")
+        }),
+        "description" => {
+            let plain = issue.description.plain_text();
+            let first = plain.lines().find(|l| !l.trim().is_empty())?;
+            Some(first.trim().to_string())
+        }
+        _ => None,
     }
 }
 
@@ -1847,8 +2154,36 @@ fn render_field_control(
                 )));
             }
 
-            let list_rows = usize::from(inner.height).saturating_sub(lines.len());
-            if list_rows > 0 {
+            let trimmed_q = picker.query.trim();
+            let show_me_shortcut =
+                focused && trimmed_q.eq_ignore_ascii_case("me") && picker.me_user.is_some();
+            let show_unassign_shortcut =
+                focused && !field.meta.required && is_unassign_keyword(trimmed_q);
+            let reserve_hint =
+                usize::from(focused && picker.me_user.is_some() && inner.height >= 4);
+
+            if show_me_shortcut
+                && let Some(me) = &picker.me_user
+                && lines.len() < usize::from(inner.height)
+            {
+                let label = format!(
+                    "▸ [me] @{}  {}  (Enter to assign yourself)",
+                    me.short_handle(),
+                    me.display_name
+                );
+                lines.push(Line::from(Span::styled(
+                    truncate_to_width(&label, width),
+                    theme.selected_row,
+                )));
+            } else if show_unassign_shortcut && lines.len() < usize::from(inner.height) {
+                lines.push(Line::from(Span::styled(
+                    truncate_to_width("▸ [unassigned] Clear assignee  (Enter to unassign)", width),
+                    theme.selected_row,
+                )));
+            }
+
+            let list_rows = usize::from(inner.height).saturating_sub(lines.len() + reserve_hint);
+            if list_rows > 0 && !show_me_shortcut && !show_unassign_shortcut {
                 if picker.loading {
                     lines.push(Line::from(Span::styled(
                         truncate_to_width("Searching assignable users…", width),
@@ -1885,6 +2220,20 @@ fn render_field_control(
                         ]));
                     }
                 }
+            }
+
+            if reserve_hint == 1
+                && lines.len() < usize::from(inner.height)
+                && let Some(me) = &picker.me_user
+            {
+                let hint = format!(
+                    "Type `me` for @{} · `none` to unassign · Enter select · Ctrl+S save",
+                    me.short_handle()
+                );
+                lines.push(Line::from(Span::styled(
+                    truncate_to_width(&hint, width),
+                    theme.muted,
+                )));
             }
             frame.render_widget(Paragraph::new(lines), inner);
         }
@@ -2383,6 +2732,414 @@ fn render_form_action_bar(
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
+/// Renders the centered edit-fields modal overlay (loading/error, fuzzy field picker, or field form).
+pub fn render_edit_field_overlay(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    overlay: &EditFieldOverlay,
+    issue: Option<&Issue>,
+    theme: &Theme,
+) {
+    if area.width < 24 || area.height < 10 {
+        return;
+    }
+
+    let modal_area = match &overlay.step {
+        EditFieldStep::Form { .. } => centered_rect(area, 88, 22, 50, 14),
+        EditFieldStep::PickField(_) => centered_rect(area, 90, 20, 48, 12),
+        EditFieldStep::Loading | EditFieldStep::LoadError(_) => centered_rect(area, 64, 9, 40, 7),
+    };
+
+    frame.render_widget(Clear, modal_area);
+
+    let title_left = match overlay.active_field_name() {
+        Some(field_name) => format!(" Edit {field_name} · {} ", overlay.issue_key),
+        None => format!(" Edit Field · {} ", overlay.issue_key),
+    };
+    let title_right = match &overlay.step {
+        EditFieldStep::Loading => " Loading… ".to_string(),
+        EditFieldStep::LoadError(_) => " Error ".to_string(),
+        EditFieldStep::PickField(picker) => format!(
+            " {}/{} editable fields ",
+            picker.filtered_indices.len(),
+            overlay.fields.len()
+        ),
+        EditFieldStep::Form { form, .. } => {
+            if form.error_count() > 0 {
+                format!(" Errors: {} ", form.error_count())
+            } else if overlay.submitting {
+                " Saving… ".to_string()
+            } else {
+                " Ctrl+S save ".to_string()
+            }
+        }
+    };
+
+    let right_style = match &overlay.step {
+        EditFieldStep::LoadError(_) => theme.error,
+        EditFieldStep::Form { form, .. } if form.error_count() > 0 => theme.error,
+        EditFieldStep::Form { .. } => theme.info,
+        _ => theme.muted,
+    };
+
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(theme.border_focused)
+        .title(Line::from(Span::styled(title_left, theme.accent)).left_aligned())
+        .title(Line::from(Span::styled(title_right, right_style)).right_aligned());
+    let inner = block.inner(modal_area);
+    frame.render_widget(block, modal_area);
+
+    if inner.width < 10 || inner.height < 3 {
+        return;
+    }
+
+    let padded = Rect {
+        x: inner.x + 1,
+        y: inner.y,
+        width: inner.width.saturating_sub(2),
+        height: inner.height,
+    };
+
+    match &overlay.step {
+        EditFieldStep::Loading => {
+            let msg = format!("Loading editable fields for {}…", overlay.issue_key);
+            let lines = vec![
+                Line::raw(""),
+                Line::from(Span::styled(
+                    truncate_to_width(&msg, usize::from(padded.width)),
+                    theme.info,
+                )),
+                Line::raw(""),
+                Line::from(Span::styled("Press Esc to cancel", theme.muted)),
+            ];
+            frame.render_widget(Paragraph::new(lines), padded);
+        }
+        EditFieldStep::LoadError(err) => {
+            let lines = vec![
+                Line::raw(""),
+                Line::from(Span::styled(
+                    truncate_to_width(&format!("✗ {err}"), usize::from(padded.width)),
+                    theme.error,
+                )),
+                Line::raw(""),
+                Line::from(vec![
+                    Span::styled("r", theme.keycap),
+                    Span::styled(" retry   ", theme.muted),
+                    Span::styled("Esc", theme.keycap),
+                    Span::styled(" close", theme.muted),
+                ]),
+            ];
+            frame.render_widget(Paragraph::new(lines), padded);
+        }
+        EditFieldStep::PickField(picker) => {
+            render_field_picker(frame, padded, overlay, picker, issue, theme);
+        }
+        EditFieldStep::Form { field_meta, form } => {
+            render_edit_single_field_form(frame, padded, overlay, field_meta.as_ref(), form, theme);
+        }
+    }
+}
+
+fn render_field_picker(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    overlay: &EditFieldOverlay,
+    picker: &FieldPickerState,
+    issue: Option<&Issue>,
+    theme: &Theme,
+) {
+    let width = usize::from(area.width);
+    let err_rows = u16::from(picker.error.is_some());
+    let sections = Layout::vertical([
+        Constraint::Length(1),        // summary
+        Constraint::Length(1),        // subtitle
+        Constraint::Length(1),        // divider
+        Constraint::Length(1),        // fuzzy input
+        Constraint::Length(1),        // divider
+        Constraint::Min(3),           // editable fields list
+        Constraint::Length(err_rows), // optional error
+        Constraint::Length(1),        // divider
+        Constraint::Length(1),        // action hints
+    ])
+    .split(area);
+
+    frame.render_widget(
+        Paragraph::new(Span::styled(
+            truncate_to_width(&overlay.issue_summary, width),
+            theme.text.add_modifier(Modifier::BOLD),
+        )),
+        sections[0],
+    );
+
+    frame.render_widget(
+        Paragraph::new(Span::styled(
+            truncate_to_width(
+                "Pick an editable field (fuzzy search by name, key, or type)",
+                width,
+            ),
+            theme.muted,
+        )),
+        sections[1],
+    );
+
+    frame.render_widget(
+        Paragraph::new(Span::styled("─".repeat(width), theme.border)),
+        sections[2],
+    );
+
+    let filter_line = if picker.query.is_empty() {
+        Line::from(vec![
+            Span::styled("/ ", theme.accent),
+            Span::styled("Filter editable fields…", theme.muted),
+            Span::styled("█", theme.accent),
+        ])
+    } else {
+        Line::from(vec![
+            Span::styled("/ ", theme.accent),
+            Span::styled(
+                truncate_tail_to_width(&format!("{}█", picker.query), width.saturating_sub(2)),
+                theme.text,
+            ),
+        ])
+    };
+    frame.render_widget(Paragraph::new(filter_line), sections[3]);
+
+    frame.render_widget(
+        Paragraph::new(Span::styled("─".repeat(width), theme.border)),
+        sections[4],
+    );
+
+    let list_area = sections[5];
+    let list_rows = usize::from(list_area.height);
+    let mut rows: Vec<Line<'_>> = Vec::new();
+    if picker.filtered_indices.is_empty() {
+        rows.push(Line::from(Span::styled(
+            "No editable fields match filter.",
+            theme.muted,
+        )));
+    } else if list_rows > 0 {
+        let scroll = window_start(picker.selected, picker.filtered_indices.len(), list_rows);
+        for (pos, &f_idx) in picker
+            .filtered_indices
+            .iter()
+            .enumerate()
+            .skip(scroll)
+            .take(list_rows)
+        {
+            let field = &overlay.fields[f_idx];
+            let is_sel = pos == picker.selected;
+            let marker = if is_sel { "▸ " } else { "  " };
+            let kind_badge = format!("[{}]", short_schema_badge(field));
+            let badge_w = unicode_width::UnicodeWidthStr::width(kind_badge.as_str());
+            let name_w = (width / 3).clamp(14, 24);
+            let key_w = (width / 5).clamp(10, 18);
+            let current_val = current_issue_field_summary(field, issue).unwrap_or_default();
+            let val_w = width.saturating_sub(2 + name_w + 1 + key_w + 2 + badge_w + 1);
+
+            let name_style = if is_sel {
+                theme.selected_row
+            } else {
+                theme.text.add_modifier(Modifier::BOLD)
+            };
+
+            let mut spans = vec![
+                Span::styled(marker, if is_sel { theme.accent } else { theme.muted }),
+                Span::styled(fit_to_width(&field.name, name_w), name_style),
+                Span::raw(" "),
+                Span::styled(fit_to_width(&field.key, key_w), theme.muted),
+            ];
+            if val_w > 4 {
+                spans.push(Span::raw(" "));
+                spans.push(Span::styled(fit_to_width(&current_val, val_w), theme.text));
+            }
+            spans.push(Span::raw(" "));
+            spans.push(Span::styled(kind_badge, theme.info));
+            rows.push(Line::from(spans));
+        }
+    }
+    frame.render_widget(Paragraph::new(rows), list_area);
+
+    if let Some(err) = &picker.error
+        && sections[6].height > 0
+    {
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                truncate_to_width(&format!("✗ {err}"), width),
+                theme.error,
+            )),
+            sections[6],
+        );
+    }
+
+    frame.render_widget(
+        Paragraph::new(Span::styled("─".repeat(width), theme.border)),
+        sections[7],
+    );
+
+    let footer_line = Line::from(vec![
+        Span::styled("Enter", theme.keycap),
+        Span::styled(" Edit field  ·  ", theme.muted),
+        Span::styled("↑/↓", theme.keycap),
+        Span::styled(" Move  ·  ", theme.muted),
+        Span::styled("Esc", theme.keycap),
+        Span::styled(" Cancel", theme.muted),
+    ]);
+    frame.render_widget(Paragraph::new(footer_line), sections[8]);
+}
+
+fn short_schema_badge(meta: &FieldMeta) -> &'static str {
+    let schema = meta.schema_type.to_ascii_lowercase();
+    let sys = meta
+        .schema_system
+        .as_deref()
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    if schema == "user" || sys == "assignee" || sys == "reporter" {
+        "user"
+    } else if schema == "array" {
+        if sys == "labels" || meta.key.eq_ignore_ascii_case("labels") {
+            "tags"
+        } else {
+            "multi"
+        }
+    } else if schema == "number" {
+        "number"
+    } else if schema == "date" || schema == "datetime" {
+        "date"
+    } else if !meta.allowed_values.is_empty()
+        || matches!(
+            schema.as_str(),
+            "option" | "version" | "priority" | "resolution" | "issuetype" | "securitylevel"
+        )
+    {
+        "select"
+    } else {
+        "text"
+    }
+}
+
+fn render_edit_single_field_form(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    overlay: &EditFieldOverlay,
+    field_meta: &FieldMeta,
+    form: &FormState,
+    theme: &Theme,
+) {
+    let width = usize::from(area.width);
+    let banner_rows = (form.form_errors.len().min(2)) as u16;
+    let sections = Layout::vertical([
+        Constraint::Length(1),           // summary
+        Constraint::Length(1),           // field metadata subtitle
+        Constraint::Length(1),           // divider
+        Constraint::Length(banner_rows), // optional server errorMessages banner
+        Constraint::Min(6),              // dynamic form field(s)
+        Constraint::Length(1),           // divider
+        Constraint::Length(1),           // API payload preview
+        Constraint::Length(1),           // divider
+        Constraint::Length(1),           // validation + action bar
+    ])
+    .split(area);
+
+    frame.render_widget(
+        Paragraph::new(Span::styled(
+            truncate_to_width(&overlay.issue_summary, width),
+            theme.text.add_modifier(Modifier::BOLD),
+        )),
+        sections[0],
+    );
+
+    let subtitle = Line::from(vec![
+        Span::styled("Field:  ", theme.muted),
+        Span::styled(field_meta.name.clone(), theme.accent),
+        Span::styled(
+            format!(" ({} · {})", field_meta.key, short_schema_badge(field_meta)),
+            theme.muted,
+        ),
+    ]);
+    frame.render_widget(Paragraph::new(subtitle), sections[1]);
+
+    frame.render_widget(
+        Paragraph::new(Span::styled("─".repeat(width), theme.border)),
+        sections[2],
+    );
+
+    if banner_rows > 0 {
+        let lines: Vec<Line<'_>> = form
+            .form_errors
+            .iter()
+            .take(2)
+            .map(|msg| {
+                Line::from(Span::styled(
+                    truncate_to_width(&format!("✗ {msg}"), width),
+                    theme.error,
+                ))
+            })
+            .collect();
+        frame.render_widget(Paragraph::new(lines), sections[3]);
+    }
+
+    render_form_fields(frame, sections[4], form, theme);
+
+    frame.render_widget(
+        Paragraph::new(Span::styled("─".repeat(width), theme.border)),
+        sections[5],
+    );
+
+    let preview = form.edit_payload_preview(&overlay.issue_key);
+    frame.render_widget(
+        Paragraph::new(Span::styled(
+            truncate_to_width(&preview, width),
+            theme.muted,
+        )),
+        sections[6],
+    );
+
+    frame.render_widget(
+        Paragraph::new(Span::styled("─".repeat(width), theme.border)),
+        sections[7],
+    );
+
+    let err_count = form.error_count();
+    let (status_text, status_style) = if overlay.submitting {
+        ("⟳ Saving field update…".to_string(), theme.info)
+    } else if err_count > 0 {
+        (
+            format!(
+                "✗ {err_count} validation {} to fix",
+                if err_count == 1 { "error" } else { "errors" }
+            ),
+            theme.error,
+        )
+    } else {
+        ("✓ Ready to save".to_string(), theme.success)
+    };
+
+    let back_label = if overlay.allow_back_to_picker && overlay.fields.len() > 1 {
+        "Back"
+    } else {
+        "Cancel"
+    };
+    let right_plain = format!("Ctrl+S Save   Esc {back_label}");
+    let right_w = unicode_width::UnicodeWidthStr::width(right_plain.as_str());
+    let left_max = width.saturating_sub(right_w + 2);
+    let left_text = truncate_to_width(&status_text, left_max);
+    let left_w = unicode_width::UnicodeWidthStr::width(left_text.as_str());
+
+    let mut spans = vec![Span::styled(left_text, status_style)];
+    if left_w + right_w < width {
+        let gap = width - left_w - right_w;
+        spans.push(Span::raw(" ".repeat(gap)));
+        spans.push(Span::styled("Ctrl+S", theme.keycap));
+        spans.push(Span::styled(" Save   ", theme.text));
+        spans.push(Span::styled("Esc", theme.keycap));
+        spans.push(Span::styled(format!(" {back_label}"), theme.muted));
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), sections[8]);
+}
+
 fn centered_rect(area: Rect, max_w: u16, max_h: u16, min_w: u16, min_h: u16) -> Rect {
     let target_w = area
         .width
@@ -2692,5 +3449,120 @@ mod tests {
         assert!(!is_valid_date_input("2026-12-22T14:30", false));
         assert!(is_valid_date_input("2026-12-22T14:30", true));
         assert!(!is_valid_date_input("2026-12-22T25:00", true));
+    }
+
+    #[test]
+    fn edit_form_prefills_from_issue_and_preserves_explicit_clears() {
+        let me = User {
+            id: "acc-minh".to_string(),
+            display_name: "Minh Pham".to_string(),
+            handle: Some("minh".to_string()),
+            ..User::default()
+        };
+        let issue = Issue {
+            key: "PROJ-1042".to_string(),
+            summary: "Original title".to_string(),
+            priority: Some("High".to_string()),
+            assignee: Some(me.clone()),
+            labels: vec!["vi-i18n".to_string(), "regression".to_string()],
+            ..Issue::default()
+        };
+
+        let priority_meta = FieldMeta {
+            key: "priority".to_string(),
+            name: "Priority".to_string(),
+            required: false,
+            schema_type: "priority".to_string(),
+            schema_system: Some("priority".to_string()),
+            allowed_values: vec![
+                AllowedValue {
+                    id: "1".to_string(),
+                    name: "Highest".to_string(),
+                    description: None,
+                },
+                AllowedValue {
+                    id: "2".to_string(),
+                    name: "High".to_string(),
+                    description: None,
+                },
+            ],
+            ..FieldMeta::default()
+        };
+        let labels_meta = FieldMeta {
+            key: "labels".to_string(),
+            name: "Labels".to_string(),
+            required: false,
+            schema_type: "array".to_string(),
+            schema_items: Some("string".to_string()),
+            schema_system: Some("labels".to_string()),
+            ..FieldMeta::default()
+        };
+        let assignee_meta = FieldMeta {
+            key: "assignee".to_string(),
+            name: "Assignee".to_string(),
+            required: false,
+            schema_type: "user".to_string(),
+            schema_system: Some("assignee".to_string()),
+            ..FieldMeta::default()
+        };
+
+        let mut form = FormState::from_edit_fields(
+            &[priority_meta, labels_meta, assignee_meta],
+            Some(&issue),
+            Some(&me),
+        );
+
+        let initial = form.build_edit_fields_payload(DeploymentType::Cloud);
+        assert_eq!(initial["priority"], json!({ "id": "2" }));
+        assert_eq!(initial["labels"], json!(["vi-i18n", "regression"]));
+        assert_eq!(initial["assignee"], json!({ "accountId": "acc-minh" }));
+
+        // Clearing labels and assignee produces explicit `[]` and `null` in edit mode.
+        if let FieldControl::MultiSelect(m) = &mut form.fields[1].control {
+            m.selected.clear();
+        }
+        if let FieldControl::UserPicker(u) = &mut form.fields[2].control {
+            u.selected = None;
+        }
+        let cleared = form.build_edit_fields_payload(DeploymentType::DataCenter);
+        assert_eq!(cleared["labels"], json!([]));
+        assert_eq!(cleared["assignee"], Value::Null);
+    }
+
+    #[test]
+    fn user_picker_resolves_me_and_none_shortcuts_on_enter() {
+        let me = User {
+            id: "acc-minh".to_string(),
+            display_name: "Minh Pham".to_string(),
+            handle: Some("minh".to_string()),
+            ..User::default()
+        };
+        let meta = FieldMeta {
+            key: "assignee".to_string(),
+            name: "Assignee".to_string(),
+            required: false,
+            schema_type: "user".to_string(),
+            schema_system: Some("assignee".to_string()),
+            ..FieldMeta::default()
+        };
+        let mut form = FormState::from_edit_fields(&[meta], None, Some(&me));
+        let _ = form.handle_key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE));
+        let _ = form.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE));
+        let outcome = form.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(outcome, FormKeyOutcome::Submit);
+        assert_eq!(
+            form.build_edit_fields_payload(DeploymentType::Cloud)["assignee"],
+            json!({ "accountId": "acc-minh" })
+        );
+
+        for ch in "none".chars() {
+            let _ = form.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+        }
+        let unassign = form.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(unassign, FormKeyOutcome::Submit);
+        assert_eq!(
+            form.build_edit_fields_payload(DeploymentType::Cloud)["assignee"],
+            Value::Null
+        );
     }
 }

@@ -289,3 +289,41 @@
 - MVP (M0–M6) is complete.
 - `PaletteCommand::Assign` is already parsed and routed in `App::execute_palette_command`; P1a can replace the notice with the real assign picker / `edit_meta` flow and reuse `FormState` from `src/ui/form.rs`.
 - All UI colour styling now flows through `app.theme()` (`src/ui/theme.rs`); new P1 screens/modals should use `Theme` tokens exclusively so both dark and light themes stay consistent.
+
+
+## P1a — Edit fields
+
+### What was built
+- **Cloud & Data Center edit backends (`src/backend/{mod,cloud,dc}.rs`)**:
+  - Added `RawEditMetaResponse` and `build_edit_payload` in `src/backend/mod.rs` (wrapping non-empty field updates into `{ "fields": ... }` and sorting editable fields deterministically by name and key).
+  - Implemented `JiraBackend::edit_meta(key)` (`GET /rest/api/{3|2}/issue/{key}/editmeta`) and `JiraBackend::edit(key, fields)` (`PUT /rest/api/{3|2}/issue/{key}`) on both `CloudBackend` and `DcBackend`, reusing `HttpClient::send_empty` for HTTP 204 success and structured `BackendError::JiraValidation` parsing on HTTP 400 rejections.
+- **Reusable edit form extensions (`src/ui/form.rs`)**:
+  - Extended `FormField` / `FormState` with `from_meta_for_edit` and `from_edit_fields` to pre-populate current issue values (`summary`, `description` via `doc_to_markdown`, `priority`, `assignee`, `reporter`, `labels`, `components`), `build_edit_fields_payload` / `to_jira_edit_value` preserving explicit clears (`[]` for array fields, `null` for scalar/user fields), rich-text Markdown → ADF (Cloud) / wiki (DC) serialization for `description`/`environment`, and `UserPicker` `"me"` / `"none"` (`unassigned`) quick-submit shortcuts.
+  - Added `render_edit_field_overlay` (loading/error states, fuzzy editable-field picker with current values & schema badges, and single-field form reusing `render_form_fields` with live `PUT /issue/{key}` payload preview).
+- **Edit-field overlay, shortcuts, keymap & command palette (`src/app/{overlay,keymap,palette,mod,runtime}.rs`, `src/ui/{mod,footer}.rs`)**:
+  - Added `Overlay::EditField(Box<EditFieldOverlay>)`, `FieldPickerState`, `EditFieldStep`, `resolve_target_field`, `KeyContext::{EditFieldPicker, EditFieldForm}`, and `Action::{EditField, Assign, EditPriority, EditLabels}`.
+  - Wired `e` on Detail (`e` on Overview/Attachments/Links opens fuzzy edit-field picker; `e` on Comments tab preserves M5 own-comment editing when present, falling back to edit-field picker otherwise), plus shortcuts `a` (assign — typing `me` or `none` + `Enter`, or debounced assignable-user search), `p` (priority), and `l` (labels) on Detail and List.
+  - Added palette commands `:edit [field]`, `:assign [me|none|<user>]`, `:priority [value]`, and `:label [tag]` (with direct one-shot submission for `:assign me`, `:assign none`, and unique `:priority <name>` matches) and updated `?` Help and footer hints.
+  - Added `Effect::{FetchEditMeta, EditIssue}` and `Msg::{EditMetaLoaded, IssueEdited}` in TEA state & runtime, refreshing open Detail screens and List on successful edits and mapping per-field Jira 400 validation errors inline on failure.
+- **Fixtures & tests**:
+  - Handcrafted anonymised Cloud & DC fixtures `tests/fixtures/{cloud,dc}/editmeta.json`.
+  - Wiremock tests `cloud_edit_meta_and_put_edit_fields` and `dc_edit_meta_and_put_edit_fields` in `tests/backend_wiremock.rs` covering `/editmeta`, `PUT /issue/{key}`, explicit `null`/`[]` clears, and HTTP 400 `JiraValidation` errors.
+  - Unit tests in `src/ui/form.rs` and `src/app/palette.rs`, plus full TEA integration & `TestBackend` `insta` snapshot tests in `tests/edit_fields.rs` (`edit_field_picker_140x32`, `edit_assignee_me_140x28`, `edit_labels_form_140x28`).
+
+### Files touched
+- `src/backend/{mod,cloud,dc}.rs`
+- `src/ui/{form,mod,footer}.rs`
+- `src/app/{overlay,keymap,palette,mod,runtime}.rs`
+- `tests/fixtures/{cloud,dc}/editmeta.json`
+- `tests/backend_wiremock.rs`, `tests/edit_fields.rs`
+- `tests/snapshots/edit_fields__*.snap`
+- `tests/snapshots/{detail_snapshot,media_images,palette_help_snapshot}__*.snap` (updated Detail footer hint `e edit` and Palette/Help entries)
+- `docs/PROGRESS.md`
+
+### Known gaps / TODOs
+- Custom fields not fetched in `DEFAULT_DETAIL_FIELDS` (e.g. `duedate`, `customfield_10010`) open blank in the edit form rather than pre-filled with their current Jira value; `PUT` updates them cleanly.
+- Issue creation (`create_meta` / `create`) is scheduled for P1b; attachment upload for P1c; Kanban board for P1d.
+
+### Notes for P1b
+- `FormState` in `src/ui/form.rs` now supports both transition forms (`from_fields`) and edit forms (`from_edit_fields`, `build_edit_fields_payload`, `UserPicker` `me`/`none` shortcuts) and is ready to be reused directly for `create_meta` / `create` in P1b.
+- `tests/backend_wiremock.rs` currently asserts `BackendError::NotYet("create_meta")` on `CloudBackend`; P1b should update that assertion once `create_meta` is implemented.

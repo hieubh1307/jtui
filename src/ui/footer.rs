@@ -64,6 +64,7 @@ fn page_badge(app: &App) -> String {
     if let Some(overlay) = &app.overlay {
         return match overlay {
             Overlay::Transition(tr) => format!("[MODAL: TRANSITION · {}]", tr.issue_key),
+            Overlay::EditField(ef) => format!("[MODAL: EDIT · {}]", ef.issue_key),
             Overlay::Composer(c) => {
                 if c.is_edit() {
                     "[PAGE: COMMENTS · EDIT]".to_string()

@@ -30,8 +30,9 @@ pub use crate::app::media_state::{
     ViewerProtoKey,
 };
 pub use crate::app::overlay::{
-    ConfirmAction, ConfirmOverlay, HelpOverlay, Overlay, TransitionOverlay, TransitionPickerState,
-    TransitionStep, resolve_target_transition,
+    ConfirmAction, ConfirmOverlay, EditFieldOverlay, EditFieldStep, FieldPickerState, HelpOverlay,
+    Overlay, TransitionOverlay, TransitionPickerState, TransitionStep, resolve_target_field,
+    resolve_target_transition,
 };
 pub use crate::app::palette::{
     MAX_RECENT_ISSUES, PaletteCommand, PaletteEntry, PaletteEntryKind, PaletteOverlay,
@@ -40,8 +41,8 @@ pub use crate::app::palette::{
 use crate::config::{Config, ProfileConfig, SavedFilter};
 use crate::doc::compose::{compose_body, doc_to_markdown};
 use crate::domain::{
-    Attachment, Comment, CommentPage, ComposedBody, DeploymentType, Issue, PageCursor, SearchPage,
-    StatusCategory, Transition, User,
+    Attachment, Comment, CommentPage, ComposedBody, DeploymentType, FieldMeta, Issue, PageCursor,
+    SearchPage, StatusCategory, Transition, User,
 };
 use crate::media::{AttachmentIndex, DecodedImage, PickerInit};
 use crate::ui::detail::inline_media::{
@@ -319,6 +320,8 @@ pub struct App {
     pub next_detail_seq: u64,
     /// Monotonic sequence counter for transition fetches/submissions.
     pub next_transition_seq: u64,
+    /// Monotonic sequence counter for edit-field fetches/submissions.
+    pub next_edit_seq: u64,
     /// Monotonic sequence counter for comment composer submissions and external editor launches.
     pub next_composer_seq: u64,
     /// Optional transient footer toast.
@@ -387,6 +390,7 @@ impl App {
             terminal_size: (120, 40),
             next_detail_seq: 0,
             next_transition_seq: 0,
+            next_edit_seq: 0,
             next_composer_seq: 0,
             toast: None,
             toast_expires_at: None,
@@ -448,6 +452,9 @@ impl App {
         match self.overlay.as_ref() {
             Some(Overlay::Transition(tr)) => {
                 tr.submitting || matches!(tr.step, TransitionStep::Loading)
+            }
+            Some(Overlay::EditField(ef)) => {
+                ef.submitting || matches!(ef.step, EditFieldStep::Loading)
             }
             Some(Overlay::Composer(c)) => {
                 c.submitting || c.mention.as_ref().is_some_and(|m| m.loading)
@@ -561,6 +568,12 @@ impl App {
                     | TransitionStep::LoadError(_)
                     | TransitionStep::PickTransition(_) => KeyContext::TransitionPicker,
                 },
+                Overlay::EditField(ef) => match ef.step {
+                    EditFieldStep::Form { .. } => KeyContext::EditFieldForm,
+                    EditFieldStep::Loading
+                    | EditFieldStep::LoadError(_)
+                    | EditFieldStep::PickField(_) => KeyContext::EditFieldPicker,
+                },
                 Overlay::Composer(c) => {
                     if c.confirm_discard {
                         KeyContext::Confirm
@@ -609,6 +622,147 @@ impl App {
             target_status.filter(|s| !s.trim().is_empty()),
         ))));
         vec![Effect::FetchTransitions { seq, key }]
+    }
+
+    /// Opens the edit-fields modal for the active issue (`e`, `p`, `l`, `:edit <field>`, `:priority`, `:label`).
+    pub fn open_edit_field_modal(
+        &mut self,
+        target_field: Option<String>,
+        preset_value: Option<String>,
+    ) -> Vec<Effect> {
+        let Some((key, summary, _, _)) = self.active_issue_metadata() else {
+            self.set_toast(Toast {
+                message: "No issue selected to edit.".to_string(),
+                level: ToastLevel::Info,
+            });
+            return Vec::new();
+        };
+
+        self.next_edit_seq = self.next_edit_seq.saturating_add(1);
+        let seq = self.next_edit_seq;
+        self.overlay = Some(Overlay::EditField(Box::new(EditFieldOverlay::loading(
+            seq,
+            key.clone(),
+            summary,
+            target_field.filter(|s| !s.trim().is_empty()),
+            preset_value.filter(|s| !s.trim().is_empty()),
+        ))));
+        vec![Effect::FetchEditMeta { seq, key }]
+    }
+
+    /// Opens the quick assign flow (`a`, `:assign`, `:assign me`, `:assign none`, `:assign <user>`).
+    pub fn open_assign_modal(&mut self, target_user: Option<String>) -> Vec<Effect> {
+        let Some((key, summary, _, _)) = self.active_issue_metadata() else {
+            self.set_toast(Toast {
+                message: "No issue selected to assign.".to_string(),
+                level: ToastLevel::Info,
+            });
+            return Vec::new();
+        };
+
+        let trimmed_target = target_user
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        if let Some(target) = trimmed_target {
+            if target.eq_ignore_ascii_case("me") {
+                let Some(me) = self.current_user.clone() else {
+                    self.set_toast(Toast {
+                        message: "Current user not loaded yet; retry shortly or search by name."
+                            .to_string(),
+                        level: ToastLevel::Error,
+                    });
+                    return Vec::new();
+                };
+                self.next_edit_seq = self.next_edit_seq.saturating_add(1);
+                let seq = self.next_edit_seq;
+                let assignee_val = if self.deployment.is_cloud() {
+                    serde_json::json!({ "accountId": me.id })
+                } else {
+                    serde_json::json!({ "name": me.id })
+                };
+                return vec![Effect::EditIssue {
+                    seq,
+                    key,
+                    field_label: format!("Assignee → @{}", me.short_handle()),
+                    fields: serde_json::json!({ "assignee": assignee_val }),
+                }];
+            }
+
+            if matches!(
+                target.to_ascii_lowercase().as_str(),
+                "none" | "unassign" | "unassigned" | "clear"
+            ) {
+                self.next_edit_seq = self.next_edit_seq.saturating_add(1);
+                let seq = self.next_edit_seq;
+                return vec![Effect::EditIssue {
+                    seq,
+                    key,
+                    field_label: "Assignee → Unassigned".to_string(),
+                    fields: serde_json::json!({ "assignee": null }),
+                }];
+            }
+        }
+
+        let assignee_meta = FieldMeta {
+            key: "assignee".to_string(),
+            name: "Assignee".to_string(),
+            required: false,
+            schema_type: "user".to_string(),
+            schema_system: Some("assignee".to_string()),
+            operations: vec!["set".to_string()],
+            ..FieldMeta::default()
+        };
+        let issue_snapshot = self.active_issue_snapshot(&key);
+        let mut form = FormState::from_edit_fields(
+            std::slice::from_ref(&assignee_meta),
+            issue_snapshot.as_ref(),
+            self.current_user.as_ref(),
+        );
+        let initial_query = trimmed_target.unwrap_or("").to_string();
+        if !initial_query.is_empty() {
+            form.apply_preset_filter(&initial_query);
+        }
+        let initial_user_queries = form.take_initial_user_picker_queries();
+
+        self.next_edit_seq = self.next_edit_seq.saturating_add(1);
+        let seq = self.next_edit_seq;
+        self.overlay = Some(Overlay::EditField(Box::new(EditFieldOverlay::direct_form(
+            seq,
+            key.clone(),
+            summary,
+            assignee_meta,
+            form,
+        ))));
+
+        initial_user_queries
+            .into_iter()
+            .map(|(field_key, user_seq)| Effect::SearchAssignableUsers {
+                field_key,
+                issue_key: key.clone(),
+                query: initial_query.clone(),
+                seq: user_seq,
+                debounce_ms: 0,
+            })
+            .collect()
+    }
+
+    /// Returns the best available [`Issue`] snapshot for `key` (Detail screen, issue cache, or list row).
+    #[must_use]
+    pub fn active_issue_snapshot(&self, key: &str) -> Option<Issue> {
+        for screen in self.screens.iter().rev() {
+            if let Screen::Detail(detail) = screen
+                && detail.key == key
+                && let Some(issue) = &detail.issue
+            {
+                return Some(issue.clone());
+            }
+        }
+        if let Some(cached) = self.issue_cache.get(key) {
+            return Some(cached.clone());
+        }
+        self.list.issues.iter().find(|i| i.key == key).cloned()
     }
 
     /// Opens the comment composer overlay for the active issue (`c`).
@@ -788,22 +942,16 @@ impl App {
                 push_detail_screen(self, key, seed)
             }
             PaletteCommand::Move(target_status) => self.open_transition_modal(target_status),
+            PaletteCommand::EditField(target_field) => {
+                self.open_edit_field_modal(target_field, None)
+            }
             PaletteCommand::Comment => self.open_comment_composer(),
-            PaletteCommand::Assign(target) => {
-                let msg = match target {
-                    Some(who) => format!(
-                        "Quick assign (`assign {who}`) is scheduled for P1a (use `t` transition if workflow exposes Assignee)."
-                    ),
-                    None => {
-                        "Quick assign is scheduled for P1a (use `t` transition if workflow exposes Assignee)."
-                            .to_string()
-                    }
-                };
-                self.set_toast(Toast {
-                    message: msg,
-                    level: ToastLevel::Info,
-                });
-                Vec::new()
+            PaletteCommand::Assign(target) => self.open_assign_modal(target),
+            PaletteCommand::Priority(preset) => {
+                self.open_edit_field_modal(Some("priority".to_string()), preset)
+            }
+            PaletteCommand::Label(preset) => {
+                self.open_edit_field_modal(Some("labels".to_string()), preset)
             }
             PaletteCommand::Jql(Some(query)) => {
                 self.screens.truncate(1);
@@ -1036,6 +1184,26 @@ pub enum Msg {
         /// Ok on HTTP 204/2xx or structured field/general server errors.
         result: Result<(), FormSubmitError>,
     },
+    /// Result of fetching editable field metadata (`/editmeta`) for an issue.
+    EditMetaLoaded {
+        /// Sequence number matching `EditFieldOverlay::seq`.
+        seq: u64,
+        /// Issue key requested.
+        key: String,
+        /// Loaded editable fields or error string.
+        result: Result<Vec<FieldMeta>, String>,
+    },
+    /// Result of applying field edits (`PUT /issue/{key}`) on Jira.
+    IssueEdited {
+        /// Sequence number matching `EditFieldOverlay::seq` (or `App::next_edit_seq` for quick edits).
+        seq: u64,
+        /// Issue key edited.
+        key: String,
+        /// Human-readable field label shown in toast feedback.
+        field_label: String,
+        /// Ok on HTTP 204/2xx or structured field/general server errors.
+        result: Result<(), FormSubmitError>,
+    },
     /// Result of searching assignable users for a form user-picker field or `@` mention popup.
     AssignableUsersLoaded {
         /// Jira field key owning the picker (or [`MENTION_SEARCH_FIELD_KEY`] for the composer).
@@ -1174,6 +1342,24 @@ pub enum Effect {
         fields: serde_json::Value,
         /// Optional transition comment payload.
         comment: Option<ComposedBody>,
+    },
+    /// Call `backend.edit_meta(key)` to load editable issue fields.
+    FetchEditMeta {
+        /// Monotonic edit-field modal sequence number.
+        seq: u64,
+        /// Target issue key.
+        key: String,
+    },
+    /// Call `backend.edit(key, fields)` to update fields on an issue.
+    EditIssue {
+        /// Monotonic edit-field sequence number.
+        seq: u64,
+        /// Target issue key.
+        key: String,
+        /// Human-readable label for toast feedback (e.g. `"Priority"`, `"Labels"`).
+        field_label: String,
+        /// Serialized Jira `fields` JSON object (wrapped in `{ "fields": ... }` by backend).
+        fields: serde_json::Value,
     },
     /// Call `backend.assignable_users(issue_key, query)` after optional debounce delay.
     SearchAssignableUsers {
@@ -1467,6 +1653,13 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Effect> {
             to_status,
             result,
         } => handle_transition_submitted(app, seq, &key, &transition_name, &to_status, result),
+        Msg::EditMetaLoaded { seq, key, result } => handle_edit_meta_loaded(app, seq, &key, result),
+        Msg::IssueEdited {
+            seq,
+            key,
+            field_label,
+            result,
+        } => handle_issue_edited(app, seq, &key, &field_label, result),
         Msg::AssignableUsersLoaded {
             field_key,
             seq,
@@ -1478,6 +1671,10 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Effect> {
                 }
             } else if let Some(Overlay::Transition(tr)) = &mut app.overlay
                 && let TransitionStep::Form { form, .. } = &mut tr.step
+            {
+                form.apply_user_search_results(&field_key, seq, result);
+            } else if let Some(Overlay::EditField(ef)) = &mut app.overlay
+                && let EditFieldStep::Form { form, .. } = &mut ef.step
             {
                 form.apply_user_search_results(&field_key, seq, result);
             }
@@ -1671,6 +1868,25 @@ fn apply_action(app: &mut App, action: Action) -> Vec<Effect> {
         }
         Action::Transition => {
             return app.open_transition_modal(None);
+        }
+        Action::EditField => {
+            if matches!(
+                app.active_screen(),
+                Screen::Detail(detail) if detail.tab == DetailTab::Comments
+            ) && app.latest_own_comment_on_comments_tab().is_some()
+            {
+                return app.open_edit_own_comment();
+            }
+            return app.open_edit_field_modal(None, None);
+        }
+        Action::Assign => {
+            return app.open_assign_modal(None);
+        }
+        Action::EditPriority => {
+            return app.open_edit_field_modal(Some("priority".to_string()), None);
+        }
+        Action::EditLabels => {
+            return app.open_edit_field_modal(Some("labels".to_string()), None);
         }
         Action::Comment => {
             return app.open_comment_composer();
@@ -2611,6 +2827,9 @@ fn handle_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
     if matches!(app.overlay.as_ref(), Some(Overlay::Confirm(_))) {
         return handle_confirm_overlay_key(app, key);
     }
+    if matches!(app.overlay.as_ref(), Some(Overlay::EditField(_))) {
+        return handle_edit_field_overlay_key(app, key);
+    }
 
     let is_submitting = matches!(
         app.overlay.as_ref(),
@@ -2803,6 +3022,445 @@ fn submit_transition_form(app: &mut App) -> Vec<Effect> {
     tr.submitting = true;
     tr.submitting_transition = Some(transition.clone());
     vec![effect]
+}
+
+fn handle_edit_meta_loaded(
+    app: &mut App,
+    seq: u64,
+    key: &str,
+    result: Result<Vec<FieldMeta>, String>,
+) -> Vec<Effect> {
+    let matches_overlay = matches!(
+        app.overlay.as_ref(),
+        Some(Overlay::EditField(ef)) if ef.seq == seq && ef.issue_key == key
+    );
+    if !matches_overlay {
+        return Vec::new();
+    }
+
+    match result {
+        Ok(fields) => {
+            if fields.is_empty() {
+                app.overlay = None;
+                app.set_toast(Toast {
+                    message: format!("No editable fields available for {key}."),
+                    level: ToastLevel::Info,
+                });
+                return Vec::new();
+            }
+
+            let (target_field, preset_value) = match app.overlay.as_ref() {
+                Some(Overlay::EditField(ef)) => (ef.target_field.clone(), ef.preset_value.clone()),
+                _ => (None, None),
+            };
+
+            if let Some(Overlay::EditField(ef)) = app.overlay.as_mut() {
+                ef.fields = fields;
+            }
+
+            if let Some(target) = target_field {
+                let matched_idx = match app.overlay.as_ref() {
+                    Some(Overlay::EditField(ef)) => resolve_target_field(&ef.fields, &target),
+                    _ => None,
+                };
+                if let Some(idx) = matched_idx {
+                    let chosen = match app.overlay.as_ref() {
+                        Some(Overlay::EditField(ef)) => ef.fields[idx].clone(),
+                        _ => return Vec::new(),
+                    };
+
+                    // One-shot shortcut for `:priority High` when preset uniquely matches an option.
+                    if let Some(preset) = preset_value.as_deref()
+                        && let Some(one_shot) = try_one_shot_single_select(&chosen, preset)
+                    {
+                        let field_label = format!("{} → {}", chosen.name, one_shot.0);
+                        let mut map = serde_json::Map::new();
+                        map.insert(chosen.key.clone(), one_shot.1);
+                        if let Some(Overlay::EditField(ef)) = app.overlay.as_mut() {
+                            ef.submitting = true;
+                        }
+                        return vec![Effect::EditIssue {
+                            seq,
+                            key: key.to_string(),
+                            field_label,
+                            fields: serde_json::Value::Object(map),
+                        }];
+                    }
+
+                    return choose_edit_field(app, chosen, preset_value);
+                }
+
+                if let Some(Overlay::EditField(ef)) = app.overlay.as_mut() {
+                    let mut picker = FieldPickerState::new(&ef.fields, target.clone());
+                    if picker.filtered_indices.is_empty() {
+                        picker = FieldPickerState::new(&ef.fields, String::new());
+                        picker.error = Some(format!(
+                            "Field \"{target}\" not found in editmeta; pick from editable fields."
+                        ));
+                    }
+                    ef.allow_back_to_picker = true;
+                    ef.step = EditFieldStep::PickField(picker);
+                }
+                return Vec::new();
+            }
+
+            if let Some(Overlay::EditField(ef)) = app.overlay.as_mut() {
+                ef.step =
+                    EditFieldStep::PickField(FieldPickerState::new(&ef.fields, String::new()));
+            }
+            Vec::new()
+        }
+        Err(err) => {
+            if let Some(Overlay::EditField(ef)) = app.overlay.as_mut() {
+                ef.step = EditFieldStep::LoadError(err);
+            }
+            Vec::new()
+        }
+    }
+}
+
+fn try_one_shot_single_select(
+    meta: &FieldMeta,
+    preset: &str,
+) -> Option<(String, serde_json::Value)> {
+    if meta.allowed_values.is_empty() || meta.schema_type.eq_ignore_ascii_case("array") {
+        return None;
+    }
+    let needle = preset.trim();
+    if needle.is_empty() {
+        return None;
+    }
+    let matched = meta
+        .allowed_values
+        .iter()
+        .find(|o| o.name.eq_ignore_ascii_case(needle) || o.id == needle)
+        .or_else(|| {
+            let lower = needle.to_ascii_lowercase();
+            let subs: Vec<_> = meta
+                .allowed_values
+                .iter()
+                .filter(|o| o.name.to_ascii_lowercase().contains(&lower))
+                .collect();
+            (subs.len() == 1).then_some(subs[0])
+        })?;
+    let val = if meta.schema_type.eq_ignore_ascii_case("string") {
+        serde_json::Value::String(matched.name.clone())
+    } else if !matched.id.is_empty() {
+        serde_json::json!({ "id": matched.id })
+    } else {
+        serde_json::json!({ "name": matched.name })
+    };
+    Some((matched.name.clone(), val))
+}
+
+fn choose_edit_field(
+    app: &mut App,
+    field_meta: FieldMeta,
+    preset_value: Option<String>,
+) -> Vec<Effect> {
+    let issue_key = match app.overlay.as_ref() {
+        Some(Overlay::EditField(ef)) => ef.issue_key.clone(),
+        _ => return Vec::new(),
+    };
+    let issue_snapshot = app.active_issue_snapshot(&issue_key);
+    let mut form = FormState::from_edit_fields(
+        std::slice::from_ref(&field_meta),
+        issue_snapshot.as_ref(),
+        app.current_user.as_ref(),
+    );
+    if let Some(preset) = preset_value.as_deref() {
+        form.apply_preset_filter(preset);
+    }
+    let initial_user_queries = form.take_initial_user_picker_queries();
+    let initial_query = preset_value.unwrap_or_default();
+
+    if let Some(Overlay::EditField(ef)) = app.overlay.as_mut() {
+        ef.step = EditFieldStep::Form {
+            field_meta: Box::new(field_meta),
+            form,
+        };
+    }
+
+    initial_user_queries
+        .into_iter()
+        .map(|(field_key, seq)| Effect::SearchAssignableUsers {
+            field_key,
+            issue_key: issue_key.clone(),
+            query: initial_query.clone(),
+            seq,
+            debounce_ms: 0,
+        })
+        .collect()
+}
+
+fn handle_edit_field_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
+    let is_submitting = matches!(
+        app.overlay.as_ref(),
+        Some(Overlay::EditField(ef)) if ef.submitting
+    );
+    if is_submitting {
+        if key.code == KeyCode::Esc {
+            app.overlay = None;
+        }
+        return Vec::new();
+    }
+
+    enum EditAction {
+        None,
+        Close,
+        RetryLoad,
+        Choose(FieldMeta),
+        SubmitForm,
+        BackToPicker,
+        SearchUsers {
+            field_key: String,
+            issue_key: String,
+            query: String,
+            seq: u64,
+        },
+    }
+
+    let action = match app.overlay.as_mut() {
+        Some(Overlay::EditField(ef)) => match &mut ef.step {
+            EditFieldStep::Loading => {
+                if key.code == KeyCode::Esc {
+                    EditAction::Close
+                } else {
+                    EditAction::None
+                }
+            }
+            EditFieldStep::LoadError(_) => match key.code {
+                KeyCode::Esc => EditAction::Close,
+                KeyCode::Char('r') | KeyCode::Enter => EditAction::RetryLoad,
+                _ => EditAction::None,
+            },
+            EditFieldStep::PickField(picker) => match key.code {
+                KeyCode::Esc => {
+                    if !picker.query.is_empty() {
+                        picker.query.clear();
+                        picker.recompute_fuzzy(&ef.fields);
+                        EditAction::None
+                    } else {
+                        EditAction::Close
+                    }
+                }
+                KeyCode::Up => {
+                    picker.move_selection(-1);
+                    EditAction::None
+                }
+                KeyCode::Down => {
+                    picker.move_selection(1);
+                    EditAction::None
+                }
+                KeyCode::Char('p' | 'k') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    picker.move_selection(-1);
+                    EditAction::None
+                }
+                KeyCode::Char('n' | 'j') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    picker.move_selection(1);
+                    EditAction::None
+                }
+                KeyCode::Enter => {
+                    if let Some(chosen) = picker.selected_field(&ef.fields).cloned() {
+                        picker.error = None;
+                        EditAction::Choose(chosen)
+                    } else {
+                        EditAction::None
+                    }
+                }
+                KeyCode::Backspace => {
+                    picker.query.pop();
+                    picker.recompute_fuzzy(&ef.fields);
+                    EditAction::None
+                }
+                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    picker.query.clear();
+                    picker.recompute_fuzzy(&ef.fields);
+                    EditAction::None
+                }
+                KeyCode::Char(c)
+                    if !key.modifiers.contains(KeyModifiers::CONTROL)
+                        && !key.modifiers.contains(KeyModifiers::ALT) =>
+                {
+                    picker.query.push(c);
+                    picker.recompute_fuzzy(&ef.fields);
+                    EditAction::None
+                }
+                _ => EditAction::None,
+            },
+            EditFieldStep::Form { form, .. } => match form.handle_key(key) {
+                FormKeyOutcome::Consumed => EditAction::None,
+                FormKeyOutcome::Submit => EditAction::SubmitForm,
+                FormKeyOutcome::Cancel => {
+                    if ef.allow_back_to_picker && ef.fields.len() > 1 {
+                        EditAction::BackToPicker
+                    } else {
+                        EditAction::Close
+                    }
+                }
+                FormKeyOutcome::SearchUsers {
+                    field_key,
+                    query,
+                    seq,
+                } => EditAction::SearchUsers {
+                    field_key,
+                    issue_key: ef.issue_key.clone(),
+                    query,
+                    seq,
+                },
+            },
+        },
+        _ => EditAction::None,
+    };
+
+    match action {
+        EditAction::None => Vec::new(),
+        EditAction::Close => {
+            app.overlay = None;
+            Vec::new()
+        }
+        EditAction::RetryLoad => {
+            if let Some(Overlay::EditField(ef)) = app.overlay.as_mut() {
+                ef.step = EditFieldStep::Loading;
+                vec![Effect::FetchEditMeta {
+                    seq: ef.seq,
+                    key: ef.issue_key.clone(),
+                }]
+            } else {
+                Vec::new()
+            }
+        }
+        EditAction::Choose(field_meta) => choose_edit_field(app, field_meta, None),
+        EditAction::BackToPicker => {
+            if let Some(Overlay::EditField(ef)) = app.overlay.as_mut() {
+                ef.step =
+                    EditFieldStep::PickField(FieldPickerState::new(&ef.fields, String::new()));
+            }
+            Vec::new()
+        }
+        EditAction::SearchUsers {
+            field_key,
+            issue_key,
+            query,
+            seq,
+        } => vec![Effect::SearchAssignableUsers {
+            field_key,
+            issue_key,
+            query,
+            seq,
+            debounce_ms: USER_SEARCH_DEBOUNCE_MS,
+        }],
+        EditAction::SubmitForm => submit_edit_field_form(app),
+    }
+}
+
+fn submit_edit_field_form(app: &mut App) -> Vec<Effect> {
+    let deployment = app.deployment;
+    let Some(Overlay::EditField(ef)) = app.overlay.as_mut() else {
+        return Vec::new();
+    };
+    let EditFieldStep::Form { field_meta, form } = &mut ef.step else {
+        return Vec::new();
+    };
+
+    form.resolve_pending_shortcuts();
+    if !form.validate() {
+        return Vec::new();
+    }
+
+    let fields = form.build_edit_fields_payload(deployment);
+    let field_label = field_meta.name.clone();
+    let effect = Effect::EditIssue {
+        seq: ef.seq,
+        key: ef.issue_key.clone(),
+        field_label,
+        fields,
+    };
+    ef.submitting = true;
+    vec![effect]
+}
+
+fn handle_issue_edited(
+    app: &mut App,
+    seq: u64,
+    key: &str,
+    field_label: &str,
+    result: Result<(), FormSubmitError>,
+) -> Vec<Effect> {
+    let matches_overlay = matches!(
+        app.overlay.as_ref(),
+        Some(Overlay::EditField(ef)) if ef.seq == seq && ef.issue_key == key
+    );
+    let matches_direct = app.overlay.is_none() && app.next_edit_seq == seq;
+    if !matches_overlay && !matches_direct {
+        return Vec::new();
+    }
+
+    match result {
+        Ok(()) => {
+            if matches_overlay {
+                app.overlay = None;
+            }
+            app.issue_cache.remove(key);
+            app.set_toast(Toast {
+                message: format!("Updated {field_label} on {key}"),
+                level: ToastLevel::Info,
+            });
+
+            let mut effects = Vec::new();
+            for screen in &mut app.screens {
+                if let Screen::Detail(detail) = screen
+                    && detail.key == key
+                {
+                    app.next_detail_seq = app.next_detail_seq.saturating_add(1);
+                    let detail_seq = app.next_detail_seq;
+                    detail.seq = detail_seq;
+                    detail.loading = true;
+                    detail.error = None;
+                    effects.push(Effect::FetchIssue {
+                        seq: detail_seq,
+                        key: detail.key.clone(),
+                    });
+                }
+            }
+            effects.push(start_fresh_search(&mut app.list));
+            effects
+        }
+        Err(submit_err) => {
+            let summary = submit_err
+                .messages
+                .first()
+                .cloned()
+                .or_else(|| {
+                    submit_err
+                        .field_errors
+                        .iter()
+                        .next()
+                        .map(|(k, v)| format!("{k}: {v}"))
+                })
+                .unwrap_or_else(|| "Edit rejected by Jira".to_string());
+
+            if let Some(Overlay::EditField(ef)) = app.overlay.as_mut() {
+                ef.submitting = false;
+                match &mut ef.step {
+                    EditFieldStep::Form { form, .. } => {
+                        form.apply_server_errors(submit_err);
+                    }
+                    EditFieldStep::PickField(picker) => {
+                        picker.error = Some(summary.clone());
+                    }
+                    EditFieldStep::Loading | EditFieldStep::LoadError(_) => {
+                        ef.step = EditFieldStep::LoadError(summary.clone());
+                    }
+                }
+            }
+            app.set_toast(Toast {
+                message: format!("Failed to update {field_label} on {key}: {summary}"),
+                level: ToastLevel::Error,
+            });
+            Vec::new()
+        }
+    }
 }
 
 fn handle_composer_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {

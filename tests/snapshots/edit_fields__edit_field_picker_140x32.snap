@@ -1,0 +1,36 @@
+---
+source: tests/edit_fields.rs
+expression: picker_snap
+---
+  JIRA   ▸ PROJ ▸ Current sprint ▸ PROJ-1042                                                      :cmd  Ctrl+P palette  │  @minh  │  ? help
+  ● 1 Overview    2 Comments (0)    3 Attachments (0)    4 Links & Subtasks (0)                          Tab / [ ] switch tabs  ·  Esc back
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ ● PROJ-1042  Sửa lỗi hiển thị danh sách khi tên dài có dấu                                                                   In Progress │
+│ Type: Bug    Priority: ╭ Edit Field · PROJ-1042 ─────────────────────────────────────────── 7/7 editable fields ╮ 24                     │
+│ Components: frontend, u│ Sửa lỗi hiển thị danh sách khi tên dài có dấu                                          │vi-i18n, regression     │
+╰────────────────────────│ Pick an editable field (fuzzy search by name, key, or type)                            │────────────────────────╯
+╭ Description & Activity │ ────────────────────────────────────────────────────────────────────────────────────── │───────────────── 3 tab ╮
+│ (No description provide│ / Filter editable fields…█                                                             │                        │
+│                        │ ────────────────────────────────────────────────────────────────────────────────────── │                        │
+│                        │ ▸ Assignee                 assignee          @alice                            [user]  │                        │
+│                        │   Components               components        frontend, ui-table               [multi]  │                        │
+│                        │   Due Date                 duedate                                             [date]  │                        │
+│                        │   Labels                   labels            vi-i18n, regression               [tags]  │                        │
+│                        │   Priority                 priority          High                            [select]  │                        │
+│                        │   Story Points             customfield_10010                                 [number]  │                        │
+│                        │   Summary                  summary           Sửa lỗi hiển thị danh sách khi t… [text]  │                        │
+│                        │                                                                                        │────────────────────────╯
+│                        │                                                                                        │es (0) ────────── 4 tab ╮
+│                        │                                                                                        │                        │
+│                        │                                                                                        │                        │
+│                        │ ────────────────────────────────────────────────────────────────────────────────────── │                        │
+│                        │ Enter Edit field  ·  ↑/↓ Move  ·  Esc Cancel                                           │                        │
+│                        ╰────────────────────────────────────────────────────────────────────────────────────────╯                        │
+│                                                                                         ││                                               │
+│                                                                                         ││                                               │
+│                                                                                         ││                                               │
+│                                                                                         ││                                               │
+│                                                                                         ││                                               │
+╰─────────────────────────────────────────────────────────────────────────────────────────╯╰───────────────────────────────────────────────╯
+ Type fuzzy field  ↑/↓ move  Enter edit  Esc cancel                                                               [MODAL: EDIT · PROJ-1042]

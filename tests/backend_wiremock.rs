@@ -22,6 +22,7 @@ const CLOUD_COMMENTS_PAGE2: &str = include_str!("fixtures/cloud/comments_page2.j
 const CLOUD_TRANSITIONS: &str = include_str!("fixtures/cloud/transitions.json");
 const CLOUD_ASSIGNABLE_USERS: &str = include_str!("fixtures/cloud/assignable_users.json");
 const CLOUD_COMMENT_CREATED: &str = include_str!("fixtures/cloud/comment_created.json");
+const CLOUD_EDITMETA: &str = include_str!("fixtures/cloud/editmeta.json");
 
 const DC_SERVER_INFO: &str = include_str!("fixtures/dc/server_info.json");
 const DC_MYSELF: &str = include_str!("fixtures/dc/myself.json");
@@ -33,6 +34,7 @@ const DC_COMMENTS_PAGE2: &str = include_str!("fixtures/dc/comments_page2.json");
 const DC_TRANSITIONS: &str = include_str!("fixtures/dc/transitions.json");
 const DC_ASSIGNABLE_USERS: &str = include_str!("fixtures/dc/assignable_users.json");
 const DC_COMMENT_CREATED: &str = include_str!("fixtures/dc/comment_created.json");
+const DC_EDITMETA: &str = include_str!("fixtures/dc/editmeta.json");
 
 fn fast_http_config(base_url: String, auth: AuthScheme) -> HttpClientConfig {
     let mut cfg = HttpClientConfig::new(base_url, auth);
@@ -146,9 +148,9 @@ async fn cloud_detect_myself_and_token_pagination() {
     assert_eq!(page2.issues[1].key, "PROJ-1033");
     assert_eq!(page2.issues[1].status_category, StatusCategory::Done);
 
-    // P1+ methods return BackendError::NotYet cleanly without panicking.
-    let err = backend.edit_meta("PROJ-1042").await.unwrap_err();
-    assert!(matches!(err, BackendError::NotYet("edit_meta")));
+    // P1b+ methods return BackendError::NotYet cleanly without panicking.
+    let err = backend.create_meta("PROJ", "Bug").await.unwrap_err();
+    assert!(matches!(err, BackendError::NotYet("create_meta")));
 }
 
 #[tokio::test]
@@ -1110,4 +1112,215 @@ async fn dc_add_update_and_delete_comment() {
         .delete_comment("PROJ-1039", "dc-c-201")
         .await
         .expect("dc delete_comment should succeed with 204");
+}
+
+#[tokio::test]
+async fn cloud_edit_meta_and_put_edit_fields() {
+    let server = MockServer::start().await;
+    let expected_auth = "Basic bWluaEBleGFtcGxlLmNvbTpmYWtlLWNsb3VkLXRva2Vu";
+
+    Mock::given(method("GET"))
+        .and(path("/rest/api/3/issue/PROJ-1042/editmeta"))
+        .and(header("authorization", expected_auth))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(CLOUD_EDITMETA, "application/json"))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("PUT"))
+        .and(path("/rest/api/3/issue/PROJ-1042"))
+        .and(header("authorization", expected_auth))
+        .and(body_partial_json(json!({
+            "fields": {
+                "priority": { "id": "1" },
+                "labels": ["vi-i18n", "hotfix"],
+                "assignee": { "accountId": "5b10ac8d82e05b22cc7d4ef7" }
+            }
+        })))
+        .respond_with(ResponseTemplate::new(204))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    // Verify HTTP 400 validation errors parse into structured BackendError::JiraValidation.
+    Mock::given(method("PUT"))
+        .and(path("/rest/api/3/issue/PROJ-1042"))
+        .and(header("authorization", expected_auth))
+        .and(body_partial_json(json!({
+            "fields": {
+                "summary": ""
+            }
+        })))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+            "errorMessages": ["Issue update failed validation."],
+            "errors": {
+                "summary": "You must specify a summary of the issue."
+            }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let cfg = fast_http_config(
+        server.uri(),
+        AuthScheme::Basic {
+            username: "minh@example.com".to_string(),
+            secret: SecretString::new("fake-cloud-token"),
+        },
+    );
+    let backend = connect_with_http_config(cfg, DeploymentMode::Cloud)
+        .await
+        .expect("cloud connects");
+
+    let fields = backend
+        .edit_meta("PROJ-1042")
+        .await
+        .expect("cloud edit_meta should succeed");
+    assert_eq!(fields.len(), 8);
+    // Deterministic alphabetical order by field name.
+    assert_eq!(fields[0].key, "assignee");
+    let priority = fields
+        .iter()
+        .find(|f| f.key == "priority")
+        .expect("priority field");
+    assert_eq!(priority.allowed_values.len(), 4);
+    assert_eq!(priority.allowed_values[0].name, "Highest");
+    let labels = fields
+        .iter()
+        .find(|f| f.key == "labels")
+        .expect("labels field");
+    assert_eq!(labels.schema_type, "array");
+    assert_eq!(labels.schema_items.as_deref(), Some("string"));
+
+    backend
+        .edit(
+            "PROJ-1042",
+            &json!({
+                "priority": { "id": "1" },
+                "labels": ["vi-i18n", "hotfix"],
+                "assignee": { "accountId": "5b10ac8d82e05b22cc7d4ef7" }
+            }),
+        )
+        .await
+        .expect("cloud PUT edit should succeed with 204");
+
+    let err = backend
+        .edit("PROJ-1042", &json!({ "summary": "" }))
+        .await
+        .unwrap_err();
+    match err {
+        BackendError::JiraValidation {
+            status,
+            error_messages,
+            field_errors,
+            ..
+        } => {
+            assert_eq!(status, 400);
+            assert_eq!(error_messages, vec!["Issue update failed validation."]);
+            assert_eq!(
+                field_errors.get("summary").map(String::as_str),
+                Some("You must specify a summary of the issue.")
+            );
+        }
+        other => panic!("expected JiraValidation, got {other:?}"),
+    }
+
+    // Empty fields object is rejected client-side before sending HTTP.
+    let empty_err = backend.edit("PROJ-1042", &json!({})).await.unwrap_err();
+    assert!(matches!(empty_err, BackendError::InvalidConfig(_)));
+}
+
+#[tokio::test]
+async fn dc_edit_meta_and_put_edit_fields() {
+    let server = MockServer::start().await;
+    let expected_auth = "Bearer fake-dc-pat-value";
+
+    Mock::given(method("GET"))
+        .and(path("/rest/api/2/issue/PROJ-1039/editmeta"))
+        .and(header("authorization", expected_auth))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(DC_EDITMETA, "application/json"))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("PUT"))
+        .and(path("/rest/api/2/issue/PROJ-1039"))
+        .and(header("authorization", expected_auth))
+        .and(body_partial_json(json!({
+            "fields": {
+                "priority": { "id": "2" },
+                "labels": ["backend", "perf"],
+                "assignee": { "name": "lan" }
+            }
+        })))
+        .respond_with(ResponseTemplate::new(204))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    // Verify unassigning / clearing labels sends explicit null & empty array.
+    Mock::given(method("PUT"))
+        .and(path("/rest/api/2/issue/PROJ-1039"))
+        .and(header("authorization", expected_auth))
+        .and(body_partial_json(json!({
+            "fields": {
+                "assignee": null,
+                "labels": []
+            }
+        })))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let cfg = fast_http_config(
+        server.uri(),
+        AuthScheme::Bearer {
+            token: SecretString::new("fake-dc-pat-value"),
+        },
+    );
+    let backend = connect_with_http_config(cfg, DeploymentMode::DataCenter)
+        .await
+        .expect("dc connects");
+
+    let fields = backend
+        .edit_meta("PROJ-1039")
+        .await
+        .expect("dc edit_meta should succeed");
+    assert_eq!(fields.len(), 8);
+    assert!(
+        fields
+            .iter()
+            .any(|f| f.key == "customfield_10010" && f.name == "Story Points")
+    );
+    let components = fields
+        .iter()
+        .find(|f| f.key == "components")
+        .expect("components field");
+    assert_eq!(components.allowed_values.len(), 3);
+
+    backend
+        .edit(
+            "PROJ-1039",
+            &json!({
+                "priority": { "id": "2" },
+                "labels": ["backend", "perf"],
+                "assignee": { "name": "lan" }
+            }),
+        )
+        .await
+        .expect("dc PUT edit should succeed with 204");
+
+    backend
+        .edit(
+            "PROJ-1039",
+            &json!({
+                "assignee": null,
+                "labels": []
+            }),
+        )
+        .await
+        .expect("dc PUT clear assignee/labels should succeed with 204");
 }

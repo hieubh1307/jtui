@@ -1,0 +1,90 @@
+{
+  "fields": {
+    "summary": {
+      "required": true,
+      "schema": {
+        "type": "string",
+        "system": "summary"
+      },
+      "name": "Summary",
+      "operations": ["set"]
+    },
+    "description": {
+      "required": false,
+      "schema": {
+        "type": "string",
+        "system": "description"
+      },
+      "name": "Description",
+      "operations": ["set"]
+    },
+    "priority": {
+      "required": false,
+      "schema": {
+        "type": "priority",
+        "system": "priority"
+      },
+      "name": "Priority",
+      "operations": ["set"],
+      "allowedValues": [
+        { "id": "1", "name": "Highest" },
+        { "id": "2", "name": "High" },
+        { "id": "3", "name": "Medium" },
+        { "id": "4", "name": "Low" }
+      ]
+    },
+    "assignee": {
+      "required": false,
+      "schema": {
+        "type": "user",
+        "system": "assignee"
+      },
+      "name": "Assignee",
+      "autoCompleteUrl": "https://jira.example.internal/rest/api/2/user/assignable/search?issueKey=PROJ-1039&username=",
+      "operations": ["set"]
+    },
+    "labels": {
+      "required": false,
+      "schema": {
+        "type": "array",
+        "items": "string",
+        "system": "labels"
+      },
+      "name": "Labels",
+      "operations": ["add", "set", "remove"]
+    },
+    "components": {
+      "required": false,
+      "schema": {
+        "type": "array",
+        "items": "component",
+        "system": "components"
+      },
+      "name": "Components",
+      "operations": ["add", "set", "remove"],
+      "allowedValues": [
+        { "id": "20100", "name": "frontend" },
+        { "id": "20101", "name": "billing-api" },
+        { "id": "20102", "name": "webhooks" }
+      ]
+    },
+    "duedate": {
+      "required": false,
+      "schema": {
+        "type": "date",
+        "system": "duedate"
+      },
+      "name": "Due Date",
+      "operations": ["set"]
+    },
+    "customfield_10010": {
+      "required": false,
+      "schema": {
+        "type": "number",
+        "custom": "com.atlassian.jira.plugin.system.customfieldtypes:float"
+      },
+      "name": "Story Points",
+      "operations": ["set"]
+    }
+  }
+}

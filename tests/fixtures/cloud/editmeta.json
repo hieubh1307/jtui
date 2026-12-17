@@ -1,0 +1,98 @@
+{
+  "fields": {
+    "summary": {
+      "required": true,
+      "schema": {
+        "type": "string",
+        "system": "summary"
+      },
+      "name": "Summary",
+      "key": "summary",
+      "operations": ["set"]
+    },
+    "description": {
+      "required": false,
+      "schema": {
+        "type": "string",
+        "system": "description"
+      },
+      "name": "Description",
+      "key": "description",
+      "operations": ["set"]
+    },
+    "priority": {
+      "required": false,
+      "schema": {
+        "type": "priority",
+        "system": "priority"
+      },
+      "name": "Priority",
+      "key": "priority",
+      "operations": ["set"],
+      "allowedValues": [
+        { "id": "1", "name": "Highest", "description": "Blocks production release" },
+        { "id": "2", "name": "High", "description": "Important sprint commitment" },
+        { "id": "3", "name": "Medium", "description": "Standard priority" },
+        { "id": "4", "name": "Low", "description": "Nice to have" }
+      ]
+    },
+    "assignee": {
+      "required": false,
+      "schema": {
+        "type": "user",
+        "system": "assignee"
+      },
+      "name": "Assignee",
+      "key": "assignee",
+      "autoCompleteUrl": "https://example-site.atlassian.net/rest/api/3/user/assignable/search?issueKey=PROJ-1042&query=",
+      "operations": ["set"]
+    },
+    "labels": {
+      "required": false,
+      "schema": {
+        "type": "array",
+        "items": "string",
+        "system": "labels"
+      },
+      "name": "Labels",
+      "key": "labels",
+      "operations": ["add", "set", "remove"]
+    },
+    "components": {
+      "required": false,
+      "schema": {
+        "type": "array",
+        "items": "component",
+        "system": "components"
+      },
+      "name": "Components",
+      "key": "components",
+      "operations": ["add", "set", "remove"],
+      "allowedValues": [
+        { "id": "10100", "name": "frontend" },
+        { "id": "10101", "name": "ui-table" },
+        { "id": "10102", "name": "billing-api" }
+      ]
+    },
+    "duedate": {
+      "required": false,
+      "schema": {
+        "type": "date",
+        "system": "duedate"
+      },
+      "name": "Due Date",
+      "key": "duedate",
+      "operations": ["set"]
+    },
+    "customfield_10010": {
+      "required": false,
+      "schema": {
+        "type": "number",
+        "custom": "com.atlassian.jira.plugin.system.customfieldtypes:float"
+      },
+      "name": "Story Points",
+      "key": "customfield_10010",
+      "operations": ["set"]
+    }
+  }
+}

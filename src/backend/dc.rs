@@ -8,12 +8,13 @@ use serde_json::json;
 use crate::backend::http::HttpClient;
 use crate::backend::{
     BackendError, DEFAULT_DETAIL_FIELDS, DEFAULT_LIST_FIELDS, DEFAULT_PAGE_SIZE, JiraBackend,
-    RawComment, RawCommentsResponse, RawIssue, RawTransitionsResponse, RawUser,
-    build_comment_payload, build_transition_payload, comment_page_params, detect,
+    RawComment, RawCommentsResponse, RawEditMetaResponse, RawIssue, RawTransitionsResponse,
+    RawUser, build_comment_payload, build_edit_payload, build_transition_payload,
+    comment_page_params, detect,
 };
 use crate::domain::{
-    Attachment, Comment, CommentPage, ComposedBody, DeploymentType, Issue, PageCursor, SearchPage,
-    ServerInfo, Transition, User,
+    Attachment, Comment, CommentPage, ComposedBody, DeploymentType, FieldMeta, Issue, PageCursor,
+    SearchPage, ServerInfo, Transition, User,
 };
 
 /// Jira Data Center / Server backend speaking REST API v2 (`/rest/api/2`).
@@ -222,6 +223,20 @@ impl JiraBackend for DcBackend {
         let payload = build_transition_payload(transition_id, fields, comment, false);
         self.http
             .send_empty(Method::POST, &path, &[], Some(&payload))
+            .await
+    }
+
+    async fn edit_meta(&self, key: &str) -> Result<Vec<FieldMeta>, BackendError> {
+        let path = format!("/rest/api/2/issue/{key}/editmeta");
+        let resp: RawEditMetaResponse = self.http.send_json(Method::GET, &path, &[], None).await?;
+        Ok(resp.into_domain())
+    }
+
+    async fn edit(&self, key: &str, fields: &serde_json::Value) -> Result<(), BackendError> {
+        let path = format!("/rest/api/2/issue/{key}");
+        let payload = build_edit_payload(fields)?;
+        self.http
+            .send_empty(Method::PUT, &path, &[], Some(&payload))
             .await
     }
 

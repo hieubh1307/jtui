@@ -1,0 +1,32 @@
+---
+source: tests/edit_fields.rs
+expression: assign_me_snap
+---
+  JIRA   ▸ PROJ ▸ Current sprint ▸ PROJ-1042                                                      :cmd  Ctrl+P palette  │  @minh  │  ? help
+  ● 1 Overview    2 Comments (0)    3 Attachments (0)    4 Links & Subtasks (0)                          Tab / [ ] switch tabs  ·  Esc back
+──────────────────────────╭ Edit Assignee · PROJ-1042 ────────────────────────────────────────────── Ctrl+S save ╮──────────────────────────
+╭─────────────────────────│ Sửa lỗi hiển thị danh sách khi tên dài có dấu                                        │─────────────────────────╮
+│ ● PROJ-1042  Sửa lỗi hiể│ Field:  Assignee (assignee · user)                                                   │             In Progress │
+│ Type: Bug    Priority: ▲│ ──────────────────────────────────────────────────────────────────────────────────── │t 24                     │
+│ Components: frontend, ui│ 1. Assignee (user picker)                                                            │ vi-i18n, regression     │
+╰─────────────────────────│ ┌──────────────────────────────────────────────────────────────────────────────────┐ │─────────────────────────╯
+╭ Description & Activity ─│ │@ me█                                                                             │ │────────────────── 3 tab ╮
+│ (No description provided│ │✓ Alice Nguyen (@alice)                                                           │ │                         │
+│                         │ │▸ [me] @minh  Minh Pham  (Enter to assign yourself)                               │ │                         │
+│                         │ │Type `me` for @minh · `none` to unassign · Enter select · Ctrl+S save             │ │                         │
+│                         │ └──────────────────────────────────────────────────────────────────────────────────┘ │                         │
+│                         │                                                                                      │                         │
+│                         │                                                                                      │                         │
+│                         │                                                                                      │                         │
+│                         │                                                                                      │─────────────────────────╯
+│                         │                                                                                      │ues (0) ────────── 4 tab ╮
+│                         │                                                                                      │                         │
+│                         │ ──────────────────────────────────────────────────────────────────────────────────── │                         │
+│                         │ API Payload Preview: PUT /issue/PROJ-1042  assignee=@minh                            │                         │
+│                         │ ──────────────────────────────────────────────────────────────────────────────────── │                         │
+│                         │ ✓ Ready to save                                             Ctrl+S Save   Esc Cancel │                         │
+│                         ╰──────────────────────────────────────────────────────────────────────────────────────╯                         │
+│                                                                                         ││                                               │
+│                                                                                         ││                                               │
+╰─────────────────────────────────────────────────────────────────────────────────────────╯╰───────────────────────────────────────────────╯
+ j/k move  Space select  / filter/tag  Ctrl+S save  Esc cancel                                                    [MODAL: EDIT · PROJ-1042]

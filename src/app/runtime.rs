@@ -466,6 +466,27 @@ fn spawn_effects(
                         result,
                     });
                 }
+                Effect::FetchEditMeta { seq, key } => {
+                    let result = backend.edit_meta(&key).await.map_err(|e| e.to_string());
+                    let _ = tx.send(Msg::EditMetaLoaded { seq, key, result });
+                }
+                Effect::EditIssue {
+                    seq,
+                    key,
+                    field_label,
+                    fields,
+                } => {
+                    let result = backend
+                        .edit(&key, &fields)
+                        .await
+                        .map_err(backend_error_to_form_error);
+                    let _ = tx.send(Msg::IssueEdited {
+                        seq,
+                        key,
+                        field_label,
+                        result,
+                    });
+                }
                 Effect::SearchAssignableUsers {
                     field_key,
                     issue_key,

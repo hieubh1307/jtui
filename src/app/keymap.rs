@@ -22,6 +22,10 @@ pub enum KeyContext {
     TransitionPicker,
     /// Editing required/optional fields inside the transition form overlay.
     TransitionForm,
+    /// Picking an editable issue field inside the edit-field modal overlay.
+    EditFieldPicker,
+    /// Editing a chosen issue field inside the edit-field form overlay.
+    EditFieldForm,
     /// Writing or previewing a comment inside the comment composer overlay.
     Composer,
     /// Choosing an `@` mention candidate inside the comment composer.
@@ -136,6 +140,14 @@ pub enum Action {
     OpenPalette,
     /// Open the workflow transition modal for the active issue.
     Transition,
+    /// Open the edit-fields picker (`e` on Detail; edits own comment on Comments tab when present).
+    EditField,
+    /// Open quick assign (`a` then `me` or user search) for the active issue.
+    Assign,
+    /// Open quick priority editor (`p`) for the active issue.
+    EditPriority,
+    /// Open quick labels editor (`l`) for the active issue.
+    EditLabels,
     /// Open the comment composer overlay for the active issue.
     Comment,
     /// Edit the current user's latest comment on the Comments tab.
@@ -430,6 +442,26 @@ impl Default for Keymap {
             },
             KeyBinding {
                 context: Some(KeyContext::List),
+                chord: KeyChord::plain(KeyCode::Char('e')),
+                action: Action::EditField,
+            },
+            KeyBinding {
+                context: Some(KeyContext::List),
+                chord: KeyChord::plain(KeyCode::Char('a')),
+                action: Action::Assign,
+            },
+            KeyBinding {
+                context: Some(KeyContext::List),
+                chord: KeyChord::plain(KeyCode::Char('p')),
+                action: Action::EditPriority,
+            },
+            KeyBinding {
+                context: Some(KeyContext::List),
+                chord: KeyChord::plain(KeyCode::Char('l')),
+                action: Action::EditLabels,
+            },
+            KeyBinding {
+                context: Some(KeyContext::List),
                 chord: KeyChord::plain(KeyCode::Char('c')),
                 action: Action::Comment,
             },
@@ -602,7 +634,22 @@ impl Default for Keymap {
             KeyBinding {
                 context: Some(KeyContext::Detail),
                 chord: KeyChord::plain(KeyCode::Char('e')),
-                action: Action::EditComment,
+                action: Action::EditField,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Detail),
+                chord: KeyChord::plain(KeyCode::Char('a')),
+                action: Action::Assign,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Detail),
+                chord: KeyChord::plain(KeyCode::Char('p')),
+                action: Action::EditPriority,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Detail),
+                chord: KeyChord::plain(KeyCode::Char('l')),
+                action: Action::EditLabels,
             },
             KeyBinding {
                 context: Some(KeyContext::Detail),
@@ -890,6 +937,8 @@ impl Keymap {
                     active_context,
                     KeyContext::TransitionPicker
                         | KeyContext::TransitionForm
+                        | KeyContext::EditFieldPicker
+                        | KeyContext::EditFieldForm
                         | KeyContext::Composer
                         | KeyContext::ComposerMention
                         | KeyContext::Confirm
@@ -942,6 +991,23 @@ impl Keymap {
                     HelpRow {
                         keys: "move <status>".to_string(),
                         description: "Transition active issue to target status".to_string(),
+                    },
+                    HelpRow {
+                        keys: "edit <field>".to_string(),
+                        description: "Edit any editable field via editmeta form".to_string(),
+                    },
+                    HelpRow {
+                        keys: "assign me|none|<user>".to_string(),
+                        description: "Assign active issue to yourself, unassign, or search users"
+                            .to_string(),
+                    },
+                    HelpRow {
+                        keys: "priority [value]".to_string(),
+                        description: "Change issue priority (or open priority picker)".to_string(),
+                    },
+                    HelpRow {
+                        keys: "label [tag]".to_string(),
+                        description: "Edit issue labels (add or remove tags)".to_string(),
                     },
                     HelpRow {
                         keys: "comment".to_string(),
@@ -1238,6 +1304,9 @@ impl Keymap {
                 let comment = self
                     .key_for(context, Action::Comment)
                     .unwrap_or_else(|| "c".to_string());
+                let edit = self
+                    .key_for(context, Action::EditField)
+                    .unwrap_or_else(|| "e".to_string());
                 let open = self
                     .key_for(context, Action::OpenBrowser)
                     .unwrap_or_else(|| "o".to_string());
@@ -1277,12 +1346,16 @@ impl Keymap {
                         label: "comment",
                     },
                     KeyHint {
+                        keys: edit,
+                        label: "edit",
+                    },
+                    KeyHint {
                         keys: open,
                         label: "open",
                     },
                     KeyHint {
                         keys: copy,
-                        label: "copy key/url",
+                        label: "copy",
                     },
                     KeyHint {
                         keys: refresh,
@@ -1383,6 +1456,46 @@ impl Keymap {
                 KeyHint {
                     keys: "Ctrl+S".to_string(),
                     label: "apply",
+                },
+                KeyHint {
+                    keys: "Esc".to_string(),
+                    label: "cancel",
+                },
+            ],
+            KeyContext::EditFieldPicker => vec![
+                KeyHint {
+                    keys: "Type".to_string(),
+                    label: "fuzzy field",
+                },
+                KeyHint {
+                    keys: "↑/↓".to_string(),
+                    label: "move",
+                },
+                KeyHint {
+                    keys: "Enter".to_string(),
+                    label: "edit",
+                },
+                KeyHint {
+                    keys: "Esc".to_string(),
+                    label: "cancel",
+                },
+            ],
+            KeyContext::EditFieldForm => vec![
+                KeyHint {
+                    keys: "j/k".to_string(),
+                    label: "move",
+                },
+                KeyHint {
+                    keys: "Space".to_string(),
+                    label: "select",
+                },
+                KeyHint {
+                    keys: "/".to_string(),
+                    label: "filter/tag",
+                },
+                KeyHint {
+                    keys: "Ctrl+S".to_string(),
+                    label: "save",
                 },
                 KeyHint {
                     keys: "Esc".to_string(),
@@ -1532,6 +1645,10 @@ fn default_scopes_for_action(action: Action) -> Vec<Option<KeyContext>> {
         | Action::CopyKey
         | Action::CopyUrl
         | Action::Transition
+        | Action::EditField
+        | Action::Assign
+        | Action::EditPriority
+        | Action::EditLabels
         | Action::Comment => vec![Some(KeyContext::List), Some(KeyContext::Detail)],
         Action::SelectFilter(_) | Action::StartFuzzyFilter | Action::StartJqlEdit => {
             vec![Some(KeyContext::List)]
@@ -1593,6 +1710,13 @@ fn action_description(action: Action, context: Option<KeyContext>) -> &'static s
         (Action::ZoomFit, _) => "Toggle Fit / 100% zoom",
         (Action::OpenPalette, _) => "Open command palette",
         (Action::Transition, _) => "Transition issue workflow status",
+        (Action::EditField, Some(KeyContext::Detail)) => {
+            "Edit issue field (or own comment on Comments tab)"
+        }
+        (Action::EditField, _) => "Edit issue field (fuzzy field picker)",
+        (Action::Assign, _) => "Assign issue (`me` or user search)",
+        (Action::EditPriority, _) => "Edit issue priority",
+        (Action::EditLabels, _) => "Edit issue labels",
         (Action::Comment, _) => "Write new comment (inline or $EDITOR)",
         (Action::EditComment, _) => "Edit your latest comment (Comments tab)",
         (Action::DeleteComment, _) => "Delete your latest comment (Comments tab)",
@@ -1629,6 +1753,10 @@ fn parse_action_name(raw: &str) -> Option<Action> {
         "zoom_fit" => Some(Action::ZoomFit),
         "palette" => Some(Action::OpenPalette),
         "transition" | "move" => Some(Action::Transition),
+        "edit" | "edit_field" | "edit-field" => Some(Action::EditField),
+        "assign" | "assignee" => Some(Action::Assign),
+        "priority" | "edit_priority" | "edit-priority" => Some(Action::EditPriority),
+        "label" | "labels" | "edit_labels" | "edit-labels" => Some(Action::EditLabels),
         "comment" => Some(Action::Comment),
         "edit_comment" => Some(Action::EditComment),
         "delete_comment" => Some(Action::DeleteComment),

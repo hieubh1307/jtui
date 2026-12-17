@@ -1,0 +1,32 @@
+---
+source: tests/edit_fields.rs
+expression: labels_snap
+---
+  JIRA   ▸ PROJ ▸ Current sprint ▸ PROJ-1042  [⠋ loading…]                                        :cmd  Ctrl+P palette  │  @minh  │  ? help
+  ● 1 Overview    2 Comments (0)    3 Attachments (0)    4 Links & Subtasks (0)                          Tab / [ ] switch tabs  ·  Esc back
+──────────────────────────╭ Edit Labels · PROJ-1042 ──────────────────────────────────────────────── Ctrl+S save ╮──────────────────────────
+╭─────────────────────────│ Sửa lỗi hiển thị danh sách khi tên dài có dấu                                        │─────────────────────────╮
+│ ● PROJ-1042  Sửa lỗi hiể│ Field:  Labels (labels · tags)                                                       │             In Progress │
+│ Type: Bug    Priority: ▲│ ──────────────────────────────────────────────────────────────────────────────────── │t 24                     │
+│ Components: frontend, ui│ 1. Labels (tags / multi-select)                                                      │ vi-i18n, regression     │
+╰─────────────────────────│ ┌──────────────────────────────────────────────────────────────────────────────────┐ │─────────────────────────╯
+╭ Description & Activity ─│ │/ █                                                                               │ │────────────────── 3 tab ╮
+│ (No description provided│ │──────────────────────────────────────────────────────────────────────────────────│ │                         │
+│                         │ │▸ [ ] vi-i18n                                                                     │ │                         │
+│                         │ │  [x] regression                                                                  │ │                         │
+│                         │ │  [x] hotfix                                                                      │ │                         │
+│                         │ └──────────────────────────────────────────────────────────────────────────────────┘ │                         │
+│                         │ Selected:  regression    hotfix                                                      │                         │
+│                         │                                                                                      │                         │
+│                         │                                                                                      │─────────────────────────╯
+│                         │                                                                                      │ues (0) ────────── 4 tab ╮
+│                         │                                                                                      │                         │
+│                         │ ──────────────────────────────────────────────────────────────────────────────────── │                         │
+│                         │ API Payload Preview: PUT /issue/PROJ-1042  labels=[regression, hotfix]               │                         │
+│                         │ ──────────────────────────────────────────────────────────────────────────────────── │                         │
+│                         │ ✓ Ready to save                                             Ctrl+S Save   Esc Cancel │                         │
+│                         ╰──────────────────────────────────────────────────────────────────────────────────────╯                         │
+│                                                                                         ││                                               │
+│                                                                                         ││                                               │
+╰─────────────────────────────────────────────────────────────────────────────────────────╯╰───────────────────────────────────────────────╯
+ j/k move  Space select  / filter/tag  Ctrl+S save  Esc cancel                                                    [MODAL: EDIT · PROJ-1042]

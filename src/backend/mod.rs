@@ -893,6 +893,45 @@ impl RawTransitionsResponse {
     }
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct RawEditMetaResponse {
+    pub fields: BTreeMap<String, RawFieldMeta>,
+}
+
+impl RawEditMetaResponse {
+    pub(crate) fn into_domain(self) -> Vec<FieldMeta> {
+        let mut fields: Vec<FieldMeta> = self
+            .fields
+            .into_iter()
+            .map(|(k, meta)| meta.into_domain(k))
+            .filter(|f| !f.key.trim().is_empty())
+            .collect();
+        fields.sort_by(|a, b| {
+            a.name
+                .to_ascii_lowercase()
+                .cmp(&b.name.to_ascii_lowercase())
+                .then_with(|| a.key.cmp(&b.key))
+        });
+        fields
+    }
+}
+
+/// Builds the JSON payload for `PUT /rest/api/{2|3}/issue/{key}`.
+pub(crate) fn build_edit_payload(fields: &Value) -> Result<Value, BackendError> {
+    let Some(obj) = fields.as_object() else {
+        return Err(BackendError::InvalidConfig(
+            "edit payload must be a JSON object of field updates".to_string(),
+        ));
+    };
+    if obj.is_empty() {
+        return Err(BackendError::InvalidConfig(
+            "edit payload must include at least one field to update".to_string(),
+        ));
+    }
+    Ok(json!({ "fields": Value::Object(obj.clone()) }))
+}
+
 /// Builds the JSON payload for `POST /rest/api/{2|3}/issue/{key}/transitions`.
 pub(crate) fn build_transition_payload(
     transition_id: &str,

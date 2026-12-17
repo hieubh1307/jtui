@@ -41,10 +41,16 @@ pub enum PaletteCommand {
     OpenIssue(String),
     /// Transition active issue, optionally matching `<status>` (`move <status>` / `transition`).
     Move(Option<String>),
+    /// Edit any editable field on the active issue (`edit` or `edit <field>`).
+    EditField(Option<String>),
     /// Open the Markdown comment composer for the active issue (`comment`).
     Comment,
-    /// Assign active issue (`assign me|<user>` — P1a placeholder notice).
+    /// Assign active issue (`assign`, `assign me`, `assign none`, or `assign <user>`).
     Assign(Option<String>),
+    /// Change priority on active issue (`priority` or `priority <name>`).
+    Priority(Option<String>),
+    /// Edit labels on active issue (`label` or `label <tag>`).
+    Label(Option<String>),
     /// Execute a JQL query directly (`jql <query>`) or focus the JQL bar (`jql`).
     Jql(Option<String>),
     /// Switch to a saved JQL filter by name or 1-based number (`filter <name>`).
@@ -225,6 +231,58 @@ impl PaletteOverlay {
             },
             PaletteEntry {
                 kind: PaletteEntryKind::Action,
+                label: ":edit".to_string(),
+                description: format!("Edit field on {ctx_label} (fuzzy over editmeta fields)"),
+                shortcut: app
+                    .keymap
+                    .key_for(key_ctx, Action::EditField)
+                    .unwrap_or_else(|| "e".to_string()),
+                status_category: None,
+                search_aliases: "field editmeta update summary description components".to_string(),
+                autocomplete: "edit ".to_string(),
+                direct_command: Some(PaletteCommand::EditField(None)),
+            },
+            PaletteEntry {
+                kind: PaletteEntryKind::Action,
+                label: ":assign".to_string(),
+                description: format!("Assign {ctx_label} (assign me | none | <user>)"),
+                shortcut: app
+                    .keymap
+                    .key_for(key_ctx, Action::Assign)
+                    .unwrap_or_else(|| "a".to_string()),
+                status_category: None,
+                search_aliases: "assignee owner user".to_string(),
+                autocomplete: "assign ".to_string(),
+                direct_command: Some(PaletteCommand::Assign(None)),
+            },
+            PaletteEntry {
+                kind: PaletteEntryKind::Action,
+                label: ":priority".to_string(),
+                description: format!("Change priority of {ctx_label} (e.g. priority High)"),
+                shortcut: app
+                    .keymap
+                    .key_for(key_ctx, Action::EditPriority)
+                    .unwrap_or_else(|| "p".to_string()),
+                status_category: None,
+                search_aliases: "pri severity urgency".to_string(),
+                autocomplete: "priority ".to_string(),
+                direct_command: Some(PaletteCommand::Priority(None)),
+            },
+            PaletteEntry {
+                kind: PaletteEntryKind::Action,
+                label: ":label".to_string(),
+                description: format!("Edit labels on {ctx_label} (add or remove tags)"),
+                shortcut: app
+                    .keymap
+                    .key_for(key_ctx, Action::EditLabels)
+                    .unwrap_or_else(|| "l".to_string()),
+                status_category: None,
+                search_aliases: "labels tag tags".to_string(),
+                autocomplete: "label ".to_string(),
+                direct_command: Some(PaletteCommand::Label(None)),
+            },
+            PaletteEntry {
+                kind: PaletteEntryKind::Action,
                 label: ":comment".to_string(),
                 description: format!("Write new comment on {ctx_label} (inline or $EDITOR)"),
                 shortcut: app
@@ -339,16 +397,6 @@ impl PaletteOverlay {
                 search_aliases: "reload sync".to_string(),
                 autocomplete: "refresh".to_string(),
                 direct_command: Some(PaletteCommand::Refresh),
-            },
-            PaletteEntry {
-                kind: PaletteEntryKind::Action,
-                label: ":assign".to_string(),
-                description: "Reassign issue (assign me | <user> — scheduled for P1a)".to_string(),
-                shortcut: String::new(),
-                status_category: None,
-                search_aliases: "assignee owner".to_string(),
-                autocomplete: "assign ".to_string(),
-                direct_command: Some(PaletteCommand::Assign(None)),
             },
             PaletteEntry {
                 kind: PaletteEntryKind::Action,
@@ -591,8 +639,11 @@ pub fn parse_palette_command(raw: &str) -> Result<Option<PaletteCommand>, String
             None => Err("Usage: open <ISSUE-KEY> (e.g. open PROJ-1042)".to_string()),
         },
         "move" | "transition" | "t" => Ok(Some(PaletteCommand::Move(non_empty_rest))),
+        "edit" | "e" => Ok(Some(PaletteCommand::EditField(non_empty_rest))),
         "comment" | "c" => Ok(Some(PaletteCommand::Comment)),
         "assign" | "a" => Ok(Some(PaletteCommand::Assign(non_empty_rest))),
+        "priority" | "pri" | "p" => Ok(Some(PaletteCommand::Priority(non_empty_rest))),
+        "label" | "labels" | "l" => Ok(Some(PaletteCommand::Label(non_empty_rest))),
         "jql" => Ok(Some(PaletteCommand::Jql(non_empty_rest))),
         "filter" | "f" => Ok(Some(PaletteCommand::Filter(non_empty_rest))),
         "browser" | "open-browser" | "open_browser" | "web" => {
@@ -624,7 +675,7 @@ pub fn parse_palette_command(raw: &str) -> Result<Option<PaletteCommand>, String
             Ok(Some(PaletteCommand::OpenIssue(head.to_ascii_uppercase())))
         }
         _ => Err(format!(
-            "Unknown command \"{cleaned}\". Try: open <KEY>, move <status>, jql <query>, filter <name>, theme dark|light"
+            "Unknown command \"{cleaned}\". Try: open <KEY>, move <status>, edit <field>, assign me, priority, label, jql <query>"
         )),
     }
 }
@@ -656,6 +707,26 @@ mod tests {
         assert_eq!(
             parse_palette_command("assign me"),
             Ok(Some(PaletteCommand::Assign(Some("me".to_string()))))
+        );
+        assert_eq!(
+            parse_palette_command("edit summary"),
+            Ok(Some(PaletteCommand::EditField(Some("summary".to_string()))))
+        );
+        assert_eq!(
+            parse_palette_command(":edit"),
+            Ok(Some(PaletteCommand::EditField(None)))
+        );
+        assert_eq!(
+            parse_palette_command("priority High"),
+            Ok(Some(PaletteCommand::Priority(Some("High".to_string()))))
+        );
+        assert_eq!(
+            parse_palette_command("label hotfix"),
+            Ok(Some(PaletteCommand::Label(Some("hotfix".to_string()))))
+        );
+        assert_eq!(
+            parse_palette_command("labels"),
+            Ok(Some(PaletteCommand::Label(None)))
         );
         assert_eq!(
             parse_palette_command(":jql project = PROJ ORDER BY updated DESC"),

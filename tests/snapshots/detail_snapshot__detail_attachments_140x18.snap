@@ -19,4 +19,4 @@ expression: "render_to_string(&app, 140, 18)"
 │                                                                                                                                          │
 │  Selected: screenshot.png (248 KB)  │  Enter/i full-screen viewer · o open with OS app · s save to Downloads                             │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
- 1-4/Tab tabs  j/k scroll  i images  t transition  c comment  o open  y/Y copy key/url  r refresh  Esc back    [PAGE: DETAIL · ATTACHMENTS]
+ 1-4/Tab tabs  j/k scroll  i images  t transition  c comment  e edit  o open  y/Y copy  r refresh  Esc back    [PAGE: DETAIL · ATTACHMENTS]
