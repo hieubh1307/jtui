@@ -1,0 +1,16 @@
+[
+  {
+    "name": "lan",
+    "key": "JIRAUSER10003",
+    "displayName": "Lan Tran",
+    "emailAddress": "lan@example.internal",
+    "active": true
+  },
+  {
+    "name": "bob",
+    "key": "JIRAUSER10002",
+    "displayName": "Bob Wilson",
+    "emailAddress": "bob@example.internal",
+    "active": true
+  }
+]

@@ -1,0 +1,32 @@
+---
+source: tests/transition_form.rs
+expression: "render_to_string(&app, 70, 28)"
+---
+  JIRA   ▸ PROJ ▸ Issues ▸ Current sprint
+  ╭ Transition Workflow · PROJ-1048 ────────── Required: 2/2 valid ╮
+  │ Add multi-currency rounding for VNĐ & USD                      │t
+╭─│ Workflow:   New   ─────────▶   Ready for staging               │─╮
+│ │ ────────────────────────────────────────────────────────────── │ │
+╰─│ 1. * Components (multi-select)                                 │─╯
+╭ │ ┌────────────────────────────────────────────────────────────┐ │ ╮
+│ │ │/ filter components...                                      │ │ │
+│ │ │────────────────────────────────────────────────────────────│ │ │
+│ │ │  [x] frontend                                              │ │ │
+│ │ │▸ [x] billing-api                                           │ │ │
+│ │ │  [ ] mobile-sdk                                            │ │ │
+│ │ │  [ ] webhooks                                              │ │ │
+│ │ │  [ ] analytics                                             │ │ │
+│ │ └────────────────────────────────────────────────────────────┘ │ │
+│ │ Selected:  frontend    billing-api                             │ │
+│ │                                                                │ │
+│ │ 2. * Fix version (required)                                    │ │
+│ │ ┌────────────────────────────────────────────────────────────┐ │ │
+│ │ │  ● v2.14.0-rc1        Staging RC (Active)                  │ │ │
+│ │ └────────────────────────────────────────────────────────────┘ │ │
+│ │ ────────────────────────────────────────────────────────────── │ │
+│ │ API Payload Preview: transition=31 (Ready for staging)  compo… │ │
+│ │ ────────────────────────────────────────────────────────────── │ │
+│ │ ✓ Validation passed (2/2 …  Ctrl+S Apply Transition   Esc Back │ │
+│ ╰────────────────────────────────────────────────────────────────╯ │
+╰────────────────────────────────────────────────────────────────────╯
+ j/k move  Space toggle               [MODAL: TRANSITION · PROJ-1048]

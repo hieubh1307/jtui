@@ -1,0 +1,36 @@
+---
+source: tests/transition_form.rs
+expression: "render_to_string(&app, 140, 32)"
+---
+  JIRA   ▸ PROJ ▸ Issues ▸ Current sprint                                                         :cmd  Ctrl+P palette  │  @minh  │  ? help
+  1 My issues (6)    2 In progress (4)    ● 3 Current sprint (12)
+  JQL: project = PROJ ╭ Transition Workflow · PROJ-1048 ──────────────────────────────────────── Required: 2/2 valid ╮witch filter · J edit
+╭─────────────────────│ Add multi-currency rounding for VNĐ & USD                                                    │─────────────────────╮
+│ / Quick fuzzy filter│ Workflow:   New   ─────────▶   Ready for staging                                             │t sprint · Esc clear │
+╰─────────────────────│ ──────────────────────────────────────────────────────────────────────────────────────────── │─────────────────────╯
+╭ Issues · Current spr│ 1. * Components (multi-select)                2. * Fix version (required)                    │er open · : commands ╮
+│   KEY         TYPE  │ ┌──────────────────────────────────────────┐  ┌────────────────────────────────────────────┐ │MEDIA        UPDATED │
+│                     │ │/ filter components...                    │  │  ● v2.14.0-rc1        Staging RC (Active)  │ │                     │
+│   PROJ-1042   ● Bug │ │──────────────────────────────────────────│  │  ○ v2.14.0            Prod release Dec 22  │ │img:2 cmt:3    12m   │
+│ ▶ PROJ-1048   ■ Stor│ │  [x] frontend                            │  │  ○ v2.15.0-next       Next sprint          │ │img:1 cmt:2    28m   │
+│   PROJ-1045   ◆ Task│ │▸ [x] billing-api                         │  │Tab to focus · j/k select                   │ │      cmt:4     1h   │
+│                     │ │  [ ] mobile-sdk                          │  └────────────────────────────────────────────┘ │                     │
+│                     │ │  [ ] webhooks                            │                                                 │                     │
+│                     │ │  [ ] analytics                           │  3. Transition note (optional)                  │                     │
+│                     │ └──────────────────────────────────────────┘  ┌────────────────────────────────────────────┐ │                     │
+│                     │ Selected:  frontend    billing-api            │Rounding tests green on staging.            │ │                     │
+│                     │                                               │cc @lan for QA sign-off.                    │ │                     │
+│                     │                                               │                                            │ │                     │
+│                     │                                               └────────────────────────────────────────────┘ │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │                                                                                              │                     │
+│                     │ ──────────────────────────────────────────────────────────────────────────────────────────── │                     │
+│                     │ API Payload Preview: transition=31 (Ready for staging)  components=[frontend, billing-api] … │                     │
+│                     │ ──────────────────────────────────────────────────────────────────────────────────────────── │                     │
+│                     │ ✓ Validation passed (2/2 required fields)                 Ctrl+S Apply Transition   Esc Back │                     │
+│                     ╰──────────────────────────────────────────────────────────────────────────────────────────────╯                     │
+│                                                                                                                                          │
+│  Row 2 of 3  │  Press Enter for detail                                                                                                   │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ j/k move  Space toggle  Tab next field  Ctrl+S apply  Esc cancel                                           [MODAL: TRANSITION · PROJ-1048]

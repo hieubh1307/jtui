@@ -159,3 +159,49 @@
 ### Notes for M4
 - `Screen` currently holds `List`, `Detail(Box<DetailState>)`, and `ImageViewer(Box<ImageViewerState>)`; M4 can introduce `App::overlay: Option<Overlay>` (per PLAN §2) for the `Transition(Form)` modal without disturbing the screen stack or `MediaState`.
 - `trait JiraBackend` already declares `transitions(&self, key)` and `transition(&self, key, transition_id, fields, comment)` ready for Cloud & DC implementation in M4.
+
+
+## M4 — Transitions with required fields
+
+### What was built
+- **Domain & structured Jira validation errors (`src/domain/mod.rs`, `src/backend/{mod,http}.rs`)**:
+  - Extended `FieldMeta` (`schema_items`, `schema_system`, `schema_custom`, `operations`, `has_default_value`, `default_value`) and `Transition` (`has_screen`), plus `ComposedBody::from_plain_text` and `plain_text_to_adf` helpers for backend-aware optional transition comments.
+  - Added `HttpClient::send_empty` for HTTP 204 No Content endpoints and `BackendError::JiraValidation { status, error_messages, field_errors, summary }` parsing Jira's `errorMessages` and per-field `errors` JSON responses on 4xx rejections.
+- **Cloud & Data Center transition & user-search endpoints (`src/backend/{mod,cloud,dc}.rs`)**:
+  - Implemented `transitions(key)` (`GET /rest/api/{3|2}/issue/{key}/transitions?expand=transitions.fields`) sorting required fields first with deterministic key ordering.
+  - Implemented `transition(key, id, fields, comment)` (`POST /rest/api/{3|2}/issue/{key}/transitions`) sending `fields` only when non-empty and optional `update.comment[0].add.body` (ADF on Cloud, plain/wiki string on DC).
+  - Implemented `assignable_users(key, query)` on both Cloud (`?issueKey=&query=`) and Data Center (`?issueKey=&username=`) for user-picker fields.
+- **Generic dynamic form & mockup B3 modal (`src/ui/form.rs`, `src/ui/{mod,footer}.rs`)**:
+  - Built `FormState` / `FormField` / `FieldControl` dynamically generated from `FieldMeta`: `SingleSelect`, `MultiSelect` (fixed options with inline `/ filter` + free-entry tag support for `labels`), `Text`, `Textarea`, `Number`, `Date`/`DateTime`, `UserPicker` (with debounced assignable-user search), plus optional `Transition note`.
+  - Added client-side required/number/calendar-date validation before submit, structured `FormSubmitError` per-field error mapping (`errors`/`errorMessages`) with auto-focus on the first failing field, and deployment-aware Jira JSON serialization (`accountId` on Cloud vs `name` on DC).
+  - Rendered the centered transition overlay (fuzzy picker, loading/error states, and two-column / responsive single-column B3 form with live `API Payload Preview`, validation status bar, and `[MODAL: TRANSITION · KEY]` footer badge).
+- **TEA overlay flow & keymap (`src/app/{overlay,mod,keymap,runtime}.rs`)**:
+  - Added `App::overlay: Option<Overlay>`, `Action::Transition` (`t` on List & Detail), `KeyContext::TransitionPicker`, `KeyContext::TransitionForm`, and `App::open_transition_modal(target_status)` supporting both `t` and palette `move <status>` (exact, unique substring, or unique fuzzy match).
+  - Field-less transitions submit immediately without opening a form; transitions with fields open the dynamic form; successful submission closes the overlay, invalidates issue cache, refreshes open Detail screens and List, and emits a confirmation toast.
+  - Added 300 ms debounced assignable-user search in `src/app/runtime.rs` with per-field sequence cancellation so superseded keystrokes never hit Jira.
+- **Fixtures & tests**:
+  - Anonymised Cloud & DC fixtures under `tests/fixtures/{cloud,dc}/{transitions,assignable_users}.json`.
+  - Wiremock tests in `tests/backend_wiremock.rs` for Cloud & DC transitions requiring Components (multi) + Fix version (single) + optional comment, HTTP 400 per-field validation parsing, and assignable-user search.
+  - Unit tests in `src/ui/form.rs` for all field types, required/number/date validation, Cloud/DC payload serialization, per-field server errors, and user picker search.
+  - TEA integration & `TestBackend` `insta` snapshot tests in `tests/transition_form.rs` (fuzzy picker, mockup B3 two-column form, narrow single-column form, and server validation errors).
+
+### Files touched
+- `src/domain/mod.rs`
+- `src/backend/{mod,http,cloud,dc}.rs`
+- `src/app/{overlay,mod,keymap,runtime}.rs`
+- `src/ui/{form,mod,footer}.rs`
+- `tests/fixtures/cloud/{transitions,assignable_users}.json`
+- `tests/fixtures/dc/{transitions,assignable_users}.json`
+- `tests/backend_wiremock.rs`, `tests/transition_form.rs`
+- `tests/snapshots/transition_form__*.snap`
+- `tests/snapshots/{detail_snapshot,list_snapshot,media_images}__*.snap` (updated footer hint for `t transition`)
+- `docs/PROGRESS.md`
+
+### Known gaps / TODOs
+- Transition comments currently compose plain text into minimal ADF (Cloud) or plain text (DC); full Markdown + `@mention` composition arrives in M5 and can be plugged directly into `ComposedBody`.
+- Palette `move <status>` routing is ready via `App::open_transition_modal(Some(status))`; the interactive `:` / `Ctrl+P` command palette UI arrives in M6.
+
+### Notes for M5
+- `JiraBackend::assignable_users(&self, key, query)` is already implemented on both `CloudBackend` and `DcBackend` and can be reused directly for M5's `@` mention autocomplete popup.
+- `App::overlay` and `Overlay` enum in `src/app/overlay.rs` are ready for adding `MentionPopup` (M5) and `Palette` / `Help` (M6).
+- `FormState` in `src/ui/form.rs` is backend-neutral and reusable for P1a (`edit_meta`) and P1b (`create_meta`).

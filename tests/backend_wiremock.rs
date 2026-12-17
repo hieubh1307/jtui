@@ -5,7 +5,7 @@ use std::time::Duration;
 use jtui::backend::http::{AuthScheme, HttpClientConfig};
 use jtui::backend::{BackendError, DEFAULT_LIST_FIELDS, connect_with_http_config};
 use jtui::config::{DeploymentMode, SecretString};
-use jtui::domain::{DeploymentType, PageCursor, StatusCategory};
+use jtui::domain::{ComposedBody, DeploymentType, PageCursor, StatusCategory};
 use pretty_assertions::assert_eq;
 use serde_json::json;
 use wiremock::matchers::{body_partial_json, header, method, path, query_param};
@@ -18,6 +18,8 @@ const CLOUD_PAGE2: &str = include_str!("fixtures/cloud/search_page2.json");
 const CLOUD_ISSUE_DETAIL: &str = include_str!("fixtures/cloud/issue_detail.json");
 const CLOUD_COMMENTS_PAGE1: &str = include_str!("fixtures/cloud/comments_page1.json");
 const CLOUD_COMMENTS_PAGE2: &str = include_str!("fixtures/cloud/comments_page2.json");
+const CLOUD_TRANSITIONS: &str = include_str!("fixtures/cloud/transitions.json");
+const CLOUD_ASSIGNABLE_USERS: &str = include_str!("fixtures/cloud/assignable_users.json");
 
 const DC_SERVER_INFO: &str = include_str!("fixtures/dc/server_info.json");
 const DC_MYSELF: &str = include_str!("fixtures/dc/myself.json");
@@ -26,6 +28,8 @@ const DC_PAGE2: &str = include_str!("fixtures/dc/search_page2.json");
 const DC_ISSUE_DETAIL: &str = include_str!("fixtures/dc/issue_detail.json");
 const DC_COMMENTS_PAGE1: &str = include_str!("fixtures/dc/comments_page1.json");
 const DC_COMMENTS_PAGE2: &str = include_str!("fixtures/dc/comments_page2.json");
+const DC_TRANSITIONS: &str = include_str!("fixtures/dc/transitions.json");
+const DC_ASSIGNABLE_USERS: &str = include_str!("fixtures/dc/assignable_users.json");
 
 fn fast_http_config(base_url: String, auth: AuthScheme) -> HttpClientConfig {
     let mut cfg = HttpClientConfig::new(base_url, auth);
@@ -139,9 +143,9 @@ async fn cloud_detect_myself_and_token_pagination() {
     assert_eq!(page2.issues[1].key, "PROJ-1033");
     assert_eq!(page2.issues[1].status_category, StatusCategory::Done);
 
-    // M4+ methods return BackendError::NotYet cleanly without panicking.
-    let err = backend.transitions("PROJ-1042").await.unwrap_err();
-    assert!(matches!(err, BackendError::NotYet("transitions")));
+    // P1+ methods return BackendError::NotYet cleanly without panicking.
+    let err = backend.edit_meta("PROJ-1042").await.unwrap_err();
+    assert!(matches!(err, BackendError::NotYet("edit_meta")));
 }
 
 #[tokio::test]
@@ -638,4 +642,294 @@ async fn cloud_and_dc_download_attachment_following_redirects() {
         cloud.attachment_bytes(&broken_att).await,
         Err(BackendError::InvalidConfig(_))
     ));
+}
+
+#[tokio::test]
+async fn cloud_transitions_required_fields_submit_validation_and_assignable_users() {
+    let server = MockServer::start().await;
+    let expected_auth = "Basic bWluaEBleGFtcGxlLmNvbTpmYWtlLWNsb3VkLXRva2Vu";
+
+    Mock::given(method("GET"))
+        .and(path("/rest/api/3/issue/PROJ-1048/transitions"))
+        .and(query_param("expand", "transitions.fields"))
+        .and(header("authorization", expected_auth))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(CLOUD_TRANSITIONS, "application/json"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/rest/api/3/issue/PROJ-1048/transitions"))
+        .and(header("authorization", expected_auth))
+        .and(body_partial_json(json!({
+            "transition": { "id": "31" },
+            "fields": {
+                "components": [{ "id": "10100" }, { "id": "10101" }],
+                "fixVersions": { "id": "10200" }
+            },
+            "update": {
+                "comment": [{
+                    "add": {
+                        "body": {
+                            "type": "doc",
+                            "version": 1,
+                            "content": [{
+                                "type": "paragraph",
+                                "content": [{
+                                    "type": "text",
+                                    "text": "Rounding tests green on staging."
+                                }]
+                            }]
+                        }
+                    }
+                }]
+            }
+        })))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    // Simulate Jira HTTP 400 validation failure with per-field `errors` + `errorMessages`.
+    Mock::given(method("POST"))
+        .and(path("/rest/api/3/issue/PROJ-1048/transitions"))
+        .and(header("authorization", expected_auth))
+        .and(body_partial_json(json!({
+            "transition": { "id": "31" }
+        })))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+            "errorMessages": ["Transition validator failed"],
+            "errors": {
+                "components": "Component/s is required.",
+                "fixVersions": "Fix Version/s is required."
+            }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/rest/api/3/user/assignable/search"))
+        .and(query_param("issueKey", "PROJ-1048"))
+        .and(query_param("query", "lan"))
+        .and(header("authorization", expected_auth))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(CLOUD_ASSIGNABLE_USERS, "application/json"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let cfg = fast_http_config(
+        server.uri(),
+        AuthScheme::Basic {
+            username: "minh@example.com".to_string(),
+            secret: SecretString::new("fake-cloud-token"),
+        },
+    );
+    let backend = connect_with_http_config(cfg, DeploymentMode::Cloud)
+        .await
+        .expect("cloud connects");
+
+    let transitions = backend
+        .transitions("PROJ-1048")
+        .await
+        .expect("cloud transitions should succeed");
+    assert_eq!(transitions.len(), 3);
+    assert_eq!(transitions[0].id, "11");
+    assert!(transitions[0].fields.is_empty());
+
+    let staging = &transitions[1];
+    assert_eq!(staging.id, "31");
+    assert_eq!(staging.to_status, "Ready for staging");
+    assert_eq!(staging.to_category, StatusCategory::Review);
+    assert_eq!(staging.fields.len(), 2);
+    assert_eq!(staging.fields[0].key, "components");
+    assert!(staging.fields[0].required);
+    assert_eq!(staging.fields[0].schema_type, "array");
+    assert_eq!(staging.fields[0].schema_items.as_deref(), Some("component"));
+    assert_eq!(staging.fields[0].allowed_values.len(), 5);
+    assert_eq!(staging.fields[1].key, "fixVersions");
+    assert!(staging.fields[1].required);
+    assert_eq!(staging.fields[1].schema_type, "version");
+    assert_eq!(staging.fields[1].allowed_values.len(), 3);
+
+    // Valid transition requiring Components (multi) + Fix version (single) + ADF comment.
+    let fields = json!({
+        "components": [{ "id": "10100" }, { "id": "10101" }],
+        "fixVersions": { "id": "10200" }
+    });
+    let comment =
+        ComposedBody::from_plain_text("Rounding tests green on staging.", DeploymentType::Cloud);
+    backend
+        .transition("PROJ-1048", "31", &fields, comment.as_ref())
+        .await
+        .expect("cloud transition submit should succeed with 204");
+
+    // Server-side 400 validation returns structured JiraValidation error.
+    let err = backend
+        .transition("PROJ-1048", "31", &json!({}), None)
+        .await
+        .unwrap_err();
+    match err {
+        BackendError::JiraValidation {
+            status,
+            error_messages,
+            field_errors,
+            ..
+        } => {
+            assert_eq!(status, 400);
+            assert_eq!(error_messages, vec!["Transition validator failed"]);
+            assert_eq!(
+                field_errors.get("components").map(String::as_str),
+                Some("Component/s is required.")
+            );
+            assert_eq!(
+                field_errors.get("fixVersions").map(String::as_str),
+                Some("Fix Version/s is required.")
+            );
+        }
+        other => panic!("expected JiraValidation error, got {other:?}"),
+    }
+
+    // Cloud assignable user search uses `query=` and maps `accountId`.
+    let users = backend
+        .assignable_users("PROJ-1048", "lan")
+        .await
+        .expect("cloud assignable users should succeed");
+    assert_eq!(users.len(), 2);
+    assert_eq!(users[0].id, "5b10ac8d82e05b22cc7d4ef7");
+    assert_eq!(users[0].display_name, "Lan Tran");
+    assert_eq!(users[0].short_handle(), "lan");
+}
+
+#[tokio::test]
+async fn dc_transitions_required_fields_submit_validation_and_assignable_users() {
+    let server = MockServer::start().await;
+    let expected_auth = "Bearer fake-dc-pat-value";
+
+    Mock::given(method("GET"))
+        .and(path("/rest/api/2/issue/PROJ-1039/transitions"))
+        .and(query_param("expand", "transitions.fields"))
+        .and(header("authorization", expected_auth))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(DC_TRANSITIONS, "application/json"))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/rest/api/2/issue/PROJ-1039/transitions"))
+        .and(header("authorization", expected_auth))
+        .and(body_partial_json(json!({
+            "transition": { "id": "31" },
+            "fields": {
+                "components": [{ "id": "20100" }, { "id": "20101" }],
+                "fixVersions": { "id": "20200" }
+            },
+            "update": {
+                "comment": [{
+                    "add": {
+                        "body": "Verified webhook retry worker on staging."
+                    }
+                }]
+            }
+        })))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/rest/api/2/issue/PROJ-1039/transitions"))
+        .and(header("authorization", expected_auth))
+        .and(body_partial_json(json!({
+            "transition": { "id": "31" }
+        })))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+            "errorMessages": [],
+            "errors": {
+                "fixVersions": "Fix Version/s is required."
+            }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/rest/api/2/user/assignable/search"))
+        .and(query_param("issueKey", "PROJ-1039"))
+        .and(query_param("username", "lan"))
+        .and(header("authorization", expected_auth))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(DC_ASSIGNABLE_USERS, "application/json"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let cfg = fast_http_config(
+        server.uri(),
+        AuthScheme::Bearer {
+            token: SecretString::new("fake-dc-pat-value"),
+        },
+    );
+    let backend = connect_with_http_config(cfg, DeploymentMode::DataCenter)
+        .await
+        .expect("dc connects");
+
+    let transitions = backend
+        .transitions("PROJ-1039")
+        .await
+        .expect("dc transitions should succeed");
+    assert_eq!(transitions.len(), 2);
+    assert!(transitions[0].fields.is_empty());
+
+    let staging = &transitions[1];
+    assert_eq!(staging.id, "31");
+    assert_eq!(staging.fields.len(), 2);
+    assert_eq!(staging.fields[0].key, "components");
+    assert_eq!(staging.fields[1].key, "fixVersions");
+
+    let fields = json!({
+        "components": [{ "id": "20100" }, { "id": "20101" }],
+        "fixVersions": { "id": "20200" }
+    });
+    let comment = ComposedBody::from_plain_text(
+        "Verified webhook retry worker on staging.",
+        DeploymentType::DataCenter,
+    );
+    backend
+        .transition("PROJ-1039", "31", &fields, comment.as_ref())
+        .await
+        .expect("dc transition submit should succeed with 204");
+
+    let err = backend
+        .transition("PROJ-1039", "31", &json!({}), None)
+        .await
+        .unwrap_err();
+    match err {
+        BackendError::JiraValidation {
+            status,
+            field_errors,
+            ..
+        } => {
+            assert_eq!(status, 400);
+            assert_eq!(
+                field_errors.get("fixVersions").map(String::as_str),
+                Some("Fix Version/s is required.")
+            );
+        }
+        other => panic!("expected JiraValidation error, got {other:?}"),
+    }
+
+    // DC assignable user search uses `username=` and maps `name`.
+    let users = backend
+        .assignable_users("PROJ-1039", "lan")
+        .await
+        .expect("dc assignable users should succeed");
+    assert_eq!(users.len(), 2);
+    assert_eq!(users[0].id, "lan");
+    assert_eq!(users[0].display_name, "Lan Tran");
 }

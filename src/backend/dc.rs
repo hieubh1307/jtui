@@ -8,10 +8,12 @@ use serde_json::json;
 use crate::backend::http::HttpClient;
 use crate::backend::{
     BackendError, DEFAULT_DETAIL_FIELDS, DEFAULT_LIST_FIELDS, DEFAULT_PAGE_SIZE, JiraBackend,
-    RawCommentsResponse, RawIssue, RawUser, comment_page_params, detect,
+    RawCommentsResponse, RawIssue, RawTransitionsResponse, RawUser, build_transition_payload,
+    comment_page_params, detect,
 };
 use crate::domain::{
-    Attachment, CommentPage, DeploymentType, Issue, PageCursor, SearchPage, ServerInfo, User,
+    Attachment, CommentPage, ComposedBody, DeploymentType, Issue, PageCursor, SearchPage,
+    ServerInfo, Transition, User,
 };
 
 /// Jira Data Center / Server backend speaking REST API v2 (`/rest/api/2`).
@@ -163,5 +165,49 @@ impl JiraBackend for DcBackend {
             )));
         }
         self.http.get_bytes(url).await
+    }
+
+    async fn transitions(&self, key: &str) -> Result<Vec<Transition>, BackendError> {
+        let path = format!("/rest/api/2/issue/{key}/transitions");
+        let resp: RawTransitionsResponse = self
+            .http
+            .send_json(
+                Method::GET,
+                &path,
+                &[("expand", "transitions.fields".to_string())],
+                None,
+            )
+            .await?;
+        Ok(resp.into_domain())
+    }
+
+    async fn transition(
+        &self,
+        key: &str,
+        transition_id: &str,
+        fields: &serde_json::Value,
+        comment: Option<&ComposedBody>,
+    ) -> Result<(), BackendError> {
+        let path = format!("/rest/api/2/issue/{key}/transitions");
+        let payload = build_transition_payload(transition_id, fields, comment, false);
+        self.http
+            .send_empty(Method::POST, &path, &[], Some(&payload))
+            .await
+    }
+
+    async fn assignable_users(&self, key: &str, query: &str) -> Result<Vec<User>, BackendError> {
+        let raw: Vec<RawUser> = self
+            .http
+            .send_json(
+                Method::GET,
+                "/rest/api/2/user/assignable/search",
+                &[
+                    ("issueKey", key.to_string()),
+                    ("username", query.to_string()),
+                ],
+                None,
+            )
+            .await?;
+        Ok(raw.into_iter().map(|u| u.into_domain(false)).collect())
     }
 }

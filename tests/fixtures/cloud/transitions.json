@@ -1,0 +1,118 @@
+{
+  "expand": "transitions",
+  "transitions": [
+    {
+      "id": "11",
+      "name": "Start Progress",
+      "to": {
+        "id": "3",
+        "name": "In Progress",
+        "statusCategory": {
+          "key": "indeterminate",
+          "name": "In Progress"
+        }
+      },
+      "hasScreen": false,
+      "fields": {}
+    },
+    {
+      "id": "31",
+      "name": "Ready for staging",
+      "to": {
+        "id": "10012",
+        "name": "Ready for staging",
+        "statusCategory": {
+          "key": "indeterminate",
+          "name": "In Progress"
+        }
+      },
+      "hasScreen": true,
+      "fields": {
+        "components": {
+          "required": true,
+          "schema": {
+            "type": "array",
+            "items": "component",
+            "system": "components"
+          },
+          "name": "Components",
+          "key": "components",
+          "hasDefaultValue": false,
+          "operations": ["add", "set", "remove"],
+          "allowedValues": [
+            { "id": "10100", "name": "frontend" },
+            { "id": "10101", "name": "billing-api" },
+            { "id": "10102", "name": "mobile-sdk" },
+            { "id": "10103", "name": "webhooks" },
+            { "id": "10104", "name": "analytics" }
+          ]
+        },
+        "fixVersions": {
+          "required": true,
+          "schema": {
+            "type": "version",
+            "system": "fixVersions"
+          },
+          "name": "Fix version",
+          "key": "fixVersions",
+          "hasDefaultValue": false,
+          "operations": ["set"],
+          "allowedValues": [
+            {
+              "id": "10200",
+              "name": "v2.14.0-rc1",
+              "description": "Staging RC (Active)"
+            },
+            {
+              "id": "10201",
+              "name": "v2.14.0",
+              "description": "Prod release Dec 22"
+            },
+            {
+              "id": "10202",
+              "name": "v2.15.0-next",
+              "description": "Next sprint"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "41",
+      "name": "Close Issue",
+      "to": {
+        "id": "5",
+        "name": "Done",
+        "statusCategory": {
+          "key": "done",
+          "name": "Done"
+        }
+      },
+      "hasScreen": true,
+      "fields": {
+        "resolution": {
+          "required": true,
+          "schema": {
+            "type": "resolution",
+            "system": "resolution"
+          },
+          "name": "Resolution",
+          "key": "resolution",
+          "allowedValues": [
+            { "id": "10000", "name": "Done" },
+            { "id": "10001", "name": "Won't Do" }
+          ]
+        },
+        "assignee": {
+          "required": false,
+          "schema": {
+            "type": "user",
+            "system": "assignee"
+          },
+          "name": "Assignee",
+          "key": "assignee"
+        }
+      }
+    }
+  ]
+}

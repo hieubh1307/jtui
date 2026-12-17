@@ -1,0 +1,14 @@
+[
+  {
+    "accountId": "5b10ac8d82e05b22cc7d4ef7",
+    "displayName": "Lan Tran",
+    "emailAddress": "lan@example.com",
+    "active": true
+  },
+  {
+    "accountId": "5b10ac8d82e05b22cc7d4ef6",
+    "displayName": "Alice Nguyen",
+    "emailAddress": "alice@example.com",
+    "active": true
+  }
+]

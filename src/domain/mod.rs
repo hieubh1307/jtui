@@ -244,6 +244,58 @@ pub struct ComposedBody {
     pub payload: serde_json::Value,
 }
 
+impl ComposedBody {
+    /// Builds a backend-ready plain-text comment body (minimal ADF on Cloud, plain string on DC).
+    #[must_use]
+    pub fn from_plain_text(text: &str, deployment: DeploymentType) -> Option<Self> {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let payload = if deployment.is_cloud() {
+            plain_text_to_adf(trimmed)
+        } else {
+            serde_json::Value::String(trimmed.to_string())
+        };
+        Some(Self {
+            markdown: trimmed.to_string(),
+            payload,
+        })
+    }
+}
+
+/// Wraps plain text paragraphs into a minimal valid Atlassian Document Format (ADF) document.
+#[must_use]
+pub fn plain_text_to_adf(text: &str) -> serde_json::Value {
+    let paragraphs: Vec<serde_json::Value> = text
+        .split('\n')
+        .map(|line| {
+            if line.is_empty() {
+                serde_json::json!({
+                    "type": "paragraph",
+                    "content": []
+                })
+            } else {
+                serde_json::json!({
+                    "type": "paragraph",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": line
+                        }
+                    ]
+                })
+            }
+        })
+        .collect();
+
+    serde_json::json!({
+        "type": "doc",
+        "version": 1,
+        "content": paragraphs
+    })
+}
+
 /// Workflow transition metadata returned by Jira.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -256,6 +308,8 @@ pub struct Transition {
     pub to_status: String,
     /// Target semantic status category.
     pub to_category: StatusCategory,
+    /// Whether Jira reports a transition screen attached to this workflow step.
+    pub has_screen: bool,
     /// Field metadata required or editable on the transition screen.
     pub fields: Vec<FieldMeta>,
 }
@@ -282,10 +336,22 @@ pub struct FieldMeta {
     pub name: String,
     /// Whether the field must be provided.
     pub required: bool,
-    /// Jira schema type (`"string"`, `"array"`, `"user"`, `"version"`, etc.).
+    /// Jira schema type (`"string"`, `"array"`, `"user"`, `"version"`, `"number"`, `"date"`, etc.).
     pub schema_type: String,
+    /// Element schema type when `schema_type == "array"` (e.g. `"component"`, `"version"`, `"string"`).
+    pub schema_items: Option<String>,
+    /// System field identifier when provided by Jira (e.g. `"components"`, `"fixVersions"`, `"labels"`).
+    pub schema_system: Option<String>,
+    /// Custom field type URN when provided by Jira (e.g. `"...:textarea"`).
+    pub schema_custom: Option<String>,
+    /// Supported Jira operations (`"set"`, `"add"`, `"remove"`).
+    pub operations: Vec<String>,
     /// Allowed values when the field is constrained to a list.
     pub allowed_values: Vec<AllowedValue>,
+    /// Whether Jira supplied a default value for this field.
+    pub has_default_value: bool,
+    /// Optional raw default value reported by Jira.
+    pub default_value: Option<serde_json::Value>,
 }
 
 /// Backend-neutral Jira issue model.

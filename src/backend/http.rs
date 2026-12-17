@@ -1,11 +1,13 @@
 //! Shared HTTP client with authentication, header redaction, retry/backoff, and concurrency limits.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use reqwest::header::HeaderMap;
 use reqwest::{Client, Method, RequestBuilder, StatusCode};
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use tokio::sync::Semaphore;
 
@@ -228,6 +230,21 @@ impl HttpClient {
         })
     }
 
+    /// Sends a JSON request whose success response has an empty or ignored body (e.g. HTTP 204).
+    pub async fn send_empty(
+        &self,
+        method: Method,
+        path: &str,
+        query: &[(&str, String)],
+        body: Option<&serde_json::Value>,
+    ) -> Result<(), BackendError> {
+        let url = self.url_for(path);
+        let _ = self
+            .execute_with_retry(&method, &url, query, body, "application/json")
+            .await?;
+        Ok(())
+    }
+
     /// Sends a GET request for raw bytes (e.g. attachments), following redirects.
     pub async fn get_bytes(&self, url_or_path: &str) -> Result<Vec<u8>, BackendError> {
         let url = self.url_for(url_or_path);
@@ -328,6 +345,15 @@ impl HttpClient {
 
             if !status.is_success() {
                 let text = response.text().await.unwrap_or_default();
+                if let Some((error_messages, field_errors)) = parse_jira_error_body(&text) {
+                    let summary = format_jira_error_summary(&error_messages, &field_errors);
+                    return Err(BackendError::JiraValidation {
+                        status: status.as_u16(),
+                        error_messages,
+                        field_errors,
+                        summary,
+                    });
+                }
                 return Err(BackendError::HttpStatus {
                     status: status.as_u16(),
                     message: truncate_error_body(&text),
@@ -406,6 +432,45 @@ pub fn parse_retry_after(headers: &HeaderMap) -> Option<Duration> {
         return Some(Duration::from_secs_f64(secs_f));
     }
     None
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawJiraErrorBody {
+    error_messages: Vec<String>,
+    errors: BTreeMap<String, String>,
+}
+
+fn parse_jira_error_body(body: &str) -> Option<(Vec<String>, BTreeMap<String, String>)> {
+    let parsed: RawJiraErrorBody = serde_json::from_str(body).ok()?;
+    let error_messages: Vec<String> = parsed
+        .error_messages
+        .into_iter()
+        .map(|m| m.trim().to_string())
+        .filter(|m| !m.is_empty())
+        .collect();
+    let field_errors: BTreeMap<String, String> = parsed
+        .errors
+        .into_iter()
+        .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
+        .filter(|(k, v)| !k.is_empty() && !v.is_empty())
+        .collect();
+    if error_messages.is_empty() && field_errors.is_empty() {
+        None
+    } else {
+        Some((error_messages, field_errors))
+    }
+}
+
+fn format_jira_error_summary(
+    error_messages: &[String],
+    field_errors: &BTreeMap<String, String>,
+) -> String {
+    let mut parts: Vec<String> = error_messages.to_vec();
+    for (field, msg) in field_errors {
+        parts.push(format!("{field}: {msg}"));
+    }
+    truncate_error_body(&parts.join("; "))
 }
 
 fn truncate_error_body(body: &str) -> String {

@@ -1,0 +1,72 @@
+{
+  "expand": "transitions",
+  "transitions": [
+    {
+      "id": "21",
+      "name": "Start Progress",
+      "to": {
+        "id": "3",
+        "name": "In Progress",
+        "statusCategory": {
+          "key": "indeterminate",
+          "name": "In Progress"
+        }
+      },
+      "hasScreen": false,
+      "fields": {}
+    },
+    {
+      "id": "31",
+      "name": "Ready for staging",
+      "to": {
+        "id": "10012",
+        "name": "Ready for staging",
+        "statusCategory": {
+          "key": "indeterminate",
+          "name": "In Progress"
+        }
+      },
+      "hasScreen": true,
+      "fields": {
+        "components": {
+          "required": true,
+          "schema": {
+            "type": "array",
+            "items": "component",
+            "system": "components"
+          },
+          "name": "Components",
+          "hasDefaultValue": false,
+          "operations": ["add", "set", "remove"],
+          "allowedValues": [
+            { "id": "20100", "name": "frontend" },
+            { "id": "20101", "name": "billing-api" },
+            { "id": "20102", "name": "webhooks" }
+          ]
+        },
+        "fixVersions": {
+          "required": true,
+          "schema": {
+            "type": "version",
+            "system": "fixVersions"
+          },
+          "name": "Fix version",
+          "hasDefaultValue": false,
+          "operations": ["set"],
+          "allowedValues": [
+            {
+              "id": "20200",
+              "name": "v2.14.0-rc1",
+              "description": "Staging RC (Active)"
+            },
+            {
+              "id": "20201",
+              "name": "v2.14.0",
+              "description": "Prod release Dec 22"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

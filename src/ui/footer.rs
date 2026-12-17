@@ -6,7 +6,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{App, Screen, ToastLevel};
+use crate::app::{App, Overlay, Screen, ToastLevel};
 use crate::ui::theme::Theme;
 
 /// Renders the bottom single-line footer with keymap hints (or toast) and page badge.
@@ -61,6 +61,11 @@ pub fn render_footer(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme
 }
 
 fn page_badge(app: &App) -> String {
+    if let Some(overlay) = &app.overlay {
+        return match overlay {
+            Overlay::Transition(tr) => format!("[MODAL: TRANSITION · {}]", tr.issue_key),
+        };
+    }
     match app.active_screen() {
         Screen::List => {
             let visible = app.list.filtered_indices.len();

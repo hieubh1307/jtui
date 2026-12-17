@@ -1,9 +1,10 @@
 //! Terminal lifecycle, panic/signal restoration, file logging, and async TEA event loop.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use color_eyre::eyre::{Result, WrapErr};
@@ -22,7 +23,7 @@ use tracing_subscriber::EnvFilter;
 
 use crate::app::media_state::{EncodeTarget, EncodedImage, ImageLoadState, MediaState};
 use crate::app::{App, Effect, Msg, Toast, ToastLevel, update};
-use crate::backend::{DEFAULT_LIST_FIELDS, JiraBackend};
+use crate::backend::{BackendError, DEFAULT_LIST_FIELDS, JiraBackend};
 use crate::config::default_log_dir;
 use crate::domain::Attachment;
 use crate::media::{
@@ -31,6 +32,7 @@ use crate::media::{
     save_bytes_to_downloads,
 };
 use crate::ui;
+use crate::ui::form::FormSubmitError;
 
 /// Initializes structured tracing output to a rolling log file in the platform state/cache dir.
 ///
@@ -122,13 +124,21 @@ pub async fn run_tui(mut app: App, backend: Arc<dyn JiraBackend>) -> Result<()> 
     }
 
     let (tx, mut rx) = mpsc::unbounded_channel::<Msg>();
+    let user_search_seqs: Arc<Mutex<HashMap<String, u64>>> = Arc::new(Mutex::new(HashMap::new()));
     let mut events = EventStream::new();
     let mut tick = tokio::time::interval(Duration::from_secs(30));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     // Kick off initial API requests (`myself` + default filter search).
     let initial_effects = app.startup_effects();
-    spawn_effects(initial_effects, &app.media, &backend, &disk_cache, &tx);
+    spawn_effects(
+        initial_effects,
+        &app.media,
+        &backend,
+        &disk_cache,
+        &user_search_seqs,
+        &tx,
+    );
 
     terminal.draw(|frame| ui::view(frame, &app))?;
 
@@ -144,12 +154,26 @@ pub async fn run_tui(mut app: App, backend: Arc<dyn JiraBackend>) -> Result<()> 
                 match maybe_event {
                     Some(Ok(Event::Key(key))) if key.kind == KeyEventKind::Press => {
                         let effects = update(&mut app, Msg::Key(key));
-                        spawn_effects(effects, &app.media, &backend, &disk_cache, &tx);
+                        spawn_effects(
+                            effects,
+                            &app.media,
+                            &backend,
+                            &disk_cache,
+                            &user_search_seqs,
+                            &tx,
+                        );
                         needs_redraw = true;
                     }
                     Some(Ok(Event::Resize(w, h))) => {
                         let effects = update(&mut app, Msg::Resize(w, h));
-                        spawn_effects(effects, &app.media, &backend, &disk_cache, &tx);
+                        spawn_effects(
+                            effects,
+                            &app.media,
+                            &backend,
+                            &disk_cache,
+                            &user_search_seqs,
+                            &tx,
+                        );
                         needs_redraw = true;
                     }
                     Some(Ok(_)) => {}
@@ -162,7 +186,14 @@ pub async fn run_tui(mut app: App, backend: Arc<dyn JiraBackend>) -> Result<()> 
             }
             Some(msg) = rx.recv() => {
                 let effects = update(&mut app, msg);
-                spawn_effects(effects, &app.media, &backend, &disk_cache, &tx);
+                spawn_effects(
+                    effects,
+                    &app.media,
+                    &backend,
+                    &disk_cache,
+                    &user_search_seqs,
+                    &tx,
+                );
                 needs_redraw = true;
             }
             _ = tick.tick() => {
@@ -214,12 +245,23 @@ fn spawn_effects(
     media: &MediaState,
     backend: &Arc<dyn JiraBackend>,
     disk_cache: &Arc<DiskCache>,
+    user_search_seqs: &Arc<Mutex<HashMap<String, u64>>>,
     tx: &mpsc::UnboundedSender<Msg>,
 ) {
     for effect in effects {
         let backend = Arc::clone(backend);
         let disk_cache = Arc::clone(disk_cache);
+        let user_search_seqs = Arc::clone(user_search_seqs);
         let tx = tx.clone();
+
+        // Record latest user-search sequence synchronously so superseded debounced tasks skip HTTP.
+        if let Effect::SearchAssignableUsers {
+            ref field_key, seq, ..
+        } = effect
+            && let Ok(mut map) = user_search_seqs.lock()
+        {
+            map.insert(field_key.clone(), seq);
+        }
 
         // Snapshot picker + decoded image synchronously before spawning for EncodeImage effects.
         let encode_inputs = match &effect {
@@ -347,8 +389,75 @@ fn spawn_effects(
                             });
                     let _ = tx.send(Msg::ActionFeedback(toast));
                 }
+                Effect::FetchTransitions { seq, key } => {
+                    let result = backend.transitions(&key).await.map_err(|e| e.to_string());
+                    let _ = tx.send(Msg::TransitionsLoaded { seq, key, result });
+                }
+                Effect::SubmitTransition {
+                    seq,
+                    key,
+                    transition_id,
+                    transition_name,
+                    to_status,
+                    fields,
+                    comment,
+                } => {
+                    let result = backend
+                        .transition(&key, &transition_id, &fields, comment.as_ref())
+                        .await
+                        .map_err(backend_error_to_form_error);
+                    let _ = tx.send(Msg::TransitionSubmitted {
+                        seq,
+                        key,
+                        transition_name,
+                        to_status,
+                        result,
+                    });
+                }
+                Effect::SearchAssignableUsers {
+                    field_key,
+                    issue_key,
+                    query,
+                    seq,
+                    debounce_ms,
+                } => {
+                    if debounce_ms > 0 {
+                        tokio::time::sleep(Duration::from_millis(debounce_ms)).await;
+                        let is_latest = user_search_seqs
+                            .lock()
+                            .ok()
+                            .and_then(|map| map.get(&field_key).copied())
+                            == Some(seq);
+                        if !is_latest {
+                            return;
+                        }
+                    }
+                    let result = backend
+                        .assignable_users(&issue_key, &query)
+                        .await
+                        .map_err(|e| e.to_string());
+                    let _ = tx.send(Msg::AssignableUsersLoaded {
+                        field_key,
+                        seq,
+                        result,
+                    });
+                }
             }
         });
+    }
+}
+
+fn backend_error_to_form_error(err: BackendError) -> FormSubmitError {
+    match err {
+        BackendError::JiraValidation {
+            error_messages,
+            field_errors,
+            ..
+        } => FormSubmitError {
+            messages: error_messages,
+            field_errors,
+        },
+        other => FormSubmitError::general(other.to_string()),
     }
 }
 

@@ -4,6 +4,7 @@ pub mod detail;
 pub mod image_viewer;
 pub mod keymap;
 pub mod media_state;
+pub mod overlay;
 pub mod runtime;
 
 use std::collections::HashMap;
@@ -20,18 +21,28 @@ pub use crate::app::media_state::{
     EncodeTarget, EncodedImage, ImageLoadState, InlineProtoKey, MediaState, ThumbProtoKey,
     ViewerProtoKey,
 };
+pub use crate::app::overlay::{
+    Overlay, TransitionOverlay, TransitionPickerState, TransitionStep, resolve_target_transition,
+};
 use crate::config::{Config, ProfileConfig, SavedFilter};
-use crate::domain::{Attachment, CommentPage, DeploymentType, Issue, PageCursor, SearchPage, User};
+use crate::domain::{
+    Attachment, CommentPage, ComposedBody, DeploymentType, Issue, PageCursor, SearchPage,
+    StatusCategory, Transition, User,
+};
 use crate::media::{AttachmentIndex, DecodedImage, PickerInit};
 use crate::ui::detail::inline_media::{
     LAZY_LOOKAHEAD_ROWS, attachments_thumbnail_canvas_size, build_scrollable_comments,
     build_scrollable_overview, comments_pane_inner_size, image_viewer_canvas_size,
     overview_pane_inner_size,
 };
+use crate::ui::form::{FormKeyOutcome, FormState, FormSubmitError};
 use crate::ui::theme::Theme;
 
 /// Number of rows/lines moved by `PageUp` / `PageDown` (`Ctrl+U` / `Ctrl+D`).
 const PAGE_JUMP_ROWS: usize = 10;
+
+/// Debounce delay in milliseconds for assignable-user search requests.
+const USER_SEARCH_DEBOUNCE_MS: u64 = 300;
 
 /// Active screen pushed onto the application navigation stack.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -250,6 +261,8 @@ fn issue_search_haystack(issue: &Issue) -> String {
 pub struct App {
     /// Navigation screen stack (root is always `Screen::List`).
     pub screens: Vec<Screen>,
+    /// Optional modal overlay rendered above the active screen (e.g. workflow transition).
+    pub overlay: Option<Overlay>,
     /// Issue list screen state.
     pub list: ListState,
     /// Active keymap table.
@@ -276,6 +289,8 @@ pub struct App {
     pub terminal_size: (u16, u16),
     /// Monotonic sequence counter for detail fetches.
     pub next_detail_seq: u64,
+    /// Monotonic sequence counter for transition fetches/submissions.
+    pub next_transition_seq: u64,
     /// Optional transient footer toast.
     pub toast: Option<Toast>,
     /// Set to `true` when the app should exit the TEA loop.
@@ -309,6 +324,7 @@ impl App {
 
         Self {
             screens: vec![Screen::List],
+            overlay: None,
             list,
             keymap,
             config,
@@ -322,6 +338,7 @@ impl App {
             preview_loading_key: None,
             terminal_size: (120, 40),
             next_detail_seq: 0,
+            next_transition_seq: 0,
             toast: None,
             should_quit: false,
             now_unix_secs,
@@ -384,6 +401,16 @@ impl App {
     /// Returns the active [`KeyContext`] for keymap resolution and footer hints.
     #[must_use]
     pub fn active_key_context(&self) -> KeyContext {
+        if let Some(overlay) = &self.overlay {
+            return match overlay {
+                Overlay::Transition(tr) => match tr.step {
+                    TransitionStep::Form { .. } => KeyContext::TransitionForm,
+                    TransitionStep::Loading
+                    | TransitionStep::LoadError(_)
+                    | TransitionStep::PickTransition(_) => KeyContext::TransitionPicker,
+                },
+            };
+        }
         match self.active_screen() {
             Screen::List => match self.list.input_mode {
                 ListInputMode::Normal => KeyContext::List,
@@ -392,6 +419,63 @@ impl App {
             },
             Screen::Detail(_) => KeyContext::Detail,
             Screen::ImageViewer(_) => KeyContext::ImageViewer,
+        }
+    }
+
+    /// Opens the workflow transition modal for the active issue (optionally targeting `<status>`).
+    ///
+    /// Used both by pressing `t` on List/Detail and by the `move <status>` command action.
+    pub fn open_transition_modal(&mut self, target_status: Option<String>) -> Vec<Effect> {
+        let Some((key, summary, status, category)) = self.active_issue_metadata() else {
+            self.toast = Some(Toast {
+                message: "No issue selected to transition.".to_string(),
+                level: ToastLevel::Info,
+            });
+            return Vec::new();
+        };
+
+        self.next_transition_seq = self.next_transition_seq.saturating_add(1);
+        let seq = self.next_transition_seq;
+        self.overlay = Some(Overlay::Transition(Box::new(TransitionOverlay::loading(
+            seq,
+            key.clone(),
+            summary,
+            status,
+            category,
+            target_status.filter(|s| !s.trim().is_empty()),
+        ))));
+        vec![Effect::FetchTransitions { seq, key }]
+    }
+
+    fn active_issue_metadata(&self) -> Option<(String, String, String, StatusCategory)> {
+        match self.active_screen() {
+            Screen::Detail(detail) => {
+                if let Some(issue) = &detail.issue {
+                    Some((
+                        issue.key.clone(),
+                        issue.summary.clone(),
+                        issue.status.clone(),
+                        issue.status_category,
+                    ))
+                } else {
+                    Some((
+                        detail.key.clone(),
+                        String::new(),
+                        String::new(),
+                        StatusCategory::Unknown,
+                    ))
+                }
+            }
+            Screen::List => self.list.selected_issue().map(|issue| {
+                let effective = self.issue_cache.get(&issue.key).unwrap_or(issue);
+                (
+                    effective.key.clone(),
+                    effective.summary.clone(),
+                    effective.status.clone(),
+                    effective.status_category,
+                )
+            }),
+            Screen::ImageViewer(_) => None,
         }
     }
 
@@ -472,6 +556,37 @@ pub enum Msg {
         /// Encoded terminal protocol widget or error string.
         result: Result<EncodedImage, String>,
     },
+    /// Result of fetching available workflow transitions for an issue.
+    TransitionsLoaded {
+        /// Sequence number matching `TransitionOverlay::seq`.
+        seq: u64,
+        /// Issue key requested.
+        key: String,
+        /// Loaded transitions or error string.
+        result: Result<Vec<Transition>, String>,
+    },
+    /// Result of submitting a workflow transition to Jira.
+    TransitionSubmitted {
+        /// Sequence number matching `TransitionOverlay::seq`.
+        seq: u64,
+        /// Issue key transitioned.
+        key: String,
+        /// Name of the transition executed.
+        transition_name: String,
+        /// Target status name.
+        to_status: String,
+        /// Ok on HTTP 204/2xx or structured field/general server errors.
+        result: Result<(), FormSubmitError>,
+    },
+    /// Result of searching assignable users for a form user-picker field.
+    AssignableUsersLoaded {
+        /// Jira field key owning the picker.
+        field_key: String,
+        /// Monotonic per-field search sequence number.
+        seq: u64,
+        /// Matching assignable users or error string.
+        result: Result<Vec<User>, String>,
+    },
     /// Transient toast notification emitted by an external effect (browser / clipboard / files).
     ActionFeedback(Toast),
     /// Signal or explicit termination request.
@@ -550,6 +665,43 @@ pub enum Effect {
         label: &'static str,
         /// Text placed into the clipboard.
         text: String,
+    },
+    /// Call `backend.transitions(key)` with `expand=transitions.fields`.
+    FetchTransitions {
+        /// Monotonic transition modal sequence number.
+        seq: u64,
+        /// Target issue key.
+        key: String,
+    },
+    /// Call `backend.transition(key, transition_id, fields, comment)`.
+    SubmitTransition {
+        /// Monotonic transition modal sequence number.
+        seq: u64,
+        /// Target issue key.
+        key: String,
+        /// Jira transition ID.
+        transition_id: String,
+        /// Display name of the transition.
+        transition_name: String,
+        /// Target status display name.
+        to_status: String,
+        /// Serialized Jira `fields` JSON object.
+        fields: serde_json::Value,
+        /// Optional transition comment payload.
+        comment: Option<ComposedBody>,
+    },
+    /// Call `backend.assignable_users(issue_key, query)` after optional debounce delay.
+    SearchAssignableUsers {
+        /// Jira field key owning the user picker.
+        field_key: String,
+        /// Issue key used to scope assignable users.
+        issue_key: String,
+        /// User search query string.
+        query: String,
+        /// Monotonic per-field sequence number for stale-response and debounce cancellation.
+        seq: u64,
+        /// Debounce delay in milliseconds (`0` for immediate initial load).
+        debounce_ms: u64,
     },
 }
 
@@ -753,6 +905,28 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Effect> {
             }
             Vec::new()
         }
+        Msg::TransitionsLoaded { seq, key, result } => {
+            handle_transitions_loaded(app, seq, &key, result)
+        }
+        Msg::TransitionSubmitted {
+            seq,
+            key,
+            transition_name,
+            to_status,
+            result,
+        } => handle_transition_submitted(app, seq, &key, &transition_name, &to_status, result),
+        Msg::AssignableUsersLoaded {
+            field_key,
+            seq,
+            result,
+        } => {
+            if let Some(Overlay::Transition(tr)) = &mut app.overlay
+                && let TransitionStep::Form { form, .. } = &mut tr.step
+            {
+                form.apply_user_search_results(&field_key, seq, result);
+            }
+            Vec::new()
+        }
         Msg::Key(key) => handle_key(app, key),
     }
 }
@@ -766,6 +940,10 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
 
     // Clear transient info toast on next interaction.
     app.toast = None;
+
+    if app.overlay.is_some() {
+        return handle_overlay_key(app, key);
+    }
 
     if matches!(app.active_screen(), Screen::List) {
         match app.list.input_mode {
@@ -923,13 +1101,16 @@ fn apply_action(app: &mut App, action: Action) -> Vec<Effect> {
             });
             return Vec::new();
         }
+        Action::Transition => {
+            return app.open_transition_modal(None);
+        }
         Action::ToggleHelp => {
             let msg = match app.active_screen() {
                 Screen::List => {
-                    "Keys: j/k move · Enter open · 1-9 filters · J edit JQL · / fuzzy · o browser · y/Y copy · r refresh · q quit"
+                    "Keys: j/k move · Enter open · 1-9 filters · t transition · J edit JQL · / fuzzy · o browser · y/Y copy · r refresh · q quit"
                 }
                 Screen::Detail(_) => {
-                    "Keys: 1-4/Tab tabs · j/k scroll · i images · Enter open · o browser/file · s save · y/Y copy · r refresh · Esc back"
+                    "Keys: 1-4/Tab tabs · j/k scroll · i images · t transition · Enter open · o browser/file · s save · y/Y copy · r refresh · Esc back"
                 }
                 Screen::ImageViewer(_) => {
                     "Keys: h/l or ←/→ prev/next · +/- zoom · z/f fit · o open with OS app · s save to Downloads · Esc back"
@@ -1638,6 +1819,403 @@ fn move_selection(list: &mut ListState, delta: isize) {
     }
     let next = (list.selected as isize + delta).clamp(0, (len - 1) as isize) as usize;
     list.selected = next;
+}
+
+fn handle_transitions_loaded(
+    app: &mut App,
+    seq: u64,
+    key: &str,
+    result: Result<Vec<Transition>, String>,
+) -> Vec<Effect> {
+    let matches_overlay = matches!(
+        app.overlay.as_ref(),
+        Some(Overlay::Transition(tr)) if tr.seq == seq && tr.issue_key == key
+    );
+    if !matches_overlay {
+        return Vec::new();
+    }
+
+    match result {
+        Ok(transitions) => {
+            if transitions.is_empty() {
+                app.overlay = None;
+                app.toast = Some(Toast {
+                    message: format!("No transitions available for {key}."),
+                    level: ToastLevel::Info,
+                });
+                return Vec::new();
+            }
+
+            let target_query = match app.overlay.as_ref() {
+                Some(Overlay::Transition(tr)) => tr.target_status.clone(),
+                None => None,
+            };
+
+            if let Some(Overlay::Transition(tr)) = app.overlay.as_mut() {
+                tr.transitions = transitions;
+            }
+
+            if let Some(query) = target_query {
+                let matched_idx = match app.overlay.as_ref() {
+                    Some(Overlay::Transition(tr)) => {
+                        resolve_target_transition(&tr.transitions, &query)
+                    }
+                    None => None,
+                };
+                if let Some(idx) = matched_idx {
+                    let chosen = match app.overlay.as_ref() {
+                        Some(Overlay::Transition(tr)) => tr.transitions[idx].clone(),
+                        None => return Vec::new(),
+                    };
+                    return choose_transition(app, chosen);
+                }
+                if let Some(Overlay::Transition(tr)) = app.overlay.as_mut() {
+                    tr.step = TransitionStep::PickTransition(TransitionPickerState::new(
+                        &tr.transitions,
+                        query,
+                    ));
+                }
+                return Vec::new();
+            }
+
+            if let Some(Overlay::Transition(tr)) = app.overlay.as_mut() {
+                tr.step = TransitionStep::PickTransition(TransitionPickerState::new(
+                    &tr.transitions,
+                    String::new(),
+                ));
+            }
+            Vec::new()
+        }
+        Err(err) => {
+            if let Some(Overlay::Transition(tr)) = app.overlay.as_mut() {
+                tr.step = TransitionStep::LoadError(err);
+            }
+            Vec::new()
+        }
+    }
+}
+
+fn choose_transition(app: &mut App, transition: Transition) -> Vec<Effect> {
+    if transition.fields.is_empty() {
+        let Some(Overlay::Transition(tr)) = app.overlay.as_mut() else {
+            return Vec::new();
+        };
+        tr.submitting = true;
+        tr.submitting_transition = Some(transition.clone());
+        return vec![Effect::SubmitTransition {
+            seq: tr.seq,
+            key: tr.issue_key.clone(),
+            transition_id: transition.id,
+            transition_name: transition.name,
+            to_status: transition.to_status,
+            fields: serde_json::json!({}),
+            comment: None,
+        }];
+    }
+
+    let mut form = FormState::from_fields(&transition.fields, true);
+    let initial_user_queries = form.take_initial_user_picker_queries();
+    let issue_key = match app.overlay.as_mut() {
+        Some(Overlay::Transition(tr)) => {
+            tr.step = TransitionStep::Form { transition, form };
+            tr.issue_key.clone()
+        }
+        None => return Vec::new(),
+    };
+
+    initial_user_queries
+        .into_iter()
+        .map(|(field_key, seq)| Effect::SearchAssignableUsers {
+            field_key,
+            issue_key: issue_key.clone(),
+            query: String::new(),
+            seq,
+            debounce_ms: 0,
+        })
+        .collect()
+}
+
+fn handle_transition_submitted(
+    app: &mut App,
+    seq: u64,
+    key: &str,
+    transition_name: &str,
+    to_status: &str,
+    result: Result<(), FormSubmitError>,
+) -> Vec<Effect> {
+    let matches_overlay = matches!(
+        app.overlay.as_ref(),
+        Some(Overlay::Transition(tr)) if tr.seq == seq && tr.issue_key == key
+    );
+    if !matches_overlay {
+        return Vec::new();
+    }
+
+    match result {
+        Ok(()) => {
+            app.overlay = None;
+            app.issue_cache.remove(key);
+            let target_label = if to_status.is_empty() {
+                transition_name
+            } else {
+                to_status
+            };
+            app.toast = Some(Toast {
+                message: format!("Transitioned {key} → {target_label}"),
+                level: ToastLevel::Info,
+            });
+
+            let mut effects = Vec::new();
+            // Refresh any open Detail screens showing this issue.
+            for screen in &mut app.screens {
+                if let Screen::Detail(detail) = screen
+                    && detail.key == key
+                {
+                    app.next_detail_seq = app.next_detail_seq.saturating_add(1);
+                    let detail_seq = app.next_detail_seq;
+                    detail.seq = detail_seq;
+                    detail.loading = true;
+                    detail.error = None;
+                    effects.push(Effect::FetchIssue {
+                        seq: detail_seq,
+                        key: detail.key.clone(),
+                    });
+                }
+            }
+            // Refresh the list so updated status is reflected immediately.
+            effects.push(start_fresh_search(&mut app.list));
+            effects
+        }
+        Err(submit_err) => {
+            let summary = submit_err
+                .messages
+                .first()
+                .cloned()
+                .or_else(|| {
+                    submit_err
+                        .field_errors
+                        .iter()
+                        .next()
+                        .map(|(k, v)| format!("{k}: {v}"))
+                })
+                .unwrap_or_else(|| "Transition rejected by Jira".to_string());
+
+            if let Some(Overlay::Transition(tr)) = app.overlay.as_mut() {
+                tr.submitting = false;
+                tr.submitting_transition = None;
+                match &mut tr.step {
+                    TransitionStep::Form { form, .. } => {
+                        form.apply_server_errors(submit_err);
+                    }
+                    TransitionStep::PickTransition(picker) => {
+                        picker.error = Some(summary.clone());
+                    }
+                    TransitionStep::Loading | TransitionStep::LoadError(_) => {
+                        tr.step = TransitionStep::LoadError(summary.clone());
+                    }
+                }
+            }
+            app.toast = Some(Toast {
+                message: format!("Transition failed for {key}: {summary}"),
+                level: ToastLevel::Error,
+            });
+            Vec::new()
+        }
+    }
+}
+
+fn handle_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
+    let is_submitting = matches!(
+        app.overlay.as_ref(),
+        Some(Overlay::Transition(tr)) if tr.submitting
+    );
+    if is_submitting {
+        if key.code == KeyCode::Esc {
+            app.overlay = None;
+        }
+        return Vec::new();
+    }
+
+    enum OverlayAction {
+        None,
+        Close,
+        RetryLoad,
+        Choose(Transition),
+        SubmitForm,
+        BackToPicker,
+        SearchUsers {
+            field_key: String,
+            issue_key: String,
+            query: String,
+            seq: u64,
+        },
+    }
+
+    let action = match app.overlay.as_mut() {
+        Some(Overlay::Transition(tr)) => match &mut tr.step {
+            TransitionStep::Loading => {
+                if key.code == KeyCode::Esc {
+                    OverlayAction::Close
+                } else {
+                    OverlayAction::None
+                }
+            }
+            TransitionStep::LoadError(_) => match key.code {
+                KeyCode::Esc => OverlayAction::Close,
+                KeyCode::Char('r') | KeyCode::Enter => OverlayAction::RetryLoad,
+                _ => OverlayAction::None,
+            },
+            TransitionStep::PickTransition(picker) => match key.code {
+                KeyCode::Esc => {
+                    if !picker.query.is_empty() {
+                        picker.query.clear();
+                        picker.recompute_fuzzy(&tr.transitions);
+                        OverlayAction::None
+                    } else {
+                        OverlayAction::Close
+                    }
+                }
+                KeyCode::Up => {
+                    picker.move_selection(-1);
+                    OverlayAction::None
+                }
+                KeyCode::Down => {
+                    picker.move_selection(1);
+                    OverlayAction::None
+                }
+                KeyCode::Char('p' | 'k') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    picker.move_selection(-1);
+                    OverlayAction::None
+                }
+                KeyCode::Char('n' | 'j') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    picker.move_selection(1);
+                    OverlayAction::None
+                }
+                KeyCode::Enter => {
+                    if let Some(chosen) = picker.selected_transition(&tr.transitions).cloned() {
+                        picker.error = None;
+                        OverlayAction::Choose(chosen)
+                    } else {
+                        OverlayAction::None
+                    }
+                }
+                KeyCode::Backspace => {
+                    picker.query.pop();
+                    picker.recompute_fuzzy(&tr.transitions);
+                    OverlayAction::None
+                }
+                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    picker.query.clear();
+                    picker.recompute_fuzzy(&tr.transitions);
+                    OverlayAction::None
+                }
+                KeyCode::Char(c)
+                    if !key.modifiers.contains(KeyModifiers::CONTROL)
+                        && !key.modifiers.contains(KeyModifiers::ALT) =>
+                {
+                    picker.query.push(c);
+                    picker.recompute_fuzzy(&tr.transitions);
+                    OverlayAction::None
+                }
+                _ => OverlayAction::None,
+            },
+            TransitionStep::Form { form, .. } => match form.handle_key(key) {
+                FormKeyOutcome::Consumed => OverlayAction::None,
+                FormKeyOutcome::Submit => OverlayAction::SubmitForm,
+                FormKeyOutcome::Cancel => {
+                    if tr.transitions.len() > 1 {
+                        OverlayAction::BackToPicker
+                    } else {
+                        OverlayAction::Close
+                    }
+                }
+                FormKeyOutcome::SearchUsers {
+                    field_key,
+                    query,
+                    seq,
+                } => OverlayAction::SearchUsers {
+                    field_key,
+                    issue_key: tr.issue_key.clone(),
+                    query,
+                    seq,
+                },
+            },
+        },
+        None => OverlayAction::None,
+    };
+
+    match action {
+        OverlayAction::None => Vec::new(),
+        OverlayAction::Close => {
+            app.overlay = None;
+            Vec::new()
+        }
+        OverlayAction::RetryLoad => {
+            if let Some(Overlay::Transition(tr)) = app.overlay.as_mut() {
+                tr.step = TransitionStep::Loading;
+                vec![Effect::FetchTransitions {
+                    seq: tr.seq,
+                    key: tr.issue_key.clone(),
+                }]
+            } else {
+                Vec::new()
+            }
+        }
+        OverlayAction::Choose(transition) => choose_transition(app, transition),
+        OverlayAction::BackToPicker => {
+            if let Some(Overlay::Transition(tr)) = app.overlay.as_mut() {
+                tr.step = TransitionStep::PickTransition(TransitionPickerState::new(
+                    &tr.transitions,
+                    String::new(),
+                ));
+            }
+            Vec::new()
+        }
+        OverlayAction::SearchUsers {
+            field_key,
+            issue_key,
+            query,
+            seq,
+        } => vec![Effect::SearchAssignableUsers {
+            field_key,
+            issue_key,
+            query,
+            seq,
+            debounce_ms: USER_SEARCH_DEBOUNCE_MS,
+        }],
+        OverlayAction::SubmitForm => submit_transition_form(app),
+    }
+}
+
+fn submit_transition_form(app: &mut App) -> Vec<Effect> {
+    let deployment = app.deployment;
+    let Some(Overlay::Transition(tr)) = app.overlay.as_mut() else {
+        return Vec::new();
+    };
+    let TransitionStep::Form { transition, form } = &mut tr.step else {
+        return Vec::new();
+    };
+
+    if !form.validate() {
+        return Vec::new();
+    }
+
+    let fields = form.build_fields_payload(deployment);
+    let comment = form
+        .comment_text()
+        .and_then(|text| ComposedBody::from_plain_text(&text, deployment));
+    let effect = Effect::SubmitTransition {
+        seq: tr.seq,
+        key: tr.issue_key.clone(),
+        transition_id: transition.id.clone(),
+        transition_name: transition.name.clone(),
+        to_status: transition.to_status.clone(),
+        fields,
+        comment,
+    };
+    tr.submitting = true;
+    tr.submitting_transition = Some(transition.clone());
+    vec![effect]
 }
 
 #[cfg(test)]

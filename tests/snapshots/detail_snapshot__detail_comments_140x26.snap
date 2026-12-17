@@ -27,4 +27,4 @@ expression: "render_to_string(&app, 140, 26)"
 │   │                                                                      │                                                               │
 │   │ [image 2/2: mobile-overflow.png 750x1334]  (i zoom)                  │                                                               │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
- 1-4/Tab tabs  j/k scroll  i images  o open  y/Y copy key/url  r refresh  Esc back                                [PAGE: DETAIL · COMMENTS]
+ 1-4/Tab tabs  j/k scroll  i images  t transition  o open  y/Y copy key/url  r refresh  Esc back                  [PAGE: DETAIL · COMMENTS]

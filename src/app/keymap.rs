@@ -17,6 +17,10 @@ pub enum KeyContext {
     Detail,
     /// Full-screen attachment image viewer.
     ImageViewer,
+    /// Picking a workflow transition inside the transition modal overlay.
+    TransitionPicker,
+    /// Editing required/optional fields inside the transition form overlay.
+    TransitionForm,
 }
 
 /// Logical application actions triggered by keybindings (and later the command palette).
@@ -78,6 +82,8 @@ pub enum Action {
     ZoomFit,
     /// Open the command palette (full overlay in M6).
     OpenPalette,
+    /// Open the workflow transition modal for the active issue.
+    Transition,
     /// Toggle keyboard help overlay (full overlay in M6).
     ToggleHelp,
 }
@@ -353,6 +359,11 @@ impl Default for Keymap {
             },
             KeyBinding {
                 context: Some(KeyContext::List),
+                chord: KeyChord::plain(KeyCode::Char('t')),
+                action: Action::Transition,
+            },
+            KeyBinding {
+                context: Some(KeyContext::List),
                 chord: KeyChord::plain(KeyCode::Char('o')),
                 action: Action::OpenBrowser,
             },
@@ -506,6 +517,11 @@ impl Default for Keymap {
                 context: Some(KeyContext::Detail),
                 chord: KeyChord::plain(KeyCode::Char('r')),
                 action: Action::Refresh,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Detail),
+                chord: KeyChord::plain(KeyCode::Char('t')),
+                action: Action::Transition,
             },
             KeyBinding {
                 context: Some(KeyContext::Detail),
@@ -718,6 +734,9 @@ impl Keymap {
                 let refresh = self
                     .key_for(context, Action::Refresh)
                     .unwrap_or_else(|| "r".to_string());
+                let transition = self
+                    .key_for(context, Action::Transition)
+                    .unwrap_or_else(|| "t".to_string());
                 let palette = self
                     .key_for(context, Action::OpenPalette)
                     .unwrap_or_else(|| ":".to_string());
@@ -746,6 +765,10 @@ impl Keymap {
                     KeyHint {
                         keys: fuzzy,
                         label: "fuzzy",
+                    },
+                    KeyHint {
+                        keys: transition,
+                        label: "transition",
                     },
                     KeyHint {
                         keys: jql,
@@ -813,6 +836,9 @@ impl Keymap {
                 let images = self
                     .key_for(context, Action::OpenImageViewer)
                     .unwrap_or_else(|| "i".to_string());
+                let transition = self
+                    .key_for(context, Action::Transition)
+                    .unwrap_or_else(|| "t".to_string());
                 let open = self
                     .key_for(context, Action::OpenBrowser)
                     .unwrap_or_else(|| "o".to_string());
@@ -842,6 +868,10 @@ impl Keymap {
                     KeyHint {
                         keys: images,
                         label: "images",
+                    },
+                    KeyHint {
+                        keys: transition,
+                        label: "transition",
                     },
                     KeyHint {
                         keys: open,
@@ -916,6 +946,46 @@ impl Keymap {
                     },
                 ]
             }
+            KeyContext::TransitionPicker => vec![
+                KeyHint {
+                    keys: "Type".to_string(),
+                    label: "fuzzy filter",
+                },
+                KeyHint {
+                    keys: "↑/↓".to_string(),
+                    label: "move",
+                },
+                KeyHint {
+                    keys: "Enter".to_string(),
+                    label: "select",
+                },
+                KeyHint {
+                    keys: "Esc".to_string(),
+                    label: "cancel",
+                },
+            ],
+            KeyContext::TransitionForm => vec![
+                KeyHint {
+                    keys: "j/k".to_string(),
+                    label: "move",
+                },
+                KeyHint {
+                    keys: "Space".to_string(),
+                    label: "toggle",
+                },
+                KeyHint {
+                    keys: "Tab".to_string(),
+                    label: "next field",
+                },
+                KeyHint {
+                    keys: "Ctrl+S".to_string(),
+                    label: "apply",
+                },
+                KeyHint {
+                    keys: "Esc".to_string(),
+                    label: "cancel",
+                },
+            ],
         }
     }
 }
@@ -948,6 +1018,7 @@ fn parse_action_name(raw: &str) -> Option<Action> {
         "zoom_out" => Some(Action::ZoomOut),
         "zoom_fit" => Some(Action::ZoomFit),
         "palette" => Some(Action::OpenPalette),
+        "transition" | "move" => Some(Action::Transition),
         "help" => Some(Action::ToggleHelp),
         _ => None,
     }

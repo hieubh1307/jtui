@@ -5,6 +5,7 @@ pub mod cloud;
 pub mod dc;
 pub mod http;
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,6 +13,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use reqwest::Method;
 use serde::Deserialize;
+use serde_json::{Value, json};
 use thiserror::Error;
 
 use crate::backend::cloud::CloudBackend;
@@ -20,8 +22,9 @@ use crate::backend::http::{AuthScheme, HttpClient, HttpClientConfig};
 use crate::config::{DeploymentMode, ProfileConfig, SecretString};
 use crate::doc::{adf, wiki};
 use crate::domain::{
-    Attachment, Comment, CommentPage, ComposedBody, DeploymentType, Doc, FieldMeta, Issue,
-    IssueLink, IssueStub, PageCursor, SearchPage, ServerInfo, StatusCategory, Transition, User,
+    AllowedValue, Attachment, Comment, CommentPage, ComposedBody, DeploymentType, Doc, FieldMeta,
+    Issue, IssueLink, IssueStub, PageCursor, SearchPage, ServerInfo, StatusCategory, Transition,
+    User, plain_text_to_adf,
 };
 
 /// Default Jira fields requested when loading the issue list screen.
@@ -92,6 +95,19 @@ pub enum BackendError {
     RateLimited {
         /// Optional `Retry-After` duration reported by the server.
         retry_after: Option<Duration>,
+    },
+
+    /// Structured Jira validation error response (`errors` map and `errorMessages` list).
+    #[error("Jira rejected the request (HTTP {status}): {summary}")]
+    JiraValidation {
+        /// HTTP status code (typically 400).
+        status: u16,
+        /// Top-level error messages from Jira's `errorMessages` array.
+        error_messages: Vec<String>,
+        /// Per-field validation errors from Jira's `errors` object (`field_key -> message`).
+        field_errors: BTreeMap<String, String>,
+        /// Compact human-readable summary for display.
+        summary: String,
     },
 
     /// Non-success HTTP response from Jira.
@@ -709,4 +725,218 @@ fn extract_sprint_name(value: &serde_json::Value) -> Option<String> {
         return extract_sprint_name(chosen);
     }
     None
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct RawFieldSchema {
+    #[serde(rename = "type")]
+    pub field_type: String,
+    pub items: Option<String>,
+    pub system: Option<String>,
+    pub custom: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct RawAllowedValue {
+    pub id: Option<Value>,
+    pub name: Option<String>,
+    pub value: Option<String>,
+    pub label: Option<String>,
+    pub description: Option<String>,
+}
+
+impl RawAllowedValue {
+    fn into_domain(self) -> Option<AllowedValue> {
+        let id = match self.id {
+            Some(Value::String(s)) => s,
+            Some(Value::Number(n)) => n.to_string(),
+            _ => String::new(),
+        };
+        let name = self
+            .name
+            .or(self.value)
+            .or(self.label)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| id.clone());
+        if id.is_empty() && name.is_empty() {
+            return None;
+        }
+        Some(AllowedValue {
+            id,
+            name,
+            description: self.description.filter(|d| !d.trim().is_empty()),
+        })
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct RawFieldMeta {
+    pub required: bool,
+    pub schema: RawFieldSchema,
+    pub name: String,
+    pub key: Option<String>,
+    pub field_id: Option<String>,
+    pub operations: Vec<String>,
+    pub allowed_values: Vec<RawAllowedValue>,
+    pub has_default_value: bool,
+    pub default_value: Option<Value>,
+}
+
+impl RawFieldMeta {
+    fn into_domain(self, map_key: String) -> FieldMeta {
+        let key = self
+            .key
+            .or(self.field_id)
+            .filter(|k| !k.trim().is_empty())
+            .unwrap_or(map_key);
+        let name = if self.name.trim().is_empty() {
+            key.clone()
+        } else {
+            self.name
+        };
+        let allowed_values = self
+            .allowed_values
+            .into_iter()
+            .filter_map(RawAllowedValue::into_domain)
+            .collect();
+        FieldMeta {
+            key,
+            name,
+            required: self.required,
+            schema_type: self.schema.field_type,
+            schema_items: self.schema.items.filter(|s| !s.is_empty()),
+            schema_system: self.schema.system.filter(|s| !s.is_empty()),
+            schema_custom: self.schema.custom.filter(|s| !s.is_empty()),
+            operations: self.operations,
+            allowed_values,
+            has_default_value: self.has_default_value,
+            default_value: self.default_value,
+        }
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct RawTransition {
+    pub id: String,
+    pub name: String,
+    pub to: Option<RawStatus>,
+    pub has_screen: bool,
+    pub fields: BTreeMap<String, RawFieldMeta>,
+}
+
+impl RawTransition {
+    fn into_domain(self) -> Transition {
+        let to_status = self
+            .to
+            .as_ref()
+            .map(|s| s.name.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| self.name.clone());
+        let to_cat_key = self
+            .to
+            .as_ref()
+            .and_then(|s| s.status_category.as_ref())
+            .map(|c| c.key.as_str());
+        let to_category = StatusCategory::from_jira(to_cat_key, &to_status);
+
+        let mut fields: Vec<FieldMeta> = self
+            .fields
+            .into_iter()
+            .map(|(k, meta)| meta.into_domain(k))
+            .collect();
+        // Required fields first, then deterministic key order.
+        fields.sort_by(|a, b| b.required.cmp(&a.required).then_with(|| a.key.cmp(&b.key)));
+
+        Transition {
+            id: self.id,
+            name: self.name,
+            to_status,
+            to_category,
+            has_screen: self.has_screen,
+            fields,
+        }
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct RawTransitionsResponse {
+    pub transitions: Vec<RawTransition>,
+}
+
+impl RawTransitionsResponse {
+    pub(crate) fn into_domain(self) -> Vec<Transition> {
+        self.transitions
+            .into_iter()
+            .filter(|t| !t.id.is_empty())
+            .map(RawTransition::into_domain)
+            .collect()
+    }
+}
+
+/// Builds the JSON payload for `POST /rest/api/{2|3}/issue/{key}/transitions`.
+pub(crate) fn build_transition_payload(
+    transition_id: &str,
+    fields: &Value,
+    comment: Option<&ComposedBody>,
+    cloud: bool,
+) -> Value {
+    let mut root = serde_json::Map::new();
+    root.insert("transition".to_string(), json!({ "id": transition_id }));
+
+    if let Some(obj) = fields.as_object()
+        && !obj.is_empty()
+    {
+        root.insert("fields".to_string(), Value::Object(obj.clone()));
+    }
+
+    if let Some(composed) = comment
+        && let Some(body_value) = resolve_comment_body(composed, cloud)
+    {
+        root.insert(
+            "update".to_string(),
+            json!({
+                "comment": [
+                    {
+                        "add": {
+                            "body": body_value
+                        }
+                    }
+                ]
+            }),
+        );
+    }
+
+    Value::Object(root)
+}
+
+fn resolve_comment_body(composed: &ComposedBody, cloud: bool) -> Option<Value> {
+    if !composed.payload.is_null() {
+        if let Some(s) = composed.payload.as_str() {
+            if !s.trim().is_empty() {
+                return Some(if cloud {
+                    plain_text_to_adf(s.trim())
+                } else {
+                    Value::String(s.trim().to_string())
+                });
+            }
+        } else {
+            return Some(composed.payload.clone());
+        }
+    }
+
+    let trimmed = composed.markdown.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    Some(if cloud {
+        plain_text_to_adf(trimmed)
+    } else {
+        Value::String(trimmed.to_string())
+    })
 }

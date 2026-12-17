@@ -1,0 +1,36 @@
+---
+source: tests/transition_form.rs
+expression: "render_to_string(&app, 140, 32)"
+---
+  JIRA   ▸ PROJ ▸ Issues ▸ Current sprint                                                         :cmd  Ctrl+P palette  │  @minh  │  ? help
+  1 My issues (6)    2 In progress (4)    ● 3 Current sprint (12)
+  JQL: project = PROJ ╭ Transition Workflow · PROJ-1048 ────────────────────────────────────────────────── Errors: 2 ╮witch filter · J edit
+╭─────────────────────│ Add multi-currency rounding for VNĐ & USD                                                    │─────────────────────╮
+│ / Quick fuzzy filter│ Workflow:   New   ─────────▶   Ready for staging                                             │t sprint · Esc clear │
+╰─────────────────────│ ──────────────────────────────────────────────────────────────────────────────────────────── │─────────────────────╯
+╭ Issues · Current spr│ ✗ Staging Gate validator rejected transition.                                                │er open · : commands ╮
+│   KEY         TYPE  │ 1. * Components (multi-select)                2. * Fix version (required)                    │MEDIA        UPDATED │
+│                     │ ┌──────────────────────────────────────────┐  ┌────────────────────────────────────────────┐ │                     │
+│   PROJ-1042   ● Bug │ │/ filter components...                    │  │▸ ● v2.14.0-rc1        Staging RC (Active)  │ │img:2 cmt:3    12m   │
+│ ▶ PROJ-1048   ■ Stor│ │──────────────────────────────────────────│  │  ○ v2.14.0            Prod release Dec 22  │ │img:1 cmt:2    28m   │
+│   PROJ-1045   ◆ Task│ │  [x] frontend                            │  │  ○ v2.15.0-next       Next sprint          │ │      cmt:4     1h   │
+│                     │ │  [x] billing-api                         │  │j/k move · Space select · / filter          │ │                     │
+│                     │ │  [ ] mobile-sdk                          │  └────────────────────────────────────────────┘ │                     │
+│                     │ │  [ ] webhooks                            │  ✗ Version v2.14.0-rc1 is already released.     │                     │
+│                     │ │  [ ] analytics                           │                                                 │                     │
+│                     │ └──────────────────────────────────────────┘  3. Transition note (optional)                  │                     │
+│                     │ Selected:  frontend    billing-api            ┌────────────────────────────────────────────┐ │                     │
+│                     │                                               │Rounding tests green on staging.            │ │                     │
+│                     │                                               │cc @lan for QA sign-off.                    │ │                     │
+│                     │                                               │                                            │ │                     │
+│                     │                                               └────────────────────────────────────────────┘ │                     │
+│                     │                                                                                              │                     │
+│                     │ ──────────────────────────────────────────────────────────────────────────────────────────── │                     │
+│                     │ API Payload Preview: transition=31 (Ready for staging)  components=[frontend, billing-api] … │                     │
+│                     │ ──────────────────────────────────────────────────────────────────────────────────────────── │                     │
+│                     │ ✗ 2 validation errors to fix                              Ctrl+S Apply Transition   Esc Back │                     │
+│                     ╰──────────────────────────────────────────────────────────────────────────────────────────────╯                     │
+│                                                                                                                                          │
+│  Row 2 of 3  │  Press Enter for detail                                                                                                   │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ Transition failed for PROJ-1048: Staging Gate validator rejected transition.                               [MODAL: TRANSITION · PROJ-1048]
