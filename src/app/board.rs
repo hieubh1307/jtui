@@ -3,6 +3,7 @@
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config as MatcherConfig, Matcher, Utf32Str};
 
+use crate::app::input::TextInput;
 use crate::domain::{
     Board, BoardColumn, BoardConfig, Issue, PageCursor, Sprint, StatusCategory, Transition,
     column_name_matches_status,
@@ -145,7 +146,7 @@ pub struct BoardState {
     /// Leftmost visible column index when columns exceed viewport width.
     pub horizontal_offset: usize,
     /// Active local `/` fuzzy filter text applied across board cards.
-    pub fuzzy_query: String,
+    pub fuzzy_query: TextInput,
     /// True while typing inside the board's `/` quick fuzzy filter bar.
     pub filter_input_active: bool,
     /// Optional assignee handle filter (`None` = All, `Some("alice")` = `@alice`).

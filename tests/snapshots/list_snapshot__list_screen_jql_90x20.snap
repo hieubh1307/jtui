@@ -21,4 +21,4 @@ expression: rendered
 │                                                                                        │
 │  Row 1 of 4  │  Epic: PROJ-980 · UX Polish Q4  │  Components: frontend, ui-table  │  S…│
 ╰────────────────────────────────────────────────────────────────────────────────────────╯
- Type edit JQL  Enter run query  Ctrl+U clear  Esc cancel               [PAGE: LIST]  1/4
+ Type edit JQL  Enter run query  ←/→ cursor  Esc cancel  Ctrl+U/K cut   [PAGE: LIST]  1/4

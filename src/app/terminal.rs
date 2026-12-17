@@ -662,6 +662,8 @@ pub fn query_keyboard_enhancement_on_fd<W: io::Write>(
 
 /// Terminal lifecycle hooks executed around suspending the TUI for an external `$EDITOR`.
 pub trait TerminalSuspendOps {
+    /// Disables bracketed paste mode before leaving the alternate screen.
+    fn disable_bracketed_paste(&mut self);
     /// Pops Kitty keyboard enhancement flags while still on the alternate screen.
     fn pop_keyboard_enhancement(&mut self);
     /// Leaves the alternate screen and restores cursor visibility.
@@ -674,19 +676,23 @@ pub trait TerminalSuspendOps {
     fn enter_alternate_screen(&mut self);
     /// Re-pushes Kitty keyboard enhancement flags after re-entering the alternate screen.
     fn push_keyboard_enhancement(&mut self);
+    /// Re-enables bracketed paste mode after re-entering the alternate screen.
+    fn enable_bracketed_paste(&mut self);
     /// Clears and resynchronizes the terminal buffer after returning from `$EDITOR`.
     fn clear_terminal(&mut self);
 }
 
 /// Suspends the TUI, runs `run_editor`, and always restores terminal state in the exact required order.
 ///
-/// When `keyboard_enhanced` is `true`, pops enhancement flags *before* leaving the alternate
-/// screen and re-pushes them *after* re-entering the alternate screen (even if `run_editor` fails).
+/// Disables bracketed paste and (when `keyboard_enhanced` is `true`) pops enhancement flags
+/// *before* leaving the alternate screen, and re-pushes flags and re-enables bracketed paste
+/// *after* re-entering the alternate screen (even if `run_editor` fails).
 pub fn suspend_for_editor_with<O, F, T>(ops: &mut O, keyboard_enhanced: bool, run_editor: F) -> T
 where
     O: TerminalSuspendOps,
     F: FnOnce() -> T,
 {
+    ops.disable_bracketed_paste();
     if keyboard_enhanced {
         ops.pop_keyboard_enhancement();
     }
@@ -700,6 +706,7 @@ where
     if keyboard_enhanced {
         ops.push_keyboard_enhancement();
     }
+    ops.enable_bracketed_paste();
     ops.clear_terminal();
 
     result
@@ -1075,6 +1082,9 @@ mod tests {
         }
 
         impl TerminalSuspendOps for MockSuspendOps {
+            fn disable_bracketed_paste(&mut self) {
+                self.events.push("disable_paste");
+            }
             fn pop_keyboard_enhancement(&mut self) {
                 self.events.push("pop_kb");
             }
@@ -1093,6 +1103,9 @@ mod tests {
             fn push_keyboard_enhancement(&mut self) {
                 self.events.push("push_kb");
             }
+            fn enable_bracketed_paste(&mut self) {
+                self.events.push("enable_paste");
+            }
             fn clear_terminal(&mut self) {
                 self.events.push("clear");
             }
@@ -1105,12 +1118,14 @@ mod tests {
         assert_eq!(
             ops.events,
             vec![
+                "disable_paste",
                 "pop_kb",
                 "leave_alt",
                 "disable_raw",
                 "enable_raw",
                 "enter_alt",
                 "push_kb",
+                "enable_paste",
                 "clear",
             ]
         );
@@ -1124,27 +1139,31 @@ mod tests {
         assert_eq!(
             ops_err.events,
             vec![
+                "disable_paste",
                 "pop_kb",
                 "leave_alt",
                 "disable_raw",
                 "enable_raw",
                 "enter_alt",
                 "push_kb",
+                "enable_paste",
                 "clear",
             ]
         );
 
-        // Non-enhanced terminal never emits pop or push.
+        // Non-enhanced terminal never emits pop or push, but still toggles bracketed paste.
         let mut ops_plain = MockSuspendOps::default();
         let res_plain = suspend_for_editor_with(&mut ops_plain, false, || Ok::<_, String>("ok"));
         assert_eq!(res_plain, Ok("ok"));
         assert_eq!(
             ops_plain.events,
             vec![
+                "disable_paste",
                 "leave_alt",
                 "disable_raw",
                 "enable_raw",
                 "enter_alt",
+                "enable_paste",
                 "clear"
             ]
         );

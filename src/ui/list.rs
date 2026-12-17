@@ -8,9 +8,10 @@ use ratatui::widgets::{Block, BorderType, Borders, Cell, Paragraph, Row, Table};
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::{App, ListInputMode, Overlay};
+use crate::doc::links::escape_control_chars;
 use crate::domain::{Issue, format_relative_time};
 use crate::ui::detail::{format_priority, issue_type_glyph};
-use crate::ui::layout::{fit_to_width, truncate_tail_to_width, truncate_to_width};
+use crate::ui::layout::{fit_to_width, text_input_spans, truncate_to_width};
 use crate::ui::preview::render_preview;
 use crate::ui::theme::Theme;
 
@@ -23,27 +24,43 @@ pub fn render_list(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) 
         return;
     }
 
+    let has_inline_error = app.list.last_error.is_some()
+        && (app.list.rejected_jql_draft.is_some()
+            || (!app.offline.is_offline
+                && (!app.list.issues.is_empty() || app.list.input_mode == ListInputMode::JqlEdit)));
+
     let chunks = Layout::vertical([
-        Constraint::Length(1), // Breadcrumb header
-        Constraint::Length(1), // Saved filter pills
-        Constraint::Length(1), // JQL bar
-        Constraint::Length(3), // Quick fuzzy filter box
-        Constraint::Min(6),    // Issues table (or table | preview when wide)
+        Constraint::Length(1),                           // Breadcrumb header
+        Constraint::Length(1),                           // Saved filter pills
+        Constraint::Length(1),                           // JQL bar
+        Constraint::Length(u16::from(has_inline_error)), // Optional JQL/search error bar
+        Constraint::Length(3),                           // Quick fuzzy filter box
+        Constraint::Min(6), // Issues table (or table | preview when wide)
     ])
     .split(area);
 
     render_header(frame, chunks[0], app, theme);
     render_filter_bar(frame, chunks[1], app, theme);
     render_jql_bar(frame, chunks[2], app, theme);
-    render_fuzzy_box(frame, chunks[3], app, theme);
+    if has_inline_error && let Some(err) = &app.list.last_error {
+        render_jql_error_bar(
+            frame,
+            chunks[3],
+            err,
+            app.list.rejected_jql_draft.is_some(),
+            app.list.input_mode == ListInputMode::JqlEdit,
+            theme,
+        );
+    }
+    render_fuzzy_box(frame, chunks[4], app, theme);
 
     if area.width >= app.config.ui.preview_min_width {
         let panes = Layout::horizontal([Constraint::Percentage(58), Constraint::Percentage(42)])
-            .split(chunks[4]);
+            .split(chunks[5]);
         render_issue_table(frame, panes[0], app, theme);
         render_preview(frame, panes[1], app, theme);
     } else {
-        render_issue_table(frame, chunks[4], app, theme);
+        render_issue_table(frame, chunks[5], app, theme);
     }
 }
 
@@ -166,10 +183,40 @@ fn render_filter_bar(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
+fn render_jql_error_bar(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    err: &str,
+    has_rejected_draft: bool,
+    editing_jql: bool,
+    theme: &Theme,
+) {
+    let safe_err = escape_control_chars(err);
+    let msg = if has_rejected_draft && !editing_jql {
+        format!("  ✗ JQL error: {safe_err}  (press J to fix)")
+    } else if has_rejected_draft {
+        format!("  ✗ JQL error: {safe_err}")
+    } else {
+        format!("  ✗ Search error: {safe_err}")
+    };
+    let clipped = truncate_to_width(&msg, usize::from(area.width));
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(clipped, theme.error))),
+        area,
+    );
+}
+
 fn render_jql_bar(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) {
     let editing = app.list.input_mode == ListInputMode::JqlEdit;
+    let total_width = area.width as usize;
     let hint = if editing {
-        "Enter run · Esc cancel ".to_string()
+        if total_width >= 115 {
+            "←/→ move · Alt+←/→ word · Enter run · Esc cancel ".to_string()
+        } else if total_width >= 95 {
+            "←/→ move · Enter run · Esc cancel ".to_string()
+        } else {
+            "Enter run · Esc cancel ".to_string()
+        }
     } else {
         let n = app.list.filters.len().min(9);
         if n > 1 {
@@ -179,31 +226,32 @@ fn render_jql_bar(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) {
         }
     };
     let hint_width = UnicodeWidthStr::width(hint.as_str());
-    let total_width = area.width as usize;
 
     let prefix = "  JQL: ";
     let prefix_width = UnicodeWidthStr::width(prefix);
     let max_jql = total_width.saturating_sub(prefix_width + hint_width + 2);
 
-    let jql_display = if editing {
-        let cursor_str = format!("{}█", app.list.jql_draft);
-        truncate_tail_to_width(&cursor_str, max_jql)
+    let mut spans = vec![Span::styled(
+        prefix,
+        if editing { theme.accent } else { theme.muted },
+    )];
+    let jql_width = if editing {
+        let text_style = theme.text.add_modifier(Modifier::BOLD);
+        let (input_spans, w) = text_input_spans(
+            &app.list.jql_draft,
+            max_jql,
+            text_style,
+            text_style,
+            text_style,
+        );
+        spans.extend(input_spans);
+        w
     } else {
-        truncate_to_width(&app.list.active_jql, max_jql)
+        let display = truncate_to_width(&app.list.active_jql, max_jql);
+        let w = UnicodeWidthStr::width(display.as_str());
+        spans.push(Span::styled(display, theme.text));
+        w
     };
-    let jql_width = UnicodeWidthStr::width(jql_display.as_str());
-
-    let mut spans = vec![
-        Span::styled(prefix, if editing { theme.accent } else { theme.muted }),
-        Span::styled(
-            jql_display,
-            if editing {
-                theme.text.add_modifier(Modifier::BOLD)
-            } else {
-                theme.text
-            },
-        ),
-    ];
 
     let used = prefix_width + jql_width;
     if used + hint_width < total_width {
@@ -236,36 +284,44 @@ fn render_fuzzy_box(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme)
     let shown = app.list.filtered_indices.len();
     let loaded = app.list.issues.len();
     let filter_name = app.list.active_filter_name();
-    let right_meta = format!("{shown}/{loaded} in {filter_name} · Esc clear ");
+    let inner_width = inner.width as usize;
+    let right_meta = if focused && inner_width >= 100 {
+        format!("{shown}/{loaded} in {filter_name} · ←/→ move · Esc clear ")
+    } else {
+        format!("{shown}/{loaded} in {filter_name} · Esc clear ")
+    };
     let right_width = UnicodeWidthStr::width(right_meta.as_str());
 
     let prefix = " / Quick fuzzy filter: ";
     let prefix_width = UnicodeWidthStr::width(prefix);
-    let inner_width = inner.width as usize;
     let max_query = inner_width.saturating_sub(prefix_width + right_width + 2);
 
-    let (query_text, query_style) = if focused {
-        (
-            truncate_tail_to_width(&format!("{}█", app.list.fuzzy_query), max_query),
-            theme.text.add_modifier(Modifier::BOLD),
-        )
+    let mut spans = vec![Span::styled(
+        prefix,
+        if focused { theme.accent } else { theme.muted },
+    )];
+    let query_width = if focused {
+        let text_style = theme.text.add_modifier(Modifier::BOLD);
+        let (input_spans, w) = text_input_spans(
+            &app.list.fuzzy_query,
+            max_query,
+            text_style,
+            text_style,
+            text_style,
+        );
+        spans.extend(input_spans);
+        w
     } else if app.list.fuzzy_query.is_empty() {
-        (
-            truncate_to_width("press / to filter loaded issues…", max_query),
-            theme.muted,
-        )
+        let placeholder = truncate_to_width("press / to filter loaded issues…", max_query);
+        let w = UnicodeWidthStr::width(placeholder.as_str());
+        spans.push(Span::styled(placeholder, theme.muted));
+        w
     } else {
-        (
-            truncate_to_width(&app.list.fuzzy_query, max_query),
-            theme.accent,
-        )
+        let text = truncate_to_width(app.list.fuzzy_query.as_str(), max_query);
+        let w = UnicodeWidthStr::width(text.as_str());
+        spans.push(Span::styled(text, theme.accent));
+        w
     };
-
-    let query_width = UnicodeWidthStr::width(query_text.as_str());
-    let mut spans = vec![
-        Span::styled(prefix, if focused { theme.accent } else { theme.muted }),
-        Span::styled(query_text, query_style),
-    ];
 
     let used = prefix_width + query_width;
     if used + right_width < inner_width {
@@ -333,6 +389,8 @@ fn render_issue_table(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Them
 
     if let Some(err) = &app.list.last_error
         && app.list.issues.is_empty()
+        && app.list.input_mode != ListInputMode::JqlEdit
+        && app.list.rejected_jql_draft.is_none()
     {
         let err_lines = vec![
             Line::from(Span::styled(

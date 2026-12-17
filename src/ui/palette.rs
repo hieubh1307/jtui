@@ -8,9 +8,7 @@ use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::{PaletteEntryKind, PaletteOverlay};
-use crate::ui::layout::{
-    clear_modal_area, fit_to_width, truncate_tail_to_width, truncate_to_width,
-};
+use crate::ui::layout::{clear_modal_area, fit_to_width, text_input_spans, truncate_to_width};
 use crate::ui::theme::Theme;
 
 /// Renders the centered command palette modal overlay above the active screen.
@@ -147,14 +145,17 @@ fn render_input_line(
         width.saturating_sub(prefix_w)
     };
 
-    let input_text = format!("{}█", palette.query);
-    let clipped_input = truncate_tail_to_width(&input_text, max_input);
-    let input_w = UnicodeWidthStr::width(clipped_input.as_str());
+    let text_style = theme.text.add_modifier(Modifier::BOLD);
+    let (input_spans, input_w) = text_input_spans(
+        &palette.query,
+        max_input,
+        text_style,
+        text_style,
+        text_style,
+    );
 
-    let mut spans = vec![
-        Span::styled(prefix, theme.accent),
-        Span::styled(clipped_input, theme.text.add_modifier(Modifier::BOLD)),
-    ];
+    let mut spans = vec![Span::styled(prefix, theme.accent)];
+    spans.extend(input_spans);
 
     if show_hint && prefix_w + input_w + hint_w < width {
         spans.push(Span::raw(" ".repeat(width - prefix_w - input_w - hint_w)));

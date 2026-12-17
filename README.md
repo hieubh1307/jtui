@@ -7,7 +7,7 @@ A fast, standalone terminal UI client for **Jira Cloud** and **Jira Data Center 
 ## Features
 
 - **Jira Cloud & Data Center / Server**: Automatic deployment detection via `/rest/api/2/serverInfo`, REST v3 + ADF on Cloud, REST v2 + Jira wiki markup on Data Center / Server, Basic (`email:token` / `user:pass`) and Bearer PAT authentication, and automatic `429 Retry-After` / `503` backoff.
-- **Issue List & Responsive Preview**: Numbered saved JQL filters (`1`–`9`), built-in `m` (`:mine`) quick toggle for all issues assigned to you across every status (including Done/resolved), inline JQL editing (`J`), instant local fuzzy filtering (`/`, Unicode/diacritic-aware via `nucleo-matcher`), lazy scroll-to-end pagination, status category badges, and an automatic live preview split when terminal width ≥ `preview_min_width` (default `160` cols).
+- **Issue List & Responsive Preview**: Numbered saved JQL filters (`1`–`9`), built-in `m` (`:mine`) quick toggle for all issues assigned to you across every status (including Done/resolved), inline JQL editing (`J`) with real cursor navigation, horizontal scrolling, bracketed paste, and rejected-query draft recovery, instant local fuzzy filtering (`/`, Unicode/diacritic-aware via `nucleo-matcher`), lazy scroll-to-end pagination, status category badges, and an automatic live preview split when terminal width ≥ `preview_min_width` (default `160` cols).
 - **Stacked Issue Detail Views**: Breadcrumb navigation stack (`Enter` pushes linked issues/subtasks, `Esc` pops back), tabs for **Overview**, **Comments**, **Attachments**, and **Links & Subtasks**, rich-text rendering (headings, lists, task lists, code blocks, callout panels, quotes, tables, mentions, links, status pills), rich-text link picker (`f` / `:link`) for opening or copying URLs from descriptions and comments, browser launch (`o`), and clipboard copy (`y` / `Y`).
 - **Inline Images, Uploads & Full-Screen Viewer**: Auto-detected terminal graphics protocols (Kitty, iTerm2, Sixel, or Unicode half-blocks fallback), lazy inline images in descriptions and comments, Attachments tab thumbnails, local file uploads (`u` / `:upload`) with path completion and progress toasts, full-screen gallery viewer with zoom (`+`/`-`/`z`), OS open (`o`), Save to Downloads (`s`), and an LRU disk cache.
 - **Workflow Transitions, Field Editing & Issue Creation**: Fuzzy transition picker (`t` or `:move <status>`) and `editmeta`/`createmeta`-driven forms for editing fields (`e`, `a` assign, `p` priority, `l` labels) and creating issues or sub-tasks (`n` / `N` with reusable `[[profiles.<name>.templates]]`), supporting single/multi-select, tags, text, scrolling multi-line `ratatui-textarea` fields, number, date/datetime, debounced assignable-user pickers, fresh current-value pre-fill for custom fields and `duedate` (refusing to save blank on load failure or unsupported types), and per-field server validation errors.
@@ -180,8 +180,8 @@ Footer hints and the `?` help overlay are generated directly from the active key
 | List | `Enter` | Open selected issue Detail screen |
 | List | `1`–`9` | Switch saved JQL filter |
 | List | `m` | Toggle built-in "Mine · all statuses" quick filter (assigned to you, every status; press again to restore previous filter/JQL) |
-| List | `/` | Quick local fuzzy filter (`Enter` apply, `Esc` clear) |
-| List | `J` | Edit custom JQL bar (`Enter` run, `Ctrl+U` clear, `Esc` cancel) |
+| List | `/` | Quick local fuzzy filter (`←`/`→`, `Alt+←`/`→`, `Enter` apply, `Esc` clear) |
+| List | `J` | Edit custom JQL bar (`←`/`→`, `Alt+←`/`→`, `Home`/`End`, `Ctrl+U`/`K`, `Enter` run, `Esc` cancel; reopens rejected draft on Jira error) |
 | List | `t` | Open workflow transition modal |
 | List | `e` | Open edit-fields fuzzy picker |
 | List | `a` / `p` / `l` | Quick-edit assignee / priority / labels |
@@ -238,6 +238,28 @@ Footer hints and the `?` help overlay are generated directly from the active key
 | Comment Composer | `Ctrl+S` / `Esc` | Post comment / close (prompts if draft is dirty) |
 | Upload Attachment | `Type`, `Tab`, `↑`/`↓`, `Ctrl+W`, `Enter`, `Esc` | Path input, shell-style completion, upload, or cancel |
 | Command Palette | `↑`/`↓`, `Ctrl+J`/`Ctrl+K`, `Tab`, `Enter`, `Esc` | Navigate, autocomplete, execute, or close |
+
+### Single-Line Input Editing & Context Precedence
+
+All single-line inputs (JQL bar, list/board fuzzy filters, command palette, transition/field/type/board/link pickers, project prompt, upload path, and dynamic form text/number/date/filter/user-picker inputs) share a grapheme-aware cursor with horizontal scrolling (Vietnamese NFC/NFD, CJK, and emoji safe) and bracketed paste (newlines converted to spaces; never triggers key bindings):
+
+| Key | Action |
+|---|---|
+| `←` / `→` | Move cursor by one grapheme cluster |
+| `Home` / `End`, `Ctrl+A` / `Ctrl+E`, `Cmd+←` / `Cmd+→` | Jump to start / end of input |
+| `Alt+←` / `Alt+→`, `Alt+B` / `Alt+F` | Move cursor left / right by word |
+| `Backspace` / `Delete` | Delete grapheme cluster before / at cursor |
+| `Ctrl+W`, `Alt+Backspace` | Delete previous word before cursor |
+| `Ctrl+U` / `Ctrl+K` | Delete from start to cursor / from cursor to end |
+| Bracketed paste | Insert text at cursor with newlines converted to spaces |
+
+Where a key already has a context-specific meaning, the existing binding takes precedence:
+
+- **`Ctrl+K`**: moves selection to the previous item (instead of deleting to end) in the Command Palette, Transition Picker, Edit Field Picker, Create Issue Type Picker, Board Picker, Link Picker, and Upload Attachment modal.
+- **`Ctrl+E`**: opens the full Markdown description composer (instead of jumping to end-of-line) in the Create Issue form whenever a `description` field is present (`End` and `Cmd+→` still jump to end-of-line).
+- **`Home` / `End`**: jumps to the first / last link (instead of moving the filter cursor) in the Link Picker (`Ctrl+A`/`Ctrl+E` and `Cmd+←`/`Cmd+→` still jump to start/end of the filter text).
+- **`Ctrl+W`**: deletes the previous path segment before the cursor (instead of a generic word) in the Upload Attachment modal (`Alt+Backspace` still deletes by word).
+- **`Left` / `Right` / `j` / `k` / `Space` / `Backspace` / `Delete` in unfocused form selectors**: keep selector list behavior on `SingleSelect` and `MultiSelect` until inline `/` filtering is active.
 
 Supported palette commands (leading `:` optional):
 

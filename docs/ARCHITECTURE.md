@@ -43,9 +43,10 @@ crossterm EventStream ──Event──▶ update(&mut App, Msg) ──Vec<Effec
 - **Event loop (`src/app/runtime.rs`)**:
   - Uses `crossterm::event::EventStream`, an unbounded `tokio::sync::mpsc` channel for async `Msg` replies, a 30 s tick (relative-time redraw), a 1 s toast-expiry tick (`TOAST_TTL_SECS = 6`), and a 120 ms spinner tick (dispatched only while `app.is_loading()` is true).
   - Debounces assignable-user searches (300 ms) with per-field monotonic sequence cancellation so superseded keystrokes never hit Jira.
-  - Suspends `EventStream`, Kitty keyboard enhancement flags (popped before leaving the alternate screen and re-pushed after re-entering), raw mode, and the alternate screen cleanly when launching `$VISUAL` / `$EDITOR` (`Ctrl+E` / `Ctrl+G`), then re-enters and clears via `ResilientBackend`.
+  - Suspends `EventStream`, bracketed paste mode (`CSI ? 2004 l/h`), Kitty keyboard enhancement flags (popped before leaving the alternate screen and re-pushed after re-entering), raw mode, and the alternate screen cleanly when launching `$VISUAL` / `$EDITOR` (`Ctrl+E` / `Ctrl+G`), then re-enters and clears via `ResilientBackend`.
 - **Resilient terminal startup & restore (`src/app/terminal.rs`, `src/app/runtime.rs`)**:
-  - Installs a panic hook and handles `Ctrl+C` and Unix `SIGTERM` so Kitty keyboard enhancement flags, alternate screen, cursor visibility, and raw mode are always restored.
+  - Installs a panic hook and handles `Ctrl+C` and Unix `SIGTERM` so bracketed paste mode, Kitty keyboard enhancement flags, alternate screen, cursor visibility, and raw mode are always restored.
+  - Enables bracketed paste (`EnableBracketedPaste`) on the alternate screen and routes `Event::Paste(String)` to `Msg::Paste(String)` so pasted text inserts at the cursor in active text inputs (newlines converted to spaces in single-line inputs) and never triggers key bindings.
   - Enters raw mode (`TerminalGuard::enter_raw`) *before* probing image or keyboard capabilities so `crossterm` snapshots the original shell termios before any startup stdio query runs.
   - Probes Kitty keyboard protocol support (`CSI ? u` + `CSI c`) using a bounded 200 ms poll loop (`KEYBOARD_ENHANCEMENT_QUERY_TIMEOUT`, `detect_keyboard_enhancement_with`) that drains the full Primary Device Attributes reply (never leaking partial replies into `EventStream` and avoiding crossterm's ~2 s stall on silent terminals). When supported, pushes *only* `KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES` on the alternate screen and pops it on every exit path and around `$EDITOR` suspend.
   - Wraps `CrosstermBackend` in `ResilientBackend::fullscreen`, initializing `TerminalOptions { viewport: Viewport::Fullscreen }`. `get_cursor_position()` returns `Position::ORIGIN` without emitting `CSI 6n`, and `size()`/`window_size()` fall back to `80x24` with a warning log if terminal queries fail or report `0x0`.
@@ -64,7 +65,7 @@ crossterm EventStream ──Event──▶ update(&mut App, Msg) ──Vec<Effec
 
 The root screen is always `Screen::List`. Pushing onto the stack updates the top breadcrumb; `Esc` pops the topmost screen (or clears active fuzzy filter on `List`); `q` quits from `List` and pops on child screens.
 
-- **`Screen::List`**: Numbered saved JQL filter pills (`1`–`9`) with cached/live counts, built-in `m` (`:mine`) toggle for `"Mine · all statuses"` (every issue assigned to the current user regardless of status, restoring the prior saved filter or custom JQL on toggle-off), inline JQL bar (`J`), local fuzzy filter (`/`, `nucleo-matcher`), lazy scroll-to-end pagination, status category badges, "changed since last seen" `●` indicators, and a responsive live Preview pane when terminal width ≥ `config.ui.preview_min_width` (default `160`).
+- **`Screen::List`**: Numbered saved JQL filter pills (`1`–`9`) with cached/live counts, built-in `m` (`:mine`) toggle for `"Mine · all statuses"` (every issue assigned to the current user regardless of status, restoring the prior saved filter or custom JQL on toggle-off), inline JQL bar (`J`) backed by the shared grapheme-aware `TextInput` (starting with cursor at end, horizontal scrolling, bracketed paste, and rejected-JQL draft recovery with a persistent inline error banner), local fuzzy filter (`/`, `nucleo-matcher`), lazy scroll-to-end pagination, status category badges, "changed since last seen" `●` indicators, and a responsive live Preview pane when terminal width ≥ `config.ui.preview_min_width` (default `160`).
 - **`Screen::Detail(Box<DetailState>)`**: Stacked issue detail view with four tabs:
   1. `Overview` — metadata header card (with status-change / new-comment badges), scrollable rich-text description + recent comments, plus Attachments and Subtasks/Links sidebars when wide (≥ 115 cols).
   2. `Comments` — paginated comments timeline with `NEW` unread badges, lazy inline images, and own-comment edit/delete (`e`/`d`).
@@ -97,6 +98,10 @@ Overlays render above the topmost screen and capture input until dismissed or su
   - `normalize_key_event` maps `Cmd+P` (`KeyModifiers::SUPER` + `p`) to `Ctrl+P` in one place (`handle_key`, after checking explicit `[keys]` overrides for `SUPER` bindings) so `Cmd+P` works identically across screens, composer preview, and pickers. `has_non_text_modifier` guards all text inputs (including `ratatui-textarea`) so unbound `Cmd+<letter>` chords are ignored and never insert characters. `KeyChord::from_event` strips `SHIFT` from `BackTab` and printable chars so disambiguated keys (`Shift+Tab`, `?`, `:`, `G`, `J`, `+`) match identically.
   - User overrides are inserted ahead of defaults so footer hints (`Keymap::hints_for_with_cmd`) and `?` help sections (`Keymap::help_sections_with_cmd`) reflect active user bindings automatically; `App::show_cmd_p_hint` controls `Cmd+P` vs `Ctrl+P` hint labels as explicit state (set at runtime on macOS only when keyboard enhancement is active, defaulting to `false` for platform-deterministic tests and snapshots).
   - Invalid scopes, chords, or action names (and unknown `[ui].theme` names) produce structured startup warnings written to `stderr`, surfaced in a startup error toast, logged via `tracing::warn!`, and listed in the `?` Help overlay.
+- **Shared Single-Line Input (`src/app/input.rs`, `src/ui/layout.rs`)**:
+  - `TextInput` provides one grapheme-aware (`unicode-segmentation` + `unicode-width`) single-line text + cursor model shared across every single-line input (JQL bar, list/board fuzzy filters, command palette, transition/field/type/board/link pickers, project prompt, upload path, and dynamic form text/number/date/filter/user-picker fields).
+  - Supports `Left`/`Right`, `Home`/`End`, `Ctrl+A`/`Ctrl+E`, `Cmd+Left`/`Cmd+Right`, `Alt+Left`/`Alt+Right` & `Alt+B`/`Alt+F` word motion, `Backspace`/`Delete`, `Ctrl+W`/`Alt+Backspace` previous-word delete, `Ctrl+U` delete-to-start, `Ctrl+K` delete-to-end, and single-line bracketed paste (`\r\n`/`\n`/`\r`/`\t` normalized to spaces). Context-specific bindings always take precedence: `Ctrl+K` (previous item in palette, pickers, and upload modal), `Ctrl+E` (description composer in Create Issue form), `Home`/`End` (first/last link in Link Picker), and `Ctrl+W` (path-segment deletion before cursor in Upload Attachment).
+  - `TextInput::window(max_cols)` and `ui::layout::text_input_spans` render the cursor at its real grapheme position (`Modifier::REVERSED` on the active grapheme cluster, `"█"` at end) and scroll horizontally with `"…"` indicators for ASCII, Vietnamese NFC/NFD, CJK, and emoji without ever splitting grapheme clusters.
 - **Command Palette (`src/app/palette.rs`, `src/ui/palette.rs`)**:
   - Accessible from all screens via `:` or `Ctrl+P`.
   - Fuzzy-searches both context-aware commands (`MATCHING ACTIONS`) and up to 20 recently viewed/loaded issues (`RECENT ISSUES`) via `nucleo-matcher`, with `Tab` prefix autocomplete.
@@ -143,6 +148,7 @@ src/
 │  ├─ mod.rs                     # App state, Screen, ListState, Msg, Effect, pure update(), and action/overlay dispatch
 │  ├─ runtime.rs                 # TerminalGuard, panic/signal hooks, file logging, async TEA event loop, $EDITOR suspension
 │  ├─ terminal.rs                # ResilientBackend fullscreen wrapper, bounded Kitty keyboard probe, and $EDITOR suspend lifecycle
+│  ├─ input.rs                   # Shared grapheme-aware TextInput (cursor, word ops, horizontal scroll window, paste)
 │  ├─ keymap.rs                  # Context-aware Keymap table, [keys] override parser/validator, footer hints & help generator
 │  ├─ detail.rs                  # Stacked DetailState, DetailTab, link navigation items, change highlight computation
 │  ├─ board.rs                   # BoardState, column mapping, fuzzy/assignee filters, H/L card-move transition resolution
@@ -155,7 +161,7 @@ src/
 └─ ui/
    ├─ mod.rs                     # Top-level pure ui::view() dispatcher (offline banner, active screen, overlay, footer)
    ├─ theme.rs                   # Dark (RGB/xterm-256/ANSI-16) & Light Theme tokens, ColorDepth detection, xterm-256 mapper
-   ├─ layout.rs                  # Grapheme/unicode-width-safe truncation, wrapping, and modal clear/surface helpers
+   ├─ layout.rs                  # Grapheme/unicode-width-safe truncation, wrapping, text_input_spans, and modal clear helpers
    ├─ link_picker.rs             # Rich-text hyperlink picker modal overlay (`f` / `:link`) with control-char escaping
    ├─ footer.rs                  # Footer status bar, keymap hints, active mode badges, and auto-expiring toasts
    ├─ list.rs                    # Issue list screen (breadcrumbs, filter pills, JQL bar, fuzzy input, responsive table)

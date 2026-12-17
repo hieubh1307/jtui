@@ -9,7 +9,9 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::app::UploadAttachmentOverlay;
 use crate::domain::format_bytes;
-use crate::ui::layout::{clear_modal_area, truncate_tail_to_width, truncate_to_width};
+use crate::ui::layout::{
+    clear_modal_area, text_input_spans, truncate_tail_to_width, truncate_to_width,
+};
 use crate::ui::theme::Theme;
 
 /// Renders the centered Upload Attachment modal with path input and live filesystem completion list.
@@ -73,15 +75,19 @@ fn render_path_input_line(
 ) {
     let prefix = " Path: ";
     let prefix_w = UnicodeWidthStr::width(prefix);
-    let max_input_w = usize::from(area.width).saturating_sub(prefix_w + 2);
-    let visible_input = truncate_tail_to_width(&upload.input, max_input_w);
+    let max_input_w = usize::from(area.width).saturating_sub(prefix_w + 1);
+    let text_style = theme.text.add_modifier(Modifier::BOLD);
+    let (input_spans, _) = text_input_spans(
+        &upload.input,
+        max_input_w,
+        text_style,
+        theme.accent,
+        text_style,
+    );
 
-    let line = Line::from(vec![
-        Span::styled(prefix, theme.accent),
-        Span::styled(visible_input, theme.text.add_modifier(Modifier::BOLD)),
-        Span::styled("█", theme.accent),
-    ]);
-    frame.render_widget(Paragraph::new(line), area);
+    let mut spans = vec![Span::styled(prefix, theme.accent)];
+    spans.extend(input_spans);
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
 fn render_candidates_header(

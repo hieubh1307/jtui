@@ -1,0 +1,22 @@
+---
+source: tests/single_line_input.rs
+expression: reopened_snap
+---
+  JIRA   ▸ PROJ ▸ Issues ▸ My issues  :cmd  Ctrl+P palette  │  @minh  │  ? help
+  ● 1 My issues (2)    2 In progress (1)
+  JQL: project = PROJ AND badField = 123█                Enter run · Esc cancel
+  ✗ JQL error: Jira validation error (HTTP 400): Field 'badField' does not exist
+╭──────────────────────────────────────────────────────────────────────────────╮
+│ / Quick fuzzy filter: press / to filter loade…  2/2 in My issues · Esc clear │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭ Issues · My issues (2/2) ─────────────────────────── Enter open · : commands ╮
+│   KEY         TYPE     STATUS             PRI     SUMMARY            UPDATED │
+│                                                                              │
+│ ▶ PROJ-1042   ● Bug    In Progress        ▲ High  Sửa lỗi hiển thị…    12m   │
+│   PROJ-1048   ■ Story  To Do              ═ Med   Add multi-curren…    28m   │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│  Row 1 of 2  │  Press Enter for detail                                       │
+╰──────────────────────────────────────────────────────────────────────────────╯
+ Type edit JQL  Enter run query  ←/→ cursor  Esc cancel       [PAGE: LIST]  1/2

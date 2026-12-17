@@ -2,10 +2,13 @@
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
+use ratatui::style::{Modifier, Style};
+use ratatui::text::Span;
 use ratatui::widgets::{Block, Clear};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+use crate::app::TextInput;
 use crate::ui::theme::Theme;
 
 /// Clears a modal region and paints the active theme's raised modal surface background when present.
@@ -95,6 +98,46 @@ pub fn fit_to_width(text: &str, cols: usize) -> String {
         out.push_str(&" ".repeat(cols - current));
     }
     out
+}
+
+/// Builds styled [`Span`]s for a focused single-line [`TextInput`] fitted to `max_cols`.
+///
+/// Draws the cursor at its real grapheme position (highlighting the grapheme under the cursor
+/// with [`Modifier::REVERSED`] when inside text, or appending `"█"` at the end) and horizontally
+/// scrolls with `"…"` markers whenever the text exceeds `max_cols`.
+///
+/// Returns `(spans, rendered_display_width)`.
+#[must_use]
+pub fn text_input_spans(
+    input: &TextInput,
+    max_cols: usize,
+    text_style: Style,
+    cursor_end_style: Style,
+    ellipsis_style: Style,
+) -> (Vec<Span<'static>>, usize) {
+    let win = input.window(max_cols);
+    let mut spans = Vec::with_capacity(5);
+    if win.clipped_left {
+        spans.push(Span::styled("…", ellipsis_style));
+    }
+    if !win.before_cursor.is_empty() {
+        spans.push(Span::styled(win.before_cursor.to_string(), text_style));
+    }
+    if let Some(ch) = win.at_cursor {
+        spans.push(Span::styled(
+            ch.to_string(),
+            text_style.add_modifier(Modifier::REVERSED),
+        ));
+    } else if win.show_end_cursor {
+        spans.push(Span::styled("█", cursor_end_style));
+    }
+    if !win.after_cursor.is_empty() {
+        spans.push(Span::styled(win.after_cursor.to_string(), text_style));
+    }
+    if win.clipped_right {
+        spans.push(Span::styled("…", ellipsis_style));
+    }
+    (spans, win.total_width)
 }
 
 #[cfg(test)]

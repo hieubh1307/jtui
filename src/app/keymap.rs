@@ -1712,6 +1712,18 @@ impl Keymap {
                     keys: "Esc".to_string(),
                     label: "clear",
                 },
+                KeyHint {
+                    keys: "←/→".to_string(),
+                    label: "cursor",
+                },
+                KeyHint {
+                    keys: "Alt+←/→".to_string(),
+                    label: "word",
+                },
+                KeyHint {
+                    keys: "Ctrl+U/K".to_string(),
+                    label: "cut",
+                },
             ],
             KeyContext::ListJql => vec![
                 KeyHint {
@@ -1723,12 +1735,24 @@ impl Keymap {
                     label: "run query",
                 },
                 KeyHint {
-                    keys: "Ctrl+U".to_string(),
-                    label: "clear",
+                    keys: "←/→".to_string(),
+                    label: "cursor",
                 },
                 KeyHint {
                     keys: "Esc".to_string(),
                     label: "cancel",
+                },
+                KeyHint {
+                    keys: "Ctrl+U/K".to_string(),
+                    label: "cut",
+                },
+                KeyHint {
+                    keys: "Alt+←/→".to_string(),
+                    label: "word",
+                },
+                KeyHint {
+                    keys: "Home/End".to_string(),
+                    label: "ends",
                 },
             ],
             KeyContext::Detail => {
@@ -1965,6 +1989,18 @@ impl Keymap {
                 KeyHint {
                     keys: "Esc".to_string(),
                     label: "clear",
+                },
+                KeyHint {
+                    keys: "←/→".to_string(),
+                    label: "cursor",
+                },
+                KeyHint {
+                    keys: "Alt+←/→".to_string(),
+                    label: "word",
+                },
+                KeyHint {
+                    keys: "Ctrl+U/K".to_string(),
+                    label: "cut",
                 },
             ],
             KeyContext::BoardPicker => vec![

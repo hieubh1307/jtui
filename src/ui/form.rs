@@ -18,15 +18,13 @@ use serde_json::{Map, Value, json};
 
 use crate::app::{
     CreateIssueOverlay, CreateIssueStep, CreateIssueTypePickerState, CreatePickerItem,
-    EditFieldOverlay, EditFieldStep, FieldPickerState, TransitionOverlay, TransitionStep,
-    has_non_text_modifier,
+    EditFieldOverlay, EditFieldStep, FieldPickerState, TextInput, TransitionOverlay,
+    TransitionStep, has_non_text_modifier,
 };
 use crate::config::IssueTemplate;
 use crate::doc::compose::{doc_to_markdown, markdown_to_adf, markdown_to_wiki};
 use crate::domain::{AllowedValue, DeploymentType, FieldMeta, Issue, IssueTypeMeta, User};
-use crate::ui::layout::{
-    clear_modal_area, fit_to_width, truncate_tail_to_width, truncate_to_width,
-};
+use crate::ui::layout::{clear_modal_area, fit_to_width, text_input_spans, truncate_to_width};
 use crate::ui::theme::Theme;
 
 /// Special field key used for the optional transition note/comment field.
@@ -83,8 +81,8 @@ pub enum FormKeyOutcome {
 pub struct SingleSelectState {
     /// Available choices from Jira `allowedValues`.
     pub options: Vec<AllowedValue>,
-    /// Current inline filter string.
-    pub filter: String,
+    /// Current inline filter input.
+    pub filter: TextInput,
     /// True while typing into the inline `/` filter box.
     pub filtering: bool,
     /// Highlighted row index into filtered options.
@@ -101,7 +99,7 @@ impl SingleSelectState {
         let cursor = selected.unwrap_or(0);
         Self {
             options,
-            filter: String::new(),
+            filter: TextInput::empty(),
             filtering: false,
             cursor,
             selected,
@@ -111,7 +109,7 @@ impl SingleSelectState {
     /// Returns option indices matching the active inline filter.
     #[must_use]
     pub fn filtered_indices(&self) -> Vec<usize> {
-        filter_allowed_indices(&self.options, &self.filter)
+        filter_allowed_indices(&self.options, self.filter.as_str())
     }
 
     /// Returns the currently selected option, if any.
@@ -129,7 +127,7 @@ pub struct MultiSelectState {
     /// True when arbitrary string tags can be added (e.g. Jira `labels`).
     pub free_entry: bool,
     /// Inline filter / new-tag input buffer.
-    pub filter: String,
+    pub filter: TextInput,
     /// True while typing inside the inline filter / tag entry box.
     pub filtering: bool,
     /// Highlighted row index into filtered options.
@@ -168,7 +166,7 @@ impl MultiSelectState {
         Self {
             options,
             free_entry,
-            filter: String::new(),
+            filter: TextInput::empty(),
             filtering: false,
             cursor: 0,
             selected,
@@ -178,7 +176,7 @@ impl MultiSelectState {
     /// Returns option indices matching the active inline filter.
     #[must_use]
     pub fn filtered_indices(&self) -> Vec<usize> {
-        filter_allowed_indices(&self.options, &self.filter)
+        filter_allowed_indices(&self.options, self.filter.as_str())
     }
 
     /// Returns selected options in deterministic order.
@@ -228,7 +226,7 @@ impl MultiSelectState {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct UserPickerState {
     /// Current search query typed by the user.
-    pub query: String,
+    pub query: TextInput,
     /// Confirmed selected user, if any.
     pub selected: Option<User>,
     /// Authenticated current user used to resolve the `"me"` shortcut.
@@ -251,7 +249,7 @@ impl UserPickerState {
     pub fn new(default_value: Option<&Value>) -> Self {
         let selected = default_value.and_then(parse_default_user);
         Self {
-            query: String::new(),
+            query: TextInput::empty(),
             selected,
             me_user: None,
             suggestions: Vec::new(),
@@ -350,6 +348,27 @@ impl FormTextarea {
         self.inner.input(key)
     }
 
+    /// Inserts bracketed-pasted text (preserving newlines) at the cursor.
+    pub fn paste(&mut self, text: &str) -> bool {
+        if text.is_empty() {
+            return false;
+        }
+        let normalized = text.replace("\r\n", "\n");
+        let mut parts = normalized.split('\n');
+        if let Some(first) = parts.next() {
+            if !first.is_empty() {
+                self.inner.insert_str(first);
+            }
+            for part in parts {
+                self.inner.insert_newline();
+                if !part.is_empty() {
+                    self.inner.insert_str(part);
+                }
+            }
+        }
+        true
+    }
+
     /// Returns a reference to the underlying `ratatui_textarea::TextArea` widget.
     #[must_use]
     pub fn widget(&self) -> &TextArea<'static> {
@@ -366,20 +385,20 @@ pub enum FieldControl {
     MultiSelect(MultiSelectState),
     /// Single-line text entry.
     Text {
-        /// Current text buffer.
-        value: String,
+        /// Current text input buffer with cursor.
+        value: TextInput,
     },
     /// Multi-line text area (transition notes, custom textarea fields, create-issue description).
     Textarea(FormTextarea),
     /// Numeric input validated as finite float/integer.
     Number {
-        /// Raw typed numeric string.
-        raw: String,
+        /// Raw typed numeric input with cursor.
+        raw: TextInput,
     },
     /// Calendar date (`YYYY-MM-DD`) or datetime input.
     Date {
-        /// Raw typed date string.
-        raw: String,
+        /// Raw typed date input with cursor.
+        raw: TextInput,
         /// True when schema type is `"datetime"`.
         include_time: bool,
     },
@@ -580,7 +599,9 @@ impl FormField {
                     ))
                 }
             }
-            FieldControl::Text { value } => serialize_text_field(&self.meta, value, deployment),
+            FieldControl::Text { value } => {
+                serialize_text_field(&self.meta, value.as_str(), deployment)
+            }
             FieldControl::Textarea(ta) => {
                 let value = ta.text();
                 serialize_text_field(&self.meta, &value, deployment)
@@ -872,7 +893,7 @@ impl FormState {
                 && let Some(summary_field) = fields.iter_mut().find(|f| is_summary_field(&f.meta))
                 && let FieldControl::Text { value } = &mut summary_field.control
             {
-                *value = prefix.to_string();
+                value.set_text(prefix);
             }
             if let Some(desc) = tpl.description.as_deref().filter(|s| !s.is_empty())
                 && let Some(desc_field) = fields.iter_mut().find(|f| is_description_field(&f.meta))
@@ -904,7 +925,7 @@ impl FormState {
             .find(|f| is_description_field(&f.meta))
             .map(|f| match &f.control {
                 FieldControl::Textarea(ta) => ta.text(),
-                FieldControl::Text { value } => value.clone(),
+                FieldControl::Text { value } => value.text().to_string(),
                 _ => String::new(),
             })
             .unwrap_or_default()
@@ -920,7 +941,7 @@ impl FormState {
         {
             match &mut field.control {
                 FieldControl::Textarea(ta) => ta.set_text(&text),
-                FieldControl::Text { value } => *value = text,
+                FieldControl::Text { value } => value.set_text(text),
                 _ => {}
             }
             field.clear_errors();
@@ -983,17 +1004,17 @@ impl FormState {
         };
         match &mut field.control {
             FieldControl::SingleSelect(sel) => {
-                sel.filter = trimmed.to_string();
+                sel.filter.set_text(trimmed);
                 sel.filtering = true;
                 sel.cursor = 0;
             }
             FieldControl::MultiSelect(multi) => {
-                multi.filter = trimmed.to_string();
+                multi.filter.set_text(trimmed);
                 multi.filtering = true;
                 multi.cursor = 0;
             }
             FieldControl::UserPicker(picker) => {
-                picker.query = trimmed.to_string();
+                picker.query.set_text(trimmed);
             }
             _ => {}
         }
@@ -1239,6 +1260,74 @@ impl FormState {
         handle_field_key(field, key)
     }
 
+    /// Routes a bracketed paste event into the currently focused form field.
+    pub fn handle_paste(&mut self, text: &str) -> FormKeyOutcome {
+        let Some(field) = self.focused_field_mut() else {
+            return FormKeyOutcome::Consumed;
+        };
+        let field_key = field.meta.key.clone();
+
+        match &mut field.control {
+            FieldControl::Text { value } => {
+                if value.paste(text) {
+                    field.clear_errors();
+                }
+                FormKeyOutcome::Consumed
+            }
+            FieldControl::Number { raw } => {
+                if raw.paste(text) {
+                    field.clear_errors();
+                }
+                FormKeyOutcome::Consumed
+            }
+            FieldControl::Date { raw, .. } => {
+                if raw.paste(text) {
+                    field.clear_errors();
+                }
+                FormKeyOutcome::Consumed
+            }
+            FieldControl::Textarea(ta) => {
+                if ta.paste(text) {
+                    field.clear_errors();
+                }
+                FormKeyOutcome::Consumed
+            }
+            FieldControl::SingleSelect(sel) => {
+                if sel.filtering && sel.filter.paste(text) {
+                    sel.cursor = 0;
+                }
+                FormKeyOutcome::Consumed
+            }
+            FieldControl::MultiSelect(multi) => {
+                if multi.filtering {
+                    if multi.filter.paste(text) {
+                        multi.cursor = 0;
+                    }
+                } else if multi.free_entry && multi.options.is_empty() && multi.filter.paste(text) {
+                    multi.filtering = true;
+                    multi.cursor = 0;
+                }
+                FormKeyOutcome::Consumed
+            }
+            FieldControl::UserPicker(picker) => {
+                if picker.query.paste(text) {
+                    picker.search_seq = picker.search_seq.saturating_add(1);
+                    picker.loading = true;
+                    let seq = picker.search_seq;
+                    let query = picker.query.text().to_string();
+                    field.clear_errors();
+                    FormKeyOutcome::SearchUsers {
+                        field_key,
+                        query,
+                        seq,
+                    }
+                } else {
+                    FormKeyOutcome::Consumed
+                }
+            }
+        }
+    }
+
     fn cycle_focus(&mut self, delta: isize) {
         if self.fields.is_empty() {
             return;
@@ -1269,14 +1358,6 @@ fn handle_field_key(field: &mut FormField, key: KeyEvent) -> FormKeyOutcome {
                             field.clear_errors();
                         }
                     }
-                    KeyCode::Backspace => {
-                        sel.filter.pop();
-                        sel.cursor = 0;
-                    }
-                    KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        sel.filter.clear();
-                        sel.cursor = 0;
-                    }
                     KeyCode::Up => {
                         sel.cursor = sel.cursor.saturating_sub(1);
                     }
@@ -1286,11 +1367,11 @@ fn handle_field_key(field: &mut FormField, key: KeyEvent) -> FormKeyOutcome {
                             sel.cursor = (sel.cursor + 1).min(len - 1);
                         }
                     }
-                    KeyCode::Char(c) if plain => {
-                        sel.filter.push(c);
-                        sel.cursor = 0;
+                    _ => {
+                        if sel.filter.handle_key(key).changed() {
+                            sel.cursor = 0;
+                        }
                     }
-                    _ => {}
                 }
                 return FormKeyOutcome::Consumed;
             }
@@ -1360,14 +1441,6 @@ fn handle_field_key(field: &mut FormField, key: KeyEvent) -> FormKeyOutcome {
                             field.clear_errors();
                         }
                     }
-                    KeyCode::Backspace => {
-                        multi.filter.pop();
-                        multi.cursor = 0;
-                    }
-                    KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        multi.filter.clear();
-                        multi.cursor = 0;
-                    }
                     KeyCode::Up => {
                         multi.cursor = multi.cursor.saturating_sub(1);
                     }
@@ -1377,11 +1450,11 @@ fn handle_field_key(field: &mut FormField, key: KeyEvent) -> FormKeyOutcome {
                             multi.cursor = (multi.cursor + 1).min(len - 1);
                         }
                     }
-                    KeyCode::Char(c) if plain => {
-                        multi.filter.push(c);
-                        multi.cursor = 0;
+                    _ => {
+                        if multi.filter.handle_key(key).changed() {
+                            multi.cursor = 0;
+                        }
                     }
-                    _ => {}
                 }
                 return FormKeyOutcome::Consumed;
             }
@@ -1418,7 +1491,7 @@ fn handle_field_key(field: &mut FormField, key: KeyEvent) -> FormKeyOutcome {
                 }
                 KeyCode::Char(c) if multi.free_entry && multi.options.is_empty() && plain => {
                     multi.filtering = true;
-                    multi.filter.push(c);
+                    multi.filter.insert_char(c);
                     multi.cursor = 0;
                 }
                 _ => {}
@@ -1426,18 +1499,21 @@ fn handle_field_key(field: &mut FormField, key: KeyEvent) -> FormKeyOutcome {
             FormKeyOutcome::Consumed
         }
         FieldControl::Text { value } => {
-            edit_single_line_buffer(value, key);
-            field.clear_errors();
+            if value.handle_key(key).changed() {
+                field.clear_errors();
+            }
             FormKeyOutcome::Consumed
         }
         FieldControl::Number { raw } => {
-            edit_single_line_buffer(raw, key);
-            field.clear_errors();
+            if raw.handle_key(key).changed() {
+                field.clear_errors();
+            }
             FormKeyOutcome::Consumed
         }
         FieldControl::Date { raw, .. } => {
-            edit_single_line_buffer(raw, key);
-            field.clear_errors();
+            if raw.handle_key(key).changed() {
+                field.clear_errors();
+            }
             FormKeyOutcome::Consumed
         }
         FieldControl::Textarea(ta) => {
@@ -1446,105 +1522,90 @@ fn handle_field_key(field: &mut FormField, key: KeyEvent) -> FormKeyOutcome {
             }
             FormKeyOutcome::Consumed
         }
-        FieldControl::UserPicker(picker) => match key.code {
-            KeyCode::Down => {
-                if !picker.suggestions.is_empty() {
-                    picker.cursor = (picker.cursor + 1).min(picker.suggestions.len() - 1);
+        FieldControl::UserPicker(picker) => {
+            let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+            let alt = key
+                .modifiers
+                .intersects(KeyModifiers::ALT | KeyModifiers::META);
+            match key.code {
+                KeyCode::Down => {
+                    if !picker.suggestions.is_empty() {
+                        picker.cursor = (picker.cursor + 1).min(picker.suggestions.len() - 1);
+                    }
+                    FormKeyOutcome::Consumed
                 }
-                FormKeyOutcome::Consumed
-            }
-            KeyCode::Up => {
-                picker.cursor = picker.cursor.saturating_sub(1);
-                FormKeyOutcome::Consumed
-            }
-            KeyCode::Char('n') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                if !picker.suggestions.is_empty() {
-                    picker.cursor = (picker.cursor + 1).min(picker.suggestions.len() - 1);
+                KeyCode::Up => {
+                    picker.cursor = picker.cursor.saturating_sub(1);
+                    FormKeyOutcome::Consumed
                 }
-                FormKeyOutcome::Consumed
-            }
-            KeyCode::Char('p') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                picker.cursor = picker.cursor.saturating_sub(1);
-                FormKeyOutcome::Consumed
-            }
-            KeyCode::Enter => {
-                let trimmed = picker.query.trim();
-                if trimmed.eq_ignore_ascii_case("me")
-                    && let Some(me) = picker.me_user.clone()
-                {
-                    picker.selected = Some(me);
-                    picker.query.clear();
-                    field.clear_errors();
-                    return FormKeyOutcome::Submit;
+                KeyCode::Char('n' | 'N') if ctrl && !alt => {
+                    if !picker.suggestions.is_empty() {
+                        picker.cursor = (picker.cursor + 1).min(picker.suggestions.len() - 1);
+                    }
+                    FormKeyOutcome::Consumed
                 }
-                if !required && is_unassign_keyword(trimmed) {
-                    picker.selected = None;
-                    picker.query.clear();
-                    field.clear_errors();
-                    return FormKeyOutcome::Submit;
+                KeyCode::Char('p' | 'P') if ctrl && !alt => {
+                    picker.cursor = picker.cursor.saturating_sub(1);
+                    FormKeyOutcome::Consumed
                 }
-                if let Some(user) = picker.suggestions.get(picker.cursor).cloned() {
-                    picker.selected = Some(user);
-                    field.clear_errors();
+                KeyCode::Enter => {
+                    let trimmed = picker.query.trim();
+                    if trimmed.eq_ignore_ascii_case("me")
+                        && let Some(me) = picker.me_user.clone()
+                    {
+                        picker.selected = Some(me);
+                        picker.query.clear();
+                        field.clear_errors();
+                        return FormKeyOutcome::Submit;
+                    }
+                    if !required && is_unassign_keyword(trimmed) {
+                        picker.selected = None;
+                        picker.query.clear();
+                        field.clear_errors();
+                        return FormKeyOutcome::Submit;
+                    }
+                    if let Some(user) = picker.suggestions.get(picker.cursor).cloned() {
+                        picker.selected = Some(user);
+                        field.clear_errors();
+                    }
+                    FormKeyOutcome::Consumed
                 }
-                FormKeyOutcome::Consumed
-            }
-            KeyCode::Backspace => {
-                picker.query.pop();
-                picker.search_seq = picker.search_seq.saturating_add(1);
-                picker.loading = true;
-                let seq = picker.search_seq;
-                let query = picker.query.clone();
-                field.clear_errors();
-                FormKeyOutcome::SearchUsers {
-                    field_key,
-                    query,
-                    seq,
+                KeyCode::Char('u' | 'U') if ctrl && !alt => {
+                    let changed = picker.query.delete_to_start();
+                    let cleared_sel = picker.query.is_empty() && picker.selected.take().is_some();
+                    if changed || cleared_sel {
+                        picker.search_seq = picker.search_seq.saturating_add(1);
+                        picker.loading = true;
+                        let seq = picker.search_seq;
+                        let query = picker.query.text().to_string();
+                        field.clear_errors();
+                        FormKeyOutcome::SearchUsers {
+                            field_key,
+                            query,
+                            seq,
+                        }
+                    } else {
+                        FormKeyOutcome::Consumed
+                    }
                 }
-            }
-            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                picker.query.clear();
-                picker.selected = None;
-                picker.search_seq = picker.search_seq.saturating_add(1);
-                picker.loading = true;
-                let seq = picker.search_seq;
-                field.clear_errors();
-                FormKeyOutcome::SearchUsers {
-                    field_key,
-                    query: String::new(),
-                    seq,
-                }
-            }
-            KeyCode::Char(c) if plain => {
-                picker.query.push(c);
-                picker.search_seq = picker.search_seq.saturating_add(1);
-                picker.loading = true;
-                let seq = picker.search_seq;
-                let query = picker.query.clone();
-                field.clear_errors();
-                FormKeyOutcome::SearchUsers {
-                    field_key,
-                    query,
-                    seq,
+                _ => {
+                    if picker.query.handle_key(key).changed() {
+                        picker.search_seq = picker.search_seq.saturating_add(1);
+                        picker.loading = true;
+                        let seq = picker.search_seq;
+                        let query = picker.query.text().to_string();
+                        field.clear_errors();
+                        FormKeyOutcome::SearchUsers {
+                            field_key,
+                            query,
+                            seq,
+                        }
+                    } else {
+                        FormKeyOutcome::Consumed
+                    }
                 }
             }
-            _ => FormKeyOutcome::Consumed,
-        },
-    }
-}
-
-fn edit_single_line_buffer(buf: &mut String, key: KeyEvent) {
-    match key.code {
-        KeyCode::Backspace => {
-            buf.pop();
         }
-        KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            buf.clear();
-        }
-        KeyCode::Char(c) if !has_non_text_modifier(key.modifiers) => {
-            buf.push(c);
-        }
-        _ => {}
     }
 }
 
@@ -1592,7 +1653,9 @@ fn control_from_meta(meta: &FieldMeta) -> FieldControl {
                 _ => None,
             })
             .unwrap_or_default();
-        return FieldControl::Number { raw };
+        return FieldControl::Number {
+            raw: TextInput::new(raw),
+        };
     }
 
     if schema == "date" || schema == "datetime" {
@@ -1603,7 +1666,7 @@ fn control_from_meta(meta: &FieldMeta) -> FieldControl {
             .unwrap_or_default()
             .to_string();
         return FieldControl::Date {
-            raw,
+            raw: TextInput::new(raw),
             include_time: schema == "datetime",
         };
     }
@@ -1639,7 +1702,7 @@ fn control_from_meta(meta: &FieldMeta) -> FieldControl {
         FieldControl::Textarea(FormTextarea::new(&default_text))
     } else {
         FieldControl::Text {
-            value: default_text,
+            value: TextInput::new(default_text),
         }
     }
 }
@@ -1799,7 +1862,7 @@ fn seed_control_from_issue(meta: &FieldMeta, control: &mut FieldControl, issue: 
     match sys.as_str() {
         "summary" => {
             if let FieldControl::Text { value } = control {
-                *value = issue.summary.clone();
+                value.set_text(issue.summary.clone());
             }
         }
         "description" => {
@@ -1895,11 +1958,11 @@ fn seed_control_from_raw_value(
                     .and_then(|o| o.get("key"))
                     .and_then(Value::as_str)
                 {
-                    *value = key.to_string();
+                    value.set_text(key);
                     return Ok(());
                 }
                 if let Some(s) = raw_value.as_str() {
-                    *value = s.to_string();
+                    value.set_text(s);
                     return Ok(());
                 }
                 return Err(format!(
@@ -1908,7 +1971,7 @@ fn seed_control_from_raw_value(
                 ));
             }
             if let Some(s) = raw_value.as_str() {
-                *value = s.to_string();
+                value.set_text(s);
                 Ok(())
             } else {
                 Err(format!(
@@ -1930,11 +1993,11 @@ fn seed_control_from_raw_value(
         }
         FieldControl::Number { raw } => match raw_value {
             Value::Number(n) => {
-                *raw = n.to_string();
+                raw.set_text(n.to_string());
                 Ok(())
             }
             Value::String(s) if s.trim().parse::<f64>().is_ok_and(f64::is_finite) => {
-                *raw = s.trim().to_string();
+                raw.set_text(s.trim());
                 Ok(())
             }
             _ => Err(format!(
@@ -1944,7 +2007,7 @@ fn seed_control_from_raw_value(
         },
         FieldControl::Date { raw, .. } => {
             if let Some(s) = raw_value.as_str() {
-                *raw = s.to_string();
+                raw.set_text(s);
                 Ok(())
             } else {
                 Err(format!(
@@ -2542,13 +2605,18 @@ fn render_field_control(
         FieldControl::MultiSelect(multi) => {
             let mut lines: Vec<Line<'_>> = Vec::new();
             let filter_prompt = if multi.filtering {
-                let text = format!("/ {}█", multi.filter);
-                Line::from(Span::styled(
-                    truncate_tail_to_width(&text, width),
+                let mut spans = vec![Span::styled("/ ", theme.accent)];
+                let (input_spans, _) = text_input_spans(
+                    &multi.filter,
+                    width.saturating_sub(2),
                     theme.accent,
-                ))
+                    theme.accent,
+                    theme.accent,
+                );
+                spans.extend(input_spans);
+                Line::from(spans)
             } else if !multi.filter.is_empty() {
-                let text = format!("/ {}", multi.filter);
+                let text = format!("/ {}", multi.filter.as_str());
                 Line::from(Span::styled(truncate_to_width(&text, width), theme.text))
             } else if multi.free_entry {
                 Line::from(Span::styled(
@@ -2616,19 +2684,22 @@ fn render_field_control(
         }
         FieldControl::SingleSelect(sel) => {
             let mut lines: Vec<Line<'_>> = Vec::new();
-            if sel.filtering || !sel.filter.is_empty() {
-                let text = if sel.filtering {
-                    format!("/ {}█", sel.filter)
-                } else {
-                    format!("/ {}", sel.filter)
-                };
+            if sel.filtering {
+                let mut spans = vec![Span::styled("/ ", theme.accent)];
+                let (input_spans, _) = text_input_spans(
+                    &sel.filter,
+                    width.saturating_sub(2),
+                    theme.accent,
+                    theme.accent,
+                    theme.accent,
+                );
+                spans.extend(input_spans);
+                lines.push(Line::from(spans));
+            } else if !sel.filter.is_empty() {
+                let text = format!("/ {}", sel.filter.as_str());
                 lines.push(Line::from(Span::styled(
-                    truncate_tail_to_width(&text, width),
-                    if sel.filtering {
-                        theme.accent
-                    } else {
-                        theme.muted
-                    },
+                    truncate_to_width(&text, width),
+                    theme.muted,
                 )));
             }
 
@@ -2751,17 +2822,30 @@ fn render_field_control(
         }
         FieldControl::UserPicker(picker) => {
             let mut lines: Vec<Line<'_>> = Vec::new();
-            let search_line = if focused {
-                format!("@ {}█", picker.query)
+            if focused {
+                let mut spans = vec![Span::styled("@ ", theme.accent)];
+                let (input_spans, _) = text_input_spans(
+                    &picker.query,
+                    width.saturating_sub(2),
+                    theme.accent,
+                    theme.accent,
+                    theme.accent,
+                );
+                spans.extend(input_spans);
+                lines.push(Line::from(spans));
             } else if let Some(user) = &picker.selected {
-                format!("Selected: {} (@{})", user.display_name, user.short_handle())
+                let search_line =
+                    format!("Selected: {} (@{})", user.display_name, user.short_handle());
+                lines.push(Line::from(Span::styled(
+                    truncate_to_width(&search_line, width),
+                    theme.text,
+                )));
             } else {
-                "Type to search assignable users…".to_string()
-            };
-            lines.push(Line::from(Span::styled(
-                truncate_tail_to_width(&search_line, width),
-                if focused { theme.accent } else { theme.text },
-            )));
+                lines.push(Line::from(Span::styled(
+                    truncate_to_width("Type to search assignable users…", width),
+                    theme.text,
+                )));
+            }
 
             if let Some(user) = &picker.selected
                 && focused
@@ -2863,24 +2947,25 @@ fn render_field_control(
 fn render_single_line_input(
     frame: &mut Frame<'_>,
     inner: Rect,
-    value: &str,
+    input: &TextInput,
     placeholder: &str,
     focused: bool,
     theme: &Theme,
 ) {
     let width = usize::from(inner.width);
-    let line = if value.is_empty() && !focused {
+    let line = if input.is_empty() && !focused {
         Line::from(Span::styled(
             truncate_to_width(placeholder, width),
             theme.muted,
         ))
     } else if focused {
+        let (spans, _) = text_input_spans(input, width, theme.text, theme.text, theme.text);
+        Line::from(spans)
+    } else {
         Line::from(Span::styled(
-            truncate_tail_to_width(&format!("{value}█"), width),
+            truncate_to_width(input.as_str(), width),
             theme.text,
         ))
-    } else {
-        Line::from(Span::styled(truncate_to_width(value, width), theme.text))
     };
     frame.render_widget(Paragraph::new(line), inner);
 }
@@ -3070,13 +3155,16 @@ fn render_transition_picker(
             Span::styled("█", theme.accent),
         ])
     } else {
-        Line::from(vec![
-            Span::styled("/ ", theme.accent),
-            Span::styled(
-                truncate_tail_to_width(&format!("{}█", picker.query), width.saturating_sub(2)),
-                theme.text,
-            ),
-        ])
+        let mut spans = vec![Span::styled("/ ", theme.accent)];
+        let (input_spans, _) = text_input_spans(
+            &picker.query,
+            width.saturating_sub(2),
+            theme.text,
+            theme.text,
+            theme.text,
+        );
+        spans.extend(input_spans);
+        Line::from(spans)
     };
     frame.render_widget(Paragraph::new(filter_line), sections[3]);
 
@@ -3588,13 +3676,16 @@ fn render_field_picker(
             Span::styled("█", theme.accent),
         ])
     } else {
-        Line::from(vec![
-            Span::styled("/ ", theme.accent),
-            Span::styled(
-                truncate_tail_to_width(&format!("{}█", picker.query), width.saturating_sub(2)),
-                theme.text,
-            ),
-        ])
+        let mut spans = vec![Span::styled("/ ", theme.accent)];
+        let (input_spans, _) = text_input_spans(
+            &picker.query,
+            width.saturating_sub(2),
+            theme.text,
+            theme.text,
+            theme.text,
+        );
+        spans.extend(input_spans);
+        Line::from(spans)
     };
     frame.render_widget(Paragraph::new(filter_line), sections[3]);
 
@@ -4059,24 +4150,27 @@ pub fn render_create_issue_overlay(
 fn render_create_project_step(
     frame: &mut Frame<'_>,
     area: Rect,
-    project_input: &str,
+    project_input: &TextInput,
     error: Option<&str>,
     theme: &Theme,
 ) {
     let width = usize::from(area.width);
+    let mut project_spans = vec![Span::styled("Project:  ", theme.muted)];
+    let (input_spans, _) = text_input_spans(
+        project_input,
+        width.saturating_sub(10),
+        theme.accent,
+        theme.accent,
+        theme.accent,
+    );
+    project_spans.extend(input_spans);
     let mut lines = vec![
         Line::from(Span::styled(
             "Enter target Jira project key (e.g. PROJ):",
             theme.text.add_modifier(Modifier::BOLD),
         )),
         Line::raw(""),
-        Line::from(vec![
-            Span::styled("Project:  ", theme.muted),
-            Span::styled(
-                truncate_tail_to_width(&format!("{project_input}█"), width.saturating_sub(10)),
-                theme.accent,
-            ),
-        ]),
+        Line::from(project_spans),
     ];
     if let Some(err) = error {
         lines.push(Line::raw(""));
@@ -4169,13 +4263,16 @@ fn render_create_issue_type_picker(
             Span::styled("█", theme.accent),
         ])
     } else {
-        Line::from(vec![
-            Span::styled("/ ", theme.accent),
-            Span::styled(
-                truncate_tail_to_width(&format!("{}█", picker.query), width.saturating_sub(2)),
-                theme.text,
-            ),
-        ])
+        let mut spans = vec![Span::styled("/ ", theme.accent)];
+        let (input_spans, _) = text_input_spans(
+            &picker.query,
+            width.saturating_sub(2),
+            theme.text,
+            theme.text,
+            theme.text,
+        );
+        spans.extend(input_spans);
+        Line::from(spans)
     };
     frame.render_widget(Paragraph::new(filter_line), sections[3]);
 
@@ -4642,10 +4739,10 @@ mod tests {
 
         // Fill invalid number and invalid date to verify format errors.
         if let FieldControl::Number { raw } = &mut form.fields[2].control {
-            *raw = "not-a-number".to_string();
+            raw.set_text("not-a-number");
         }
         if let FieldControl::Date { raw, .. } = &mut form.fields[3].control {
-            *raw = "2026-02-30".to_string();
+            raw.set_text("2026-02-30");
         }
         assert!(!form.validate());
         assert_eq!(
@@ -4668,10 +4765,10 @@ mod tests {
             s.selected = Some(0);
         }
         if let FieldControl::Number { raw } = &mut form.fields[2].control {
-            *raw = "5".to_string();
+            raw.set_text("5");
         }
         if let FieldControl::Date { raw, .. } = &mut form.fields[3].control {
-            *raw = "2026-12-22".to_string();
+            raw.set_text("2026-12-22");
         }
         if let FieldControl::UserPicker(u) = &mut form.fields[4].control {
             u.selected = Some(User {
@@ -4682,7 +4779,7 @@ mod tests {
             });
         }
         if let FieldControl::MultiSelect(m) = &mut form.fields[5].control {
-            m.filter = "staging-ready".to_string();
+            m.filter.set_text("staging-ready");
             m.add_free_entry_tag();
         }
 
@@ -4969,7 +5066,7 @@ mod tests {
 
         // Typing a parent key in the manual parent field serializes as `{ "key": "PROJ-1042" }`.
         if let FieldControl::Text { value } = &mut form.fields[2].control {
-            *value = "proj-1042".to_string();
+            value.set_text("proj-1042");
         }
         let payload = form.build_fields_payload(DeploymentType::Cloud);
         assert_eq!(payload["parent"], json!({ "key": "PROJ-1042" }));

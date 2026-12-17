@@ -11,7 +11,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use color_eyre::eyre::{Result, WrapErr};
 use crossterm::cursor::{Hide, Show};
 use crossterm::event::{
-    Event, EventStream, KeyEventKind, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    DisableBracketedPaste, EnableBracketedPaste, Event, EventStream, KeyEventKind,
+    PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use crossterm::execute;
 use crossterm::terminal::{
@@ -74,6 +75,21 @@ pub fn init_logging(log_level: &str) -> Result<WorkerGuard> {
 /// so flags are popped on every exit path and never left enabled in the user's shell.
 static KEYBOARD_ENHANCEMENT_PUSHED: AtomicBool = AtomicBool::new(false);
 
+/// Tracks whether terminal bracketed paste mode (`CSI ? 2004 h`) is currently enabled.
+static BRACKETED_PASTE_ENABLED: AtomicBool = AtomicBool::new(false);
+
+fn enable_bracketed_paste_mode() -> io::Result<()> {
+    execute!(io::stdout(), EnableBracketedPaste)?;
+    BRACKETED_PASTE_ENABLED.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+fn disable_bracketed_paste_if_active() {
+    if BRACKETED_PASTE_ENABLED.swap(false, Ordering::SeqCst) {
+        let _ = execute!(io::stdout(), DisableBracketedPaste);
+    }
+}
+
 fn push_keyboard_enhancement_flags() -> io::Result<()> {
     execute!(
         io::stdout(),
@@ -89,8 +105,9 @@ fn pop_keyboard_enhancement_flags_if_active() {
     }
 }
 
-/// Restores keyboard enhancement flags, alternate screen, cursor visibility, and terminal raw mode.
+/// Restores bracketed paste, keyboard enhancement flags, alternate screen, cursor visibility, and raw mode.
 pub fn restore_terminal() {
+    disable_bracketed_paste_if_active();
     pop_keyboard_enhancement_flags_if_active();
     let _ = execute!(io::stdout(), LeaveAlternateScreen, Show);
     let _ = disable_raw_mode();
@@ -141,6 +158,15 @@ impl TerminalGuard {
             }
         }
     }
+    /// Enables terminal bracketed paste mode on the alternate screen, logging on failure.
+    fn enable_bracketed_paste(&mut self) {
+        if let Err(err) = enable_bracketed_paste_mode() {
+            tracing::warn!(
+                error = %err,
+                "failed to enable bracketed paste mode; continuing without bracketed paste"
+            );
+        }
+    }
 }
 
 impl Drop for TerminalGuard {
@@ -148,6 +174,7 @@ impl Drop for TerminalGuard {
         if self.in_alt_screen {
             restore_terminal();
         } else {
+            disable_bracketed_paste_if_active();
             pop_keyboard_enhancement_flags_if_active();
             let _ = execute!(io::stdout(), Show);
             let _ = disable_raw_mode();
@@ -206,6 +233,7 @@ pub async fn run_tui_with_cache(
     } else {
         false
     };
+    guard.enable_bracketed_paste();
     app.keyboard_enhanced = keyboard_enhanced;
     app.show_cmd_p_hint = cfg!(target_os = "macos") && keyboard_enhanced;
 
@@ -251,6 +279,21 @@ pub async fn run_tui_with_cache(
                 match maybe_event {
                     Some(Ok(Event::Key(key))) if key.kind == KeyEventKind::Press => {
                         let effects = update(&mut app, Msg::Key(key));
+                        let (editor_req, async_effects) = split_editor_effects(effects);
+                        pending_editor = editor_req;
+                        spawn_effects(
+                            async_effects,
+                            &app,
+                            &backend,
+                            &disk_cache,
+                            &cache,
+                            &user_search_seqs,
+                            &tx,
+                        );
+                        needs_redraw = true;
+                    }
+                    Some(Ok(Event::Paste(text))) => {
+                        let effects = update(&mut app, Msg::Paste(text));
                         let (editor_req, async_effects) = split_editor_effects(effects);
                         pending_editor = editor_req;
                         spawn_effects(
@@ -1004,6 +1047,10 @@ struct LiveSuspendOps<'a> {
 }
 
 impl TerminalSuspendOps for LiveSuspendOps<'_> {
+    fn disable_bracketed_paste(&mut self) {
+        disable_bracketed_paste_if_active();
+    }
+
     fn pop_keyboard_enhancement(&mut self) {
         pop_keyboard_enhancement_flags_if_active();
     }
@@ -1035,6 +1082,15 @@ impl TerminalSuspendOps for LiveSuspendOps<'_> {
                 "failed to re-push keyboard enhancement flags after $EDITOR"
             );
             self.repush_ok = false;
+        }
+    }
+
+    fn enable_bracketed_paste(&mut self) {
+        if let Err(err) = enable_bracketed_paste_mode() {
+            tracing::warn!(
+                error = %err,
+                "failed to re-enable bracketed paste mode after $EDITOR"
+            );
         }
     }
 

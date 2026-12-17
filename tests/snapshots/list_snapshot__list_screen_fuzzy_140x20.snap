@@ -6,7 +6,7 @@ expression: rendered
   1 My issues (6)    2 In progress (4)    ● 3 Current sprint (12)
   JQL: project = PROJ AND sprint in openSprints() ORDER BY updated DESC                                    Press 1-3 switch filter · J edit
 ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
-│ / Quick fuzzy filter: staging█                                                                         2/4 in Current sprint · Esc clear │
+│ / Quick fuzzy filter: staging█                                                              2/4 in Current sprint · ←/→ move · Esc clear │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭ Issues · Current sprint (4/12) ───────────────────────────────────────────────────────────────────────────────── Enter open · : commands ╮
 │   KEY         TYPE     STATUS             PRI     SUMMARY                                                ASSIGNEE   MEDIA        UPDATED │
@@ -21,4 +21,4 @@ expression: rendered
 │                                                                                                                                          │
 │  Row 1 of 2  │  Scroll down for more                                                                                                     │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
- Type fuzzy filter  ↑/↓ select  Enter apply  Esc clear                                                                    [PAGE: LIST]  1/2
+ Type fuzzy filter  ↑/↓ select  Enter apply  Esc clear  ←/→ cursor  Alt+←/→ word  Ctrl+U/K cut                            [PAGE: LIST]  1/2

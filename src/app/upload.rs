@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use directories::UserDirs;
 
-use crate::app::keymap::has_non_text_modifier;
+use crate::app::input::TextInput;
 
 /// Maximum number of path completion candidates shown in the upload modal.
 const MAX_PATH_CANDIDATES: usize = 50;
@@ -66,7 +66,7 @@ pub struct UploadAttachmentOverlay {
     /// Working directory used to resolve relative paths.
     pub base_dir: PathBuf,
     /// Current path text typed by the user.
-    pub input: String,
+    pub input: TextInput,
     /// Matching filesystem completion candidates for `input`.
     pub candidates: Vec<PathCandidate>,
     /// Highlighted candidate row inside `candidates`.
@@ -97,7 +97,7 @@ impl UploadAttachmentOverlay {
             seq,
             issue_key,
             base_dir,
-            input: initial_input,
+            input: TextInput::new(initial_input),
             candidates: Vec::new(),
             selected: 0,
             selection_touched: false,
@@ -109,7 +109,7 @@ impl UploadAttachmentOverlay {
 
     /// Recomputes filesystem completion candidates for the current `input`.
     pub fn refresh_candidates(&mut self) {
-        self.candidates = complete_path_candidates(&self.input, &self.base_dir);
+        self.candidates = complete_path_candidates(self.input.as_str(), &self.base_dir);
         self.selection_touched = false;
         if self.candidates.is_empty() {
             self.selected = 0;
@@ -145,23 +145,34 @@ impl UploadAttachmentOverlay {
                     .as_slice(),
             );
             if lcp.len() > self.input.len() {
-                self.input = lcp;
+                self.input.set_text(lcp);
                 self.refresh_candidates();
                 return true;
             }
         }
 
         if let Some(chosen) = self.candidates.get(self.selected).cloned() {
-            self.input = chosen.insert_text;
+            self.input.set_text(chosen.insert_text);
             self.refresh_candidates();
             return true;
         }
         false
     }
 
+    /// Handles a bracketed paste event inside the upload path input.
+    pub fn handle_paste(&mut self, text: &str) {
+        if self.input.paste(text) {
+            self.error = None;
+            self.refresh_candidates();
+        }
+    }
+
     /// Handles a key event while the upload modal is focused.
     pub fn handle_key(&mut self, key: KeyEvent) -> UploadKeyOutcome {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key
+            .modifiers
+            .intersects(KeyModifiers::ALT | KeyModifiers::META);
 
         match key.code {
             KeyCode::Esc => UploadKeyOutcome::Close,
@@ -173,11 +184,11 @@ impl UploadAttachmentOverlay {
                 self.move_selection(1);
                 UploadKeyOutcome::Consumed
             }
-            KeyCode::Char('p' | 'k') if ctrl => {
+            KeyCode::Char('p' | 'P' | 'k' | 'K') if ctrl && !alt => {
                 self.move_selection(-1);
                 UploadKeyOutcome::Consumed
             }
-            KeyCode::Char('n' | 'j') if ctrl => {
+            KeyCode::Char('n' | 'N' | 'j' | 'J') if ctrl && !alt => {
                 self.move_selection(1);
                 UploadKeyOutcome::Consumed
             }
@@ -186,31 +197,20 @@ impl UploadAttachmentOverlay {
                 UploadKeyOutcome::Consumed
             }
             KeyCode::Enter => self.handle_submit(),
-            KeyCode::Backspace => {
-                self.input.pop();
-                self.error = None;
-                self.refresh_candidates();
+            KeyCode::Char('w' | 'W') if ctrl && !alt => {
+                if self.input.delete_path_segment_back() {
+                    self.error = None;
+                    self.refresh_candidates();
+                }
                 UploadKeyOutcome::Consumed
             }
-            KeyCode::Char('u') if ctrl => {
-                self.input.clear();
-                self.error = None;
-                self.refresh_candidates();
+            _ => {
+                if self.input.handle_key(key).changed() {
+                    self.error = None;
+                    self.refresh_candidates();
+                }
                 UploadKeyOutcome::Consumed
             }
-            KeyCode::Char('w') if ctrl => {
-                delete_last_path_segment(&mut self.input);
-                self.error = None;
-                self.refresh_candidates();
-                UploadKeyOutcome::Consumed
-            }
-            KeyCode::Char(c) if !has_non_text_modifier(key.modifiers) => {
-                self.input.push(c);
-                self.error = None;
-                self.refresh_candidates();
-                UploadKeyOutcome::Consumed
-            }
-            _ => UploadKeyOutcome::Consumed,
         }
     }
 
@@ -218,7 +218,7 @@ impl UploadAttachmentOverlay {
         let trimmed = self.input.trim();
         if trimmed.is_empty() {
             if let Some(chosen) = self.candidates.get(self.selected).cloned() {
-                self.input = chosen.insert_text;
+                self.input.set_text(chosen.insert_text);
                 self.error = None;
                 if chosen.is_dir {
                     self.refresh_candidates();
@@ -233,9 +233,9 @@ impl UploadAttachmentOverlay {
         // If the user explicitly moved selection onto a candidate, apply it on Enter.
         if self.selection_touched
             && let Some(chosen) = self.candidates.get(self.selected).cloned()
-            && chosen.insert_text != self.input
+            && chosen.insert_text != self.input.as_str()
         {
-            self.input = chosen.insert_text;
+            self.input.set_text(chosen.insert_text);
             self.error = None;
             if chosen.is_dir {
                 self.refresh_candidates();
@@ -248,19 +248,19 @@ impl UploadAttachmentOverlay {
     }
 
     fn validate_and_submit_current_input(&mut self) -> UploadKeyOutcome {
-        let Some(resolved) = resolve_local_path(&self.input, &self.base_dir) else {
+        let Some(resolved) = resolve_local_path(self.input.as_str(), &self.base_dir) else {
             self.error = Some("Enter a valid local file path.".to_string());
             return UploadKeyOutcome::Consumed;
         };
 
         match fs::metadata(&resolved) {
             Ok(meta) if meta.is_dir() => {
-                let unquoted = unquote_input_path(&self.input);
+                let unquoted = unquote_input_path(self.input.as_str());
                 let mut dir_text = unquoted;
                 if !dir_text.ends_with('/') && !dir_text.ends_with('\\') {
                     dir_text.push('/');
                 }
-                self.input = dir_text;
+                self.input.set_text(dir_text);
                 self.error = None;
                 self.refresh_candidates();
                 UploadKeyOutcome::Consumed
@@ -474,17 +474,6 @@ fn longest_common_prefix(items: &[&str]) -> String {
     prefix.into_iter().collect()
 }
 
-fn delete_last_path_segment(input: &mut String) {
-    while input.ends_with('/') || input.ends_with('\\') {
-        input.pop();
-    }
-    if let Some(pos) = input.rfind(['/', '\\']) {
-        input.truncate(pos + 1);
-    } else {
-        input.clear();
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -585,7 +574,9 @@ mod tests {
         );
 
         // Quoted drag-and-drop path submits cleanly.
-        overlay.input = format!("'{}'", root.join("trace.har").display());
+        overlay
+            .input
+            .set_text(format!("'{}'", root.join("trace.har").display()));
         let outcome = overlay.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert!(matches!(
             outcome,

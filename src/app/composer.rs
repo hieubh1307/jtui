@@ -381,6 +381,19 @@ impl ComposerOverlay {
         self.error = None;
     }
 
+    /// Inserts bracketed-pasted text at the cursor when actively writing (never triggering shortcuts).
+    pub fn handle_paste(&mut self, text: &str) {
+        if self.submitting
+            || self.unpreservable_error.is_some()
+            || self.confirm_delete.is_some()
+            || self.confirm_discard
+            || self.mode != ComposerMode::Write
+        {
+            return;
+        }
+        self.insert_text_at_cursor(text);
+    }
+
     /// Returns `true` when the current buffer differs from `initial_text` and has unsaved edits.
     #[must_use]
     pub fn is_dirty(&self) -> bool {

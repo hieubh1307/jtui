@@ -4,6 +4,7 @@ use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config as MatcherConfig, Matcher, Utf32Str};
 
 use crate::app::composer::ComposerOverlay;
+use crate::app::input::TextInput;
 use crate::app::keymap::KeyContext;
 use crate::app::palette::PaletteOverlay;
 use crate::app::upload::UploadAttachmentOverlay;
@@ -86,7 +87,7 @@ pub enum Overlay {
 #[derive(Debug, Clone, Default)]
 pub struct TransitionPickerState {
     /// Active fuzzy filter text typed by the user.
-    pub query: String,
+    pub query: TextInput,
     /// Indices into `TransitionOverlay::transitions` matching `query`.
     pub filtered_indices: Vec<usize>,
     /// Currently highlighted row index inside `filtered_indices`.
@@ -100,7 +101,7 @@ impl TransitionPickerState {
     #[must_use]
     pub fn new(transitions: &[Transition], initial_query: String) -> Self {
         let mut state = Self {
-            query: initial_query,
+            query: TextInput::new(initial_query),
             filtered_indices: Vec::new(),
             selected: 0,
             error: None,
@@ -111,7 +112,7 @@ impl TransitionPickerState {
 
     /// Recomputes `filtered_indices` against `query` using `nucleo-matcher`.
     pub fn recompute_fuzzy(&mut self, transitions: &[Transition]) {
-        self.filtered_indices = match_transitions(transitions, &self.query);
+        self.filtered_indices = match_transitions(transitions, self.query.as_str());
         if self.filtered_indices.is_empty() {
             self.selected = 0;
         } else {
@@ -294,7 +295,7 @@ pub fn match_transitions(transitions: &[Transition], raw_query: &str) -> Vec<usi
 #[derive(Debug, Clone, Default)]
 pub struct FieldPickerState {
     /// Active fuzzy filter text typed by the user.
-    pub query: String,
+    pub query: TextInput,
     /// Indices into `EditFieldOverlay::fields` matching `query`.
     pub filtered_indices: Vec<usize>,
     /// Currently highlighted row index inside `filtered_indices`.
@@ -308,7 +309,7 @@ impl FieldPickerState {
     #[must_use]
     pub fn new(fields: &[FieldMeta], initial_query: String) -> Self {
         let mut state = Self {
-            query: initial_query,
+            query: TextInput::new(initial_query),
             filtered_indices: Vec::new(),
             selected: 0,
             error: None,
@@ -319,7 +320,7 @@ impl FieldPickerState {
 
     /// Recomputes `filtered_indices` against `query` using `nucleo-matcher`.
     pub fn recompute_fuzzy(&mut self, fields: &[FieldMeta]) {
-        self.filtered_indices = match_editable_fields(fields, &self.query);
+        self.filtered_indices = match_editable_fields(fields, self.query.as_str());
         if self.filtered_indices.is_empty() {
             self.selected = 0;
         } else {
@@ -580,7 +581,7 @@ impl CreatePickerItem {
 #[derive(Debug, Clone, Default)]
 pub struct CreateIssueTypePickerState {
     /// Active fuzzy filter text typed by the user.
-    pub query: String,
+    pub query: TextInput,
     /// Ordered candidate templates and issue types.
     pub items: Vec<CreatePickerItem>,
     /// Indices into `items` matching `query`.
@@ -643,7 +644,7 @@ impl CreateIssueTypePickerState {
         }
 
         let mut state = Self {
-            query: initial_query,
+            query: TextInput::new(initial_query),
             items,
             filtered_indices: Vec::new(),
             selected: 0,
@@ -655,7 +656,7 @@ impl CreateIssueTypePickerState {
 
     /// Recomputes `filtered_indices` against `query` using `nucleo-matcher`.
     pub fn recompute_fuzzy(&mut self) {
-        self.filtered_indices = match_create_picker_items(&self.items, &self.query);
+        self.filtered_indices = match_create_picker_items(&self.items, self.query.as_str());
         if self.filtered_indices.is_empty() {
             self.selected = 0;
         } else {
@@ -687,7 +688,7 @@ pub enum CreateIssueStep {
     /// Prompting for a Jira project key when no default project is available.
     EnterProject {
         /// Editable project key buffer.
-        project_input: String,
+        project_input: TextInput,
         /// Optional validation error message.
         error: Option<String>,
     },
@@ -795,7 +796,7 @@ impl CreateIssueOverlay {
             target_hint,
             issue_types: Vec::new(),
             step: CreateIssueStep::EnterProject {
-                project_input: initial_project,
+                project_input: TextInput::new(initial_project),
                 error: None,
             },
             submitting: false,
@@ -901,7 +902,7 @@ pub fn match_create_picker_items(items: &[CreatePickerItem], raw_query: &str) ->
 #[derive(Debug, Clone, Default)]
 pub struct BoardPickerState {
     /// Active fuzzy filter text typed by the user.
-    pub query: String,
+    pub query: TextInput,
     /// Indices into `BoardPickerOverlay::boards` matching `query`.
     pub filtered_indices: Vec<usize>,
     /// Currently highlighted row index inside `filtered_indices`.
@@ -913,7 +914,7 @@ impl BoardPickerState {
     #[must_use]
     pub fn new(boards: &[Board], initial_query: String) -> Self {
         let mut state = Self {
-            query: initial_query,
+            query: TextInput::new(initial_query),
             filtered_indices: Vec::new(),
             selected: 0,
         };
@@ -923,7 +924,7 @@ impl BoardPickerState {
 
     /// Recomputes `filtered_indices` against `query` using `nucleo-matcher`.
     pub fn recompute_fuzzy(&mut self, boards: &[Board]) {
-        self.filtered_indices = match_boards(boards, &self.query);
+        self.filtered_indices = match_boards(boards, self.query.as_str());
         if self.filtered_indices.is_empty() {
             self.selected = 0;
         } else {
@@ -1026,7 +1027,7 @@ pub struct LinkPickerOverlay {
     /// Extracted links in reading order, deduplicated by resolved URL.
     pub links: Vec<ExtractedLink>,
     /// Active fuzzy filter text typed by the user.
-    pub query: String,
+    pub query: TextInput,
     /// Indices into `links` matching `query` ordered by fuzzy relevance (or reading order when empty).
     pub filtered_indices: Vec<usize>,
     /// Currently highlighted row index inside `filtered_indices`.
@@ -1042,7 +1043,7 @@ impl LinkPickerOverlay {
             issue_key,
             issue_summary,
             links,
-            query: String::new(),
+            query: TextInput::empty(),
             filtered_indices,
             selected: 0,
         }
@@ -1050,7 +1051,7 @@ impl LinkPickerOverlay {
 
     /// Recomputes `filtered_indices` against `query`, resetting selection to the top match.
     pub fn recompute_fuzzy(&mut self) {
-        self.filtered_indices = match_links(&self.links, &self.query);
+        self.filtered_indices = match_links(&self.links, self.query.as_str());
         self.selected = 0;
     }
 
@@ -1059,7 +1060,7 @@ impl LinkPickerOverlay {
     pub fn refresh_links(&mut self, new_links: Vec<ExtractedLink>) {
         let prev_url = self.selected_link().map(|link| link.url.clone());
         self.links = new_links;
-        self.filtered_indices = match_links(&self.links, &self.query);
+        self.filtered_indices = match_links(&self.links, self.query.as_str());
 
         if self.filtered_indices.is_empty() {
             self.selected = 0;

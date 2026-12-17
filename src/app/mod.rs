@@ -4,6 +4,7 @@ pub mod board;
 pub mod composer;
 pub mod detail;
 pub mod image_viewer;
+pub mod input;
 pub mod keymap;
 pub mod media_state;
 pub mod overlay;
@@ -30,6 +31,7 @@ pub use crate::app::composer::{
 };
 pub use crate::app::detail::{DetailState, DetailTab, LinkNavItem};
 pub use crate::app::image_viewer::{ImageViewerState, ZoomMode};
+pub use crate::app::input::{InputKeyOutcome, InputWindow, TextInput, sanitize_single_line_paste};
 pub use crate::app::keymap::{
     Action, HelpRow, HelpSection, KeyContext, Keymap, KeymapOverrideError, has_non_text_modifier,
     normalize_key_event,
@@ -159,6 +161,15 @@ pub struct PreviousFilterState {
     pub active_jql: String,
 }
 
+/// Snapshot of the active list filter/JQL restored if a newly submitted custom JQL is rejected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PendingJqlRollback {
+    active_filter: Option<usize>,
+    active_jql: String,
+    mine_filter_active: bool,
+    previous_before_mine: Option<PreviousFilterState>,
+}
+
 /// State backing the issue list screen.
 #[derive(Debug, Clone)]
 pub struct ListState {
@@ -179,9 +190,15 @@ pub struct ListState {
     /// Currently executed JQL query string.
     pub active_jql: String,
     /// Editable draft JQL buffer used while `input_mode == ListInputMode::JqlEdit`.
-    pub jql_draft: String,
+    pub jql_draft: TextInput,
+    /// Rejected custom JQL query retained after Jira rejects a search so pressing `J` reopens it.
+    pub rejected_jql_draft: Option<String>,
+    /// Raw JQL string currently in flight from an explicit `J` / `:jql` submission.
+    pending_jql_raw: Option<String>,
+    /// Prior working filter/JQL to restore if the in-flight custom JQL is rejected by Jira.
+    pending_jql_rollback: Option<PendingJqlRollback>,
     /// Local fuzzy filter query string used with `nucleo-matcher`.
-    pub fuzzy_query: String,
+    pub fuzzy_query: TextInput,
     /// Current keyboard input mode on the list screen.
     pub input_mode: ListInputMode,
     /// Loaded issues for the current JQL query.
@@ -238,8 +255,11 @@ impl ListState {
             mine_filter_count: None,
             previous_before_mine: None,
             active_jql,
-            jql_draft: String::new(),
-            fuzzy_query: String::new(),
+            jql_draft: TextInput::empty(),
+            rejected_jql_draft: None,
+            pending_jql_raw: None,
+            pending_jql_rollback: None,
+            fuzzy_query: TextInput::empty(),
             input_mode: ListInputMode::Normal,
             issues: Vec::new(),
             filtered_indices: Vec::new(),
@@ -671,6 +691,9 @@ impl App {
                 .position(|f| normalize_jql_key(&f.jql) == target_norm);
         }
         self.list.fuzzy_query.clear();
+        self.list.rejected_jql_draft = None;
+        self.list.pending_jql_raw = None;
+        self.list.pending_jql_rollback = None;
         self.apply_cached_search_for_active_jql();
         vec![start_fresh_search(&mut self.list)]
     }
@@ -1752,6 +1775,15 @@ impl App {
             PaletteCommand::Jql(Some(query)) => {
                 self.screens.truncate(1);
                 self.list.input_mode = ListInputMode::Normal;
+                let rollback = PendingJqlRollback {
+                    active_filter: self.list.active_filter,
+                    active_jql: self.list.active_jql.clone(),
+                    mine_filter_active: self.list.mine_filter_active,
+                    previous_before_mine: self.list.previous_before_mine.clone(),
+                };
+                self.list.pending_jql_rollback = Some(rollback);
+                self.list.pending_jql_raw = Some(query.clone());
+                self.list.rejected_jql_draft = None;
                 self.list.mine_filter_active = false;
                 self.list.previous_before_mine = None;
                 self.list.active_jql = query;
@@ -1766,7 +1798,12 @@ impl App {
             }
             PaletteCommand::Jql(None) => {
                 self.screens.truncate(1);
-                self.list.jql_draft = self.list.active_jql.clone();
+                let initial = self
+                    .list
+                    .rejected_jql_draft
+                    .clone()
+                    .unwrap_or_else(|| self.list.active_jql.clone());
+                self.list.jql_draft = TextInput::new(initial);
                 self.list.input_mode = ListInputMode::JqlEdit;
                 Vec::new()
             }
@@ -1782,6 +1819,9 @@ impl App {
                 self.list.input_mode = ListInputMode::Normal;
                 self.list.mine_filter_active = false;
                 self.list.previous_before_mine = None;
+                self.list.rejected_jql_draft = None;
+                self.list.pending_jql_raw = None;
+                self.list.pending_jql_rollback = None;
                 self.list.active_filter = Some(idx);
                 self.list.active_jql = self.list.filters[idx].jql.clone();
                 self.list.fuzzy_query.clear();
@@ -1916,6 +1956,8 @@ impl App {
 pub enum Msg {
     /// Terminal key press event.
     Key(KeyEvent),
+    /// Terminal bracketed paste event (inserts at cursor in active text inputs, never triggers shortcuts).
+    Paste(String),
     /// Terminal resize notification.
     Resize(u16, u16),
     /// Periodic wall-clock update for relative timestamps and toast auto-expiry.
@@ -2567,6 +2609,9 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Effect> {
                     app.mark_online();
                     app.list.from_cache = false;
                     app.list.last_error = None;
+                    app.list.rejected_jql_draft = None;
+                    app.list.pending_jql_raw = None;
+                    app.list.pending_jql_rollback = None;
 
                     // Keep cached full issues fresh when search reveals a newer updated timestamp.
                     for summary in &page.issues {
@@ -2636,7 +2681,20 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Effect> {
                 }
                 Err(err) => {
                     app.list.last_error = Some(err.clone());
-                    if is_likely_network_error(&err) {
+                    let is_net = is_likely_network_error(&err);
+                    if let Some(rejected) = app.list.pending_jql_raw.take() {
+                        app.list.rejected_jql_draft = Some(rejected.clone());
+                        app.list.jql_draft = TextInput::new(rejected);
+                        if !is_net && let Some(prev) = app.list.pending_jql_rollback.take() {
+                            app.list.active_filter = prev.active_filter;
+                            app.list.active_jql = prev.active_jql;
+                            app.list.mine_filter_active = prev.mine_filter_active;
+                            app.list.previous_before_mine = prev.previous_before_mine;
+                        } else {
+                            app.list.pending_jql_rollback = None;
+                        }
+                    }
+                    if is_net {
                         app.mark_offline(&err);
                         if app.list.issues.is_empty() {
                             app.set_toast(Toast {
@@ -2995,7 +3053,156 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Effect> {
             result,
         } => handle_board_issues_loaded(app, seq, board_id, append, result),
         Msg::Key(key) => handle_key(app, key),
+        Msg::Paste(text) => handle_paste(app, &text),
     }
+}
+
+fn handle_paste(app: &mut App, text: &str) -> Vec<Effect> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+
+    if let Some(overlay) = app.overlay.as_mut() {
+        let mut user_search: Option<(String, String, String, u64)> = None;
+        match overlay {
+            Overlay::Palette(palette) => {
+                if palette.query.paste(text) {
+                    palette.error = None;
+                    palette.recompute_fuzzy();
+                }
+            }
+            Overlay::Transition(tr) => match &mut tr.step {
+                TransitionStep::PickTransition(picker) => {
+                    if picker.query.paste(text) {
+                        picker.recompute_fuzzy(&tr.transitions);
+                    }
+                }
+                TransitionStep::Form { form, .. } => {
+                    if let FormKeyOutcome::SearchUsers {
+                        field_key,
+                        query,
+                        seq,
+                    } = form.handle_paste(text)
+                    {
+                        user_search = Some((field_key, tr.issue_key.clone(), query, seq));
+                    }
+                }
+                TransitionStep::Loading | TransitionStep::LoadError(_) => {}
+            },
+            Overlay::EditField(ef) => match &mut ef.step {
+                EditFieldStep::PickField(picker) => {
+                    if picker.query.paste(text) {
+                        picker.recompute_fuzzy(&ef.fields);
+                    }
+                }
+                EditFieldStep::Form { form, .. } => {
+                    if let FormKeyOutcome::SearchUsers {
+                        field_key,
+                        query,
+                        seq,
+                    } = form.handle_paste(text)
+                    {
+                        user_search = Some((field_key, ef.issue_key.clone(), query, seq));
+                    }
+                }
+                EditFieldStep::Loading
+                | EditFieldStep::LoadError(_)
+                | EditFieldStep::LoadingFieldValue { .. }
+                | EditFieldStep::FieldLoadError { .. } => {}
+            },
+            Overlay::CreateIssue(ci) => {
+                let project = ci.project.clone();
+                match &mut ci.step {
+                    CreateIssueStep::EnterProject {
+                        project_input,
+                        error,
+                    } => {
+                        if project_input.paste_filtered(text, |c| {
+                            (c.is_ascii_alphanumeric() || c == '_').then(|| c.to_ascii_uppercase())
+                        }) {
+                            *error = None;
+                        }
+                    }
+                    CreateIssueStep::PickIssueType(picker) => {
+                        if picker.query.paste(text) {
+                            picker.recompute_fuzzy();
+                        }
+                    }
+                    CreateIssueStep::Form { form, .. } => {
+                        if let FormKeyOutcome::SearchUsers {
+                            field_key,
+                            query,
+                            seq,
+                        } = form.handle_paste(text)
+                        {
+                            user_search = Some((field_key, project, query, seq));
+                        }
+                    }
+                    CreateIssueStep::ComposeDescription { composer, .. } => {
+                        composer.handle_paste(text);
+                    }
+                    CreateIssueStep::LoadingIssueTypes
+                    | CreateIssueStep::LoadIssueTypesError(_)
+                    | CreateIssueStep::LoadingFields { .. }
+                    | CreateIssueStep::LoadFieldsError { .. } => {}
+                }
+            }
+            Overlay::Composer(composer) => {
+                composer.handle_paste(text);
+            }
+            Overlay::UploadAttachment(upload) => {
+                upload.handle_paste(text);
+            }
+            Overlay::BoardPicker(bp) => {
+                if let BoardPickerStep::Pick(picker) = &mut bp.step
+                    && picker.query.paste(text)
+                {
+                    picker.recompute_fuzzy(&bp.boards);
+                }
+            }
+            Overlay::LinkPicker(picker) => {
+                if picker.query.paste(text) {
+                    picker.recompute_fuzzy();
+                }
+            }
+            Overlay::Confirm(_) | Overlay::Help(_) => {}
+        }
+
+        if let Some((field_key, issue_key, query, seq)) = user_search {
+            return vec![Effect::SearchAssignableUsers {
+                field_key,
+                issue_key,
+                query,
+                seq,
+                debounce_ms: 300,
+            }];
+        }
+        return Vec::new();
+    }
+
+    if matches!(app.active_screen(), Screen::List) {
+        match app.list.input_mode {
+            ListInputMode::JqlEdit => {
+                app.list.jql_draft.paste(text);
+            }
+            ListInputMode::FuzzyFilter => {
+                if app.list.fuzzy_query.paste(text) {
+                    app.list.recompute_fuzzy_reset_selection();
+                }
+            }
+            ListInputMode::Normal => {}
+        }
+        return Vec::new();
+    }
+
+    if matches!(app.active_screen(), Screen::Board)
+        && app.board.filter_input_active
+        && app.board.fuzzy_query.paste(text)
+    {
+        app.board.clamp_selections();
+    }
+
+    Vec::new()
 }
 
 fn handle_key(app: &mut App, raw_key: KeyEvent) -> Vec<Effect> {
@@ -3059,25 +3266,17 @@ fn handle_fuzzy_input(app: &mut App, key: KeyEvent) -> Vec<Effect> {
         KeyCode::Enter => {
             app.list.input_mode = ListInputMode::Normal;
         }
-        KeyCode::Backspace => {
-            app.list.fuzzy_query.pop();
-            app.list.recompute_fuzzy_reset_selection();
-        }
         KeyCode::Up => {
             move_selection(&mut app.list, -1);
         }
         KeyCode::Down => {
             move_selection(&mut app.list, 1);
         }
-        KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            app.list.fuzzy_query.clear();
-            app.list.recompute_fuzzy_reset_selection();
+        _ => {
+            if app.list.fuzzy_query.handle_key(key).changed() {
+                app.list.recompute_fuzzy_reset_selection();
+            }
         }
-        KeyCode::Char(c) if !has_non_text_modifier(key.modifiers) => {
-            app.list.fuzzy_query.push(c);
-            app.list.recompute_fuzzy_reset_selection();
-        }
-        _ => {}
     }
     Vec::new()
 }
@@ -3085,7 +3284,9 @@ fn handle_fuzzy_input(app: &mut App, key: KeyEvent) -> Vec<Effect> {
 fn handle_jql_input(app: &mut App, key: KeyEvent) -> Vec<Effect> {
     match key.code {
         KeyCode::Esc => {
-            app.list.jql_draft.clear();
+            if app.list.rejected_jql_draft.is_none() {
+                app.list.jql_draft.clear();
+            }
             app.list.input_mode = ListInputMode::Normal;
             Vec::new()
         }
@@ -3095,6 +3296,15 @@ fn handle_jql_input(app: &mut App, key: KeyEvent) -> Vec<Effect> {
             if trimmed.is_empty() {
                 return Vec::new();
             }
+            let rollback = PendingJqlRollback {
+                active_filter: app.list.active_filter,
+                active_jql: app.list.active_jql.clone(),
+                mine_filter_active: app.list.mine_filter_active,
+                previous_before_mine: app.list.previous_before_mine.clone(),
+            };
+            app.list.pending_jql_rollback = Some(rollback);
+            app.list.pending_jql_raw = Some(trimmed.clone());
+            app.list.rejected_jql_draft = None;
             app.list.mine_filter_active = false;
             app.list.previous_before_mine = None;
             app.list.active_jql = trimmed;
@@ -3107,19 +3317,10 @@ fn handle_jql_input(app: &mut App, key: KeyEvent) -> Vec<Effect> {
             app.apply_cached_search_for_active_jql();
             vec![start_fresh_search(&mut app.list)]
         }
-        KeyCode::Backspace => {
-            app.list.jql_draft.pop();
+        _ => {
+            app.list.jql_draft.handle_key(key);
             Vec::new()
         }
-        KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            app.list.jql_draft.clear();
-            Vec::new()
-        }
-        KeyCode::Char(c) if !has_non_text_modifier(key.modifiers) => {
-            app.list.jql_draft.push(c);
-            Vec::new()
-        }
-        _ => Vec::new(),
     }
 }
 
@@ -3293,6 +3494,9 @@ fn apply_list_action(app: &mut App, action: Action) -> Vec<Effect> {
             if let Some(filter) = app.list.filters.get(idx) {
                 app.list.mine_filter_active = false;
                 app.list.previous_before_mine = None;
+                app.list.rejected_jql_draft = None;
+                app.list.pending_jql_raw = None;
+                app.list.pending_jql_rollback = None;
                 app.list.active_filter = Some(idx);
                 app.list.active_jql = filter.jql.clone();
                 app.list.fuzzy_query.clear();
@@ -3307,11 +3511,19 @@ fn apply_list_action(app: &mut App, action: Action) -> Vec<Effect> {
             Vec::new()
         }
         Action::StartJqlEdit => {
-            app.list.jql_draft = app.list.active_jql.clone();
+            let initial = app
+                .list
+                .rejected_jql_draft
+                .clone()
+                .unwrap_or_else(|| app.list.active_jql.clone());
+            app.list.jql_draft = TextInput::new(initial);
             app.list.input_mode = ListInputMode::JqlEdit;
             Vec::new()
         }
         Action::Refresh => {
+            app.list.rejected_jql_draft = None;
+            app.list.pending_jql_raw = None;
+            app.list.pending_jql_rollback = None;
             let mut effects = vec![start_fresh_search(&mut app.list)];
             if app.offline.is_offline && app.current_user.is_none() {
                 effects.push(Effect::FetchMyself);
@@ -4353,11 +4565,15 @@ fn handle_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
                     picker.move_selection(1);
                     OverlayAction::None
                 }
-                KeyCode::Char('p' | 'k') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                KeyCode::Char('p' | 'P' | 'k' | 'K')
+                    if key.modifiers.contains(KeyModifiers::CONTROL) =>
+                {
                     picker.move_selection(-1);
                     OverlayAction::None
                 }
-                KeyCode::Char('n' | 'j') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                KeyCode::Char('n' | 'N' | 'j' | 'J')
+                    if key.modifiers.contains(KeyModifiers::CONTROL) =>
+                {
                     picker.move_selection(1);
                     OverlayAction::None
                 }
@@ -4369,22 +4585,12 @@ fn handle_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
                         OverlayAction::None
                     }
                 }
-                KeyCode::Backspace => {
-                    picker.query.pop();
-                    picker.recompute_fuzzy(&tr.transitions);
+                _ => {
+                    if picker.query.handle_key(key).changed() {
+                        picker.recompute_fuzzy(&tr.transitions);
+                    }
                     OverlayAction::None
                 }
-                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    picker.query.clear();
-                    picker.recompute_fuzzy(&tr.transitions);
-                    OverlayAction::None
-                }
-                KeyCode::Char(c) if !has_non_text_modifier(key.modifiers) => {
-                    picker.query.push(c);
-                    picker.recompute_fuzzy(&tr.transitions);
-                    OverlayAction::None
-                }
-                _ => OverlayAction::None,
             },
             TransitionStep::Form { form, .. } => match form.handle_key(key) {
                 FormKeyOutcome::Consumed => OverlayAction::None,
@@ -4849,11 +5055,15 @@ fn handle_edit_field_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
                     picker.move_selection(1);
                     EditAction::None
                 }
-                KeyCode::Char('p' | 'k') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                KeyCode::Char('p' | 'P' | 'k' | 'K')
+                    if key.modifiers.contains(KeyModifiers::CONTROL) =>
+                {
                     picker.move_selection(-1);
                     EditAction::None
                 }
-                KeyCode::Char('n' | 'j') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                KeyCode::Char('n' | 'N' | 'j' | 'J')
+                    if key.modifiers.contains(KeyModifiers::CONTROL) =>
+                {
                     picker.move_selection(1);
                     EditAction::None
                 }
@@ -4865,22 +5075,12 @@ fn handle_edit_field_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
                         EditAction::None
                     }
                 }
-                KeyCode::Backspace => {
-                    picker.query.pop();
-                    picker.recompute_fuzzy(&ef.fields);
+                _ => {
+                    if picker.query.handle_key(key).changed() {
+                        picker.recompute_fuzzy(&ef.fields);
+                    }
                     EditAction::None
                 }
-                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    picker.query.clear();
-                    picker.recompute_fuzzy(&ef.fields);
-                    EditAction::None
-                }
-                KeyCode::Char(c) if !has_non_text_modifier(key.modifiers) => {
-                    picker.query.push(c);
-                    picker.recompute_fuzzy(&ef.fields);
-                    EditAction::None
-                }
-                _ => EditAction::None,
             },
             EditFieldStep::Form { form, .. } => match form.handle_key(key) {
                 FormKeyOutcome::Consumed => EditAction::None,
@@ -5446,11 +5646,15 @@ fn handle_palette_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
                 palette.move_selection(1);
                 PaletteOutcome::None
             }
-            KeyCode::Char('p' | 'k') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            KeyCode::Char('p' | 'P' | 'k' | 'K')
+                if key.modifiers.contains(KeyModifiers::CONTROL) =>
+            {
                 palette.move_selection(-1);
                 PaletteOutcome::None
             }
-            KeyCode::Char('n' | 'j') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            KeyCode::Char('n' | 'N' | 'j' | 'J')
+                if key.modifiers.contains(KeyModifiers::CONTROL) =>
+            {
                 palette.move_selection(1);
                 PaletteOutcome::None
             }
@@ -5461,7 +5665,7 @@ fn handle_palette_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
             KeyCode::Enter => match palette.resolve_submit() {
                 Ok(Some(PaletteSubmit::Execute(cmd))) => PaletteOutcome::Execute(cmd),
                 Ok(Some(PaletteSubmit::Prefill(prefix))) => {
-                    palette.query = prefix;
+                    palette.query.set_text(prefix);
                     palette.error = None;
                     palette.recompute_fuzzy();
                     PaletteOutcome::None
@@ -5472,25 +5676,13 @@ fn handle_palette_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
                     PaletteOutcome::None
                 }
             },
-            KeyCode::Backspace => {
-                palette.query.pop();
-                palette.error = None;
-                palette.recompute_fuzzy();
+            _ => {
+                if palette.query.handle_key(key).changed() {
+                    palette.error = None;
+                    palette.recompute_fuzzy();
+                }
                 PaletteOutcome::None
             }
-            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                palette.query.clear();
-                palette.error = None;
-                palette.recompute_fuzzy();
-                PaletteOutcome::None
-            }
-            KeyCode::Char(c) if !has_non_text_modifier(key.modifiers) => {
-                palette.query.push(c);
-                palette.error = None;
-                palette.recompute_fuzzy();
-                PaletteOutcome::None
-            }
-            _ => PaletteOutcome::None,
         },
         _ => PaletteOutcome::None,
     };
@@ -6172,7 +6364,7 @@ fn handle_create_issue_types_loaded(
                     let chosen = picker.items[idx].clone();
                     return choose_create_picker_item(app, chosen);
                 }
-                picker.query = hint;
+                picker.query.set_text(hint);
                 picker.recompute_fuzzy();
             } else if is_subtask && picker.items.len() == 1 {
                 let chosen = picker.items[0].clone();
@@ -6348,25 +6540,18 @@ fn handle_create_issue_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> 
                             CreateAction::LoadProject(clean)
                         }
                     }
-                    KeyCode::Backspace => {
-                        project_input.pop();
-                        *error = None;
+                    _ => {
+                        if project_input
+                            .handle_key_filtered(key, |c| {
+                                (c.is_ascii_alphanumeric() || c == '_')
+                                    .then(|| c.to_ascii_uppercase())
+                            })
+                            .changed()
+                        {
+                            *error = None;
+                        }
                         CreateAction::None
                     }
-                    KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        project_input.clear();
-                        *error = None;
-                        CreateAction::None
-                    }
-                    KeyCode::Char(c)
-                        if !has_non_text_modifier(key.modifiers)
-                            && (c.is_ascii_alphanumeric() || c == '_') =>
-                    {
-                        project_input.push(c.to_ascii_uppercase());
-                        *error = None;
-                        CreateAction::None
-                    }
-                    _ => CreateAction::None,
                 },
                 CreateIssueStep::LoadingIssueTypes => {
                     if key.code == KeyCode::Esc {
@@ -6406,11 +6591,15 @@ fn handle_create_issue_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> 
                         picker.move_selection(1);
                         CreateAction::None
                     }
-                    KeyCode::Char('p' | 'k') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    KeyCode::Char('p' | 'P' | 'k' | 'K')
+                        if key.modifiers.contains(KeyModifiers::CONTROL) =>
+                    {
                         picker.move_selection(-1);
                         CreateAction::None
                     }
-                    KeyCode::Char('n' | 'j') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    KeyCode::Char('n' | 'N' | 'j' | 'J')
+                        if key.modifiers.contains(KeyModifiers::CONTROL) =>
+                    {
                         picker.move_selection(1);
                         CreateAction::None
                     }
@@ -6422,22 +6611,12 @@ fn handle_create_issue_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> 
                             CreateAction::None
                         }
                     }
-                    KeyCode::Backspace => {
-                        picker.query.pop();
-                        picker.recompute_fuzzy();
+                    _ => {
+                        if picker.query.handle_key(key).changed() {
+                            picker.recompute_fuzzy();
+                        }
                         CreateAction::None
                     }
-                    KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        picker.query.clear();
-                        picker.recompute_fuzzy();
-                        CreateAction::None
-                    }
-                    KeyCode::Char(c) if !has_non_text_modifier(key.modifiers) => {
-                        picker.query.push(c);
-                        picker.recompute_fuzzy();
-                        CreateAction::None
-                    }
-                    _ => CreateAction::None,
                 },
                 CreateIssueStep::LoadingFields { .. } => {
                     if key.code == KeyCode::Esc {
@@ -6533,7 +6712,7 @@ fn handle_create_issue_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> 
         CreateAction::EditProject => {
             if let Some(Overlay::CreateIssue(ci)) = app.overlay.as_mut() {
                 ci.step = CreateIssueStep::EnterProject {
-                    project_input: ci.project.clone(),
+                    project_input: TextInput::new(ci.project.clone()),
                     error: None,
                 };
             }
@@ -6952,19 +7131,11 @@ fn handle_board_filter_input(app: &mut App, key: KeyEvent) -> Vec<Effect> {
             app.board.filter_input_active = false;
             app.board.clamp_selections();
         }
-        KeyCode::Backspace => {
-            app.board.fuzzy_query.pop();
-            app.board.clamp_selections();
+        _ => {
+            if app.board.fuzzy_query.handle_key(key).changed() {
+                app.board.clamp_selections();
+            }
         }
-        KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            app.board.fuzzy_query.clear();
-            app.board.clamp_selections();
-        }
-        KeyCode::Char(c) if !has_non_text_modifier(key.modifiers) => {
-            app.board.fuzzy_query.push(c);
-            app.board.clamp_selections();
-        }
-        _ => {}
     }
     Vec::new()
 }
@@ -7010,11 +7181,15 @@ fn handle_board_picker_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> 
                     picker.move_selection(1);
                     PickerAction::None
                 }
-                KeyCode::Char('p' | 'k') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                KeyCode::Char('p' | 'P' | 'k' | 'K')
+                    if key.modifiers.contains(KeyModifiers::CONTROL) =>
+                {
                     picker.move_selection(-1);
                     PickerAction::None
                 }
-                KeyCode::Char('n' | 'j') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                KeyCode::Char('n' | 'N' | 'j' | 'J')
+                    if key.modifiers.contains(KeyModifiers::CONTROL) =>
+                {
                     picker.move_selection(1);
                     PickerAction::None
                 }
@@ -7025,22 +7200,12 @@ fn handle_board_picker_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> 
                         PickerAction::None
                     }
                 }
-                KeyCode::Backspace => {
-                    picker.query.pop();
-                    picker.recompute_fuzzy(&bp.boards);
+                _ => {
+                    if picker.query.handle_key(key).changed() {
+                        picker.recompute_fuzzy(&bp.boards);
+                    }
                     PickerAction::None
                 }
-                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    picker.query.clear();
-                    picker.recompute_fuzzy(&bp.boards);
-                    PickerAction::None
-                }
-                KeyCode::Char(c) if !has_non_text_modifier(key.modifiers) => {
-                    picker.query.push(c);
-                    picker.recompute_fuzzy(&bp.boards);
-                    PickerAction::None
-                }
-                _ => PickerAction::None,
             },
         },
         _ => PickerAction::None,
@@ -7145,22 +7310,12 @@ fn handle_link_picker_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
                     LinkAction::None
                 }
             }
-            KeyCode::Backspace => {
-                picker.query.pop();
-                picker.recompute_fuzzy();
+            _ => {
+                if picker.query.handle_key(key).changed() {
+                    picker.recompute_fuzzy();
+                }
                 LinkAction::None
             }
-            KeyCode::Char('u' | 'U') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                picker.query.clear();
-                picker.recompute_fuzzy();
-                LinkAction::None
-            }
-            KeyCode::Char(c) if !has_non_text_modifier(key.modifiers) => {
-                picker.query.push(c);
-                picker.recompute_fuzzy();
-                LinkAction::None
-            }
-            _ => LinkAction::None,
         },
         _ => LinkAction::None,
     };

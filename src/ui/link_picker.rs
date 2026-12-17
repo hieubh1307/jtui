@@ -9,9 +9,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::app::LinkPickerOverlay;
 use crate::doc::links::escape_control_chars;
-use crate::ui::layout::{
-    clear_modal_area, fit_to_width, truncate_tail_to_width, truncate_to_width,
-};
+use crate::ui::layout::{clear_modal_area, fit_to_width, text_input_spans, truncate_to_width};
 use crate::ui::palette::centered_modal_rect;
 use crate::ui::theme::Theme;
 
@@ -114,14 +112,17 @@ pub fn render_link_picker_overlay(
             Span::styled("█", theme.accent),
         ])
     } else {
-        let safe_query = escape_control_chars(&overlay.query);
-        Line::from(vec![
-            Span::styled("/ ", theme.accent),
-            Span::styled(
-                truncate_tail_to_width(&format!("{safe_query}█"), width.saturating_sub(2)),
-                theme.text.add_modifier(Modifier::BOLD),
-            ),
-        ])
+        let text_style = theme.text.add_modifier(Modifier::BOLD);
+        let mut spans = vec![Span::styled("/ ", theme.accent)];
+        let (input_spans, _) = text_input_spans(
+            &overlay.query,
+            width.saturating_sub(2),
+            text_style,
+            text_style,
+            text_style,
+        );
+        spans.extend(input_spans);
+        Line::from(spans)
     };
     frame.render_widget(Paragraph::new(filter_line), sections[2]);
 

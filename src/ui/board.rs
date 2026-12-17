@@ -11,9 +11,7 @@ use unicode_width::UnicodeWidthStr;
 use crate::app::{App, BoardPickerOverlay, BoardPickerStep, Overlay};
 use crate::domain::{BoardColumn, Issue, StatusCategory, format_relative_time};
 use crate::ui::detail::issue_type_glyph;
-use crate::ui::layout::{
-    clear_modal_area, fit_to_width, truncate_tail_to_width, truncate_to_width,
-};
+use crate::ui::layout::{clear_modal_area, fit_to_width, text_input_spans, truncate_to_width};
 use crate::ui::palette::centered_modal_rect;
 use crate::ui::theme::Theme;
 
@@ -149,30 +147,40 @@ fn render_board_filter_bar(
     let mut spans: Vec<Span<'_>> = vec![Span::raw(" ")];
     let mut used = 1_usize;
 
-    let (filter_prefix, filter_val, filter_style) = if board.filter_input_active {
-        (
-            "/ filter: ",
-            truncate_tail_to_width(&format!("{}█", board.fuzzy_query), 28),
-            theme.text.add_modifier(Modifier::BOLD),
-        )
-    } else if !board.fuzzy_query.is_empty() {
-        (
-            "/ filter: ",
-            truncate_to_width(&board.fuzzy_query, 24),
-            theme.accent,
-        )
-    } else {
-        ("", "/ quick filter…".to_string(), theme.muted)
-    };
+    if board.filter_input_active {
+        let filter_prefix = "/ filter: ";
+        let prefix_w = UnicodeWidthStr::width(filter_prefix);
+        used += prefix_w;
+        spans.push(Span::styled(filter_prefix, theme.accent));
 
-    if !filter_prefix.is_empty() {
+        let input_budget = 28_usize.min(max_left.saturating_sub(used));
+        let text_style = theme.text.add_modifier(Modifier::BOLD);
+        let (input_spans, val_w) = text_input_spans(
+            &board.fuzzy_query,
+            input_budget,
+            text_style,
+            text_style,
+            text_style,
+        );
+        used += val_w;
+        spans.extend(input_spans);
+    } else if !board.fuzzy_query.is_empty() {
+        let filter_prefix = "/ filter: ";
         used += UnicodeWidthStr::width(filter_prefix);
         spans.push(Span::styled(filter_prefix, theme.accent));
-    }
-    let val_w = UnicodeWidthStr::width(filter_val.as_str());
-    if used + val_w <= max_left {
-        used += val_w;
-        spans.push(Span::styled(filter_val, filter_style));
+        let filter_val = truncate_to_width(board.fuzzy_query.as_str(), 24);
+        let val_w = UnicodeWidthStr::width(filter_val.as_str());
+        if used + val_w <= max_left {
+            used += val_w;
+            spans.push(Span::styled(filter_val, theme.accent));
+        }
+    } else {
+        let filter_val = "/ quick filter…";
+        let val_w = UnicodeWidthStr::width(filter_val);
+        if used + val_w <= max_left {
+            used += val_w;
+            spans.push(Span::styled(filter_val, theme.muted));
+        }
     }
 
     if !board.fuzzy_query.is_empty() || board.assignee_filter.is_some() {
@@ -965,14 +973,12 @@ pub fn render_board_picker_overlay(
             .split(padded);
 
             let max_q = chunks[0].width.saturating_sub(10) as usize;
-            let query_line = Line::from(vec![
-                Span::styled("Filter: ", theme.accent),
-                Span::styled(
-                    truncate_tail_to_width(&format!("{}█", picker.query), max_q),
-                    theme.text.add_modifier(Modifier::BOLD),
-                ),
-            ]);
-            frame.render_widget(Paragraph::new(query_line), chunks[0]);
+            let text_style = theme.text.add_modifier(Modifier::BOLD);
+            let mut query_spans = vec![Span::styled("Filter: ", theme.accent)];
+            let (input_spans, _) =
+                text_input_spans(&picker.query, max_q, text_style, text_style, text_style);
+            query_spans.extend(input_spans);
+            frame.render_widget(Paragraph::new(Line::from(query_spans)), chunks[0]);
 
             let rule = "─".repeat(usize::from(chunks[1].width));
             frame.render_widget(

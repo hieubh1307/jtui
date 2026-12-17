@@ -4,6 +4,7 @@ use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config as MatcherConfig, Matcher, Utf32Str};
 
 use crate::app::App;
+use crate::app::input::TextInput;
 use crate::app::keymap::{Action, KeyContext};
 use crate::domain::StatusCategory;
 use crate::ui::theme::ThemeKind;
@@ -143,7 +144,7 @@ pub enum PaletteSubmit {
 #[derive(Debug, Clone)]
 pub struct PaletteOverlay {
     /// Current user input inside the `: ` prompt.
-    pub query: String,
+    pub query: TextInput,
     /// Active issue key at the moment the palette was opened, if any.
     pub context_key: Option<String>,
     /// Candidate actions + recent issues available for fuzzy search.
@@ -560,7 +561,7 @@ impl PaletteOverlay {
         }
 
         let mut overlay = Self {
-            query: String::new(),
+            query: TextInput::empty(),
             context_key,
             entries,
             filtered_indices: Vec::new(),
@@ -573,7 +574,7 @@ impl PaletteOverlay {
 
     /// Recomputes `filtered_indices` against `query` using `nucleo-matcher`.
     pub fn recompute_fuzzy(&mut self) {
-        let needle = strip_leading_colon(&self.query);
+        let needle = strip_leading_colon(self.query.as_str());
         if needle.is_empty() {
             self.filtered_indices = (0..self.entries.len()).collect();
             self.selected = 0;
@@ -646,7 +647,7 @@ impl PaletteOverlay {
         let Some(entry) = self.selected_entry().cloned() else {
             return false;
         };
-        self.query = entry.autocomplete;
+        self.query.set_text(entry.autocomplete);
         self.error = None;
         self.recompute_fuzzy();
         true
@@ -654,7 +655,7 @@ impl PaletteOverlay {
 
     /// Resolves pressing `Enter` in the palette: parses explicit command syntax or executes the selected entry.
     pub fn resolve_submit(&self) -> Result<Option<PaletteSubmit>, String> {
-        let trimmed = strip_leading_colon(&self.query);
+        let trimmed = strip_leading_colon(self.query.as_str());
 
         // Explicit command with arguments (e.g. `open PROJ-1042`, `move staging`, `jql ...`)
         // or a bare issue key (e.g. `PROJ-1042`) always parses directly.
