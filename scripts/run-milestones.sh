@@ -22,7 +22,8 @@ checks() {
   cargo build --release
 }
 
-privacy() {   # no company / real-instance references may enter the repo
+privacy() {   # forbidden strings (one ERE per line) live in the untracked .privacy-patterns file
+  [ -s .privacy-patterns ] || return 0
   ! git grep -niE -f .privacy-patterns -- .
 }
 
