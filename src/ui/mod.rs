@@ -71,7 +71,7 @@ pub fn view(frame: &mut Frame<'_>, app: &App) {
                 render_edit_field_overlay(frame, main_area, ef, issue_snapshot.as_ref(), &theme);
             }
             Overlay::CreateIssue(ci) => {
-                render_create_issue_overlay(frame, main_area, ci, &theme);
+                render_create_issue_overlay(frame, main_area, ci, app.show_cmd_p_hint, &theme);
             }
             Overlay::Composer(composer) => {
                 let anchored_on_detail_comments = matches!(
@@ -83,6 +83,7 @@ pub fn view(frame: &mut Frame<'_>, app: &App) {
                     main_area,
                     composer,
                     anchored_on_detail_comments,
+                    app.show_cmd_p_hint,
                     &theme,
                 );
             }
@@ -93,7 +94,9 @@ pub fn view(frame: &mut Frame<'_>, app: &App) {
             Overlay::BoardPicker(picker) => {
                 render_board_picker_overlay(frame, main_area, picker, &theme);
             }
-            Overlay::Palette(palette) => render_palette_overlay(frame, main_area, palette, &theme),
+            Overlay::Palette(palette) => {
+                render_palette_overlay(frame, main_area, palette, app.show_cmd_p_hint, &theme);
+            }
             Overlay::Help(help) => render_help_overlay(frame, main_area, help, app, &theme),
         }
     }

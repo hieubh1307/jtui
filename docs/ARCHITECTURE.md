@@ -43,10 +43,11 @@ crossterm EventStream ──Event──▶ update(&mut App, Msg) ──Vec<Effec
 - **Event loop (`src/app/runtime.rs`)**:
   - Uses `crossterm::event::EventStream`, an unbounded `tokio::sync::mpsc` channel for async `Msg` replies, a 30 s tick (relative-time redraw), a 1 s toast-expiry tick (`TOAST_TTL_SECS = 6`), and a 120 ms spinner tick (dispatched only while `app.is_loading()` is true).
   - Debounces assignable-user searches (300 ms) with per-field monotonic sequence cancellation so superseded keystrokes never hit Jira.
-  - Suspends `EventStream`, raw mode, and the alternate screen cleanly when launching `$VISUAL` / `$EDITOR` (`Ctrl+E` / `Ctrl+G`), then re-enters and clears via `ResilientBackend`.
+  - Suspends `EventStream`, Kitty keyboard enhancement flags (popped before leaving the alternate screen and re-pushed after re-entering), raw mode, and the alternate screen cleanly when launching `$VISUAL` / `$EDITOR` (`Ctrl+E` / `Ctrl+G`), then re-enters and clears via `ResilientBackend`.
 - **Resilient terminal startup & restore (`src/app/terminal.rs`, `src/app/runtime.rs`)**:
-  - Installs a panic hook and handles `Ctrl+C` and Unix `SIGTERM` so raw mode, alternate screen, and cursor visibility are always restored.
-  - Enters raw mode (`TerminalGuard::enter_raw`) *before* probing image capabilities so `crossterm` snapshots the original shell termios before `ratatui-image` touches stdio.
+  - Installs a panic hook and handles `Ctrl+C` and Unix `SIGTERM` so Kitty keyboard enhancement flags, alternate screen, cursor visibility, and raw mode are always restored.
+  - Enters raw mode (`TerminalGuard::enter_raw`) *before* probing image or keyboard capabilities so `crossterm` snapshots the original shell termios before any startup stdio query runs.
+  - Probes Kitty keyboard protocol support (`CSI ? u` + `CSI c`) using a bounded 200 ms poll loop (`KEYBOARD_ENHANCEMENT_QUERY_TIMEOUT`, `detect_keyboard_enhancement_with`) that drains the full Primary Device Attributes reply (never leaking partial replies into `EventStream` and avoiding crossterm's ~2 s stall on silent terminals). When supported, pushes *only* `KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES` on the alternate screen and pops it on every exit path and around `$EDITOR` suspend.
   - Wraps `CrosstermBackend` in `ResilientBackend::fullscreen`, initializing `TerminalOptions { viewport: Viewport::Fullscreen }`. `get_cursor_position()` returns `Position::ORIGIN` without emitting `CSI 6n`, and `size()`/`window_size()` fall back to `80x24` with a warning log if terminal queries fail or report `0x0`.
 - **Logging**: Structured daily rolling logs (`jtui.log`) are written exclusively to the platform state/cache directory (`default_log_dir()`), never to stdout/stderr.
 
@@ -86,8 +87,9 @@ Overlays render above the topmost screen and capture input until dismissed or su
 ## 4. Keymap & Command Palette
 
 - **Keymap (`src/app/keymap.rs`)**: Single `(Option<KeyContext>, KeyChord) -> Action` binding table with 21 `KeyContext` variants (screens + modal states).
-  - User overrides under `[keys]` in `config.toml` may be unscoped (`"ctrl+k" = "palette"`) or scope-prefixed (`global.`, `list.`, `detail.`, `board.`, `image_viewer.`).
-  - User overrides are inserted ahead of defaults so footer hints (`Keymap::hints_for`) and `?` help sections (`Keymap::help_sections`) reflect active user bindings automatically.
+  - User overrides under `[keys]` in `config.toml` may be unscoped (`"ctrl+k" = "palette"`) or scope-prefixed (`global.`, `list.`, `detail.`, `board.`, `image_viewer.`), and accept `cmd+`, `command+`, and `super+` modifiers (displayed as `Cmd+` on macOS and `Super+` elsewhere; `meta+` remains an alias of `Alt+`).
+  - `normalize_key_event` maps `Cmd+P` (`KeyModifiers::SUPER` + `p`) to `Ctrl+P` in one place (`handle_key`, after checking explicit `[keys]` overrides for `SUPER` bindings) so `Cmd+P` works identically across screens, composer preview, and pickers. `has_non_text_modifier` guards all text inputs (including `ratatui-textarea`) so unbound `Cmd+<letter>` chords are ignored and never insert characters. `KeyChord::from_event` strips `SHIFT` from `BackTab` and printable chars so disambiguated keys (`Shift+Tab`, `?`, `:`, `G`, `J`, `+`) match identically.
+  - User overrides are inserted ahead of defaults so footer hints (`Keymap::hints_for_with_cmd`) and `?` help sections (`Keymap::help_sections_with_cmd`) reflect active user bindings automatically; `App::show_cmd_p_hint` controls `Cmd+P` vs `Ctrl+P` hint labels as explicit state (set at runtime on macOS only when keyboard enhancement is active, defaulting to `false` for platform-deterministic tests and snapshots).
   - Invalid scopes, chords, or action names (and unknown `[ui].theme` names) produce structured startup warnings written to `stderr`, surfaced in a startup error toast, logged via `tracing::warn!`, and listed in the `?` Help overlay.
 - **Command Palette (`src/app/palette.rs`, `src/ui/palette.rs`)**:
   - Accessible from all screens via `:` or `Ctrl+P`.
@@ -131,7 +133,7 @@ src/
 ├─ app/
 │  ├─ mod.rs                     # App state, Screen, ListState, Msg, Effect, pure update(), and action/overlay dispatch
 │  ├─ runtime.rs                 # TerminalGuard, panic/signal hooks, file logging, async TEA event loop, $EDITOR suspension
-│  ├─ terminal.rs                # ResilientBackend fullscreen wrapper and non-fatal viewport/cursor fallback helpers
+│  ├─ terminal.rs                # ResilientBackend fullscreen wrapper, bounded Kitty keyboard probe, and $EDITOR suspend lifecycle
 │  ├─ keymap.rs                  # Context-aware Keymap table, [keys] override parser/validator, footer hints & help generator
 │  ├─ detail.rs                  # Stacked DetailState, DetailTab, link navigation items, change highlight computation
 │  ├─ board.rs                   # BoardState, column mapping, fuzzy/assignee filters, H/L card-move transition resolution

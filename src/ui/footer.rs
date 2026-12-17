@@ -37,7 +37,9 @@ pub fn render_footer(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme
         spans.push(Span::styled(text, style));
     } else {
         let context = app.active_key_context();
-        let hints = app.keymap.hints_for(context, app.list.filters.len());
+        let hints =
+            app.keymap
+                .hints_for_with_cmd(context, app.list.filters.len(), app.show_cmd_p_hint);
         for hint in hints {
             let chunk_width = UnicodeWidthStr::width(hint.keys.as_str())
                 + 1

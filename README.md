@@ -172,7 +172,7 @@ Footer hints and the `?` help overlay are generated directly from the active key
 | Context | Key | Action |
 |---|---|---|
 | Global | `Ctrl+C` | Quit immediately |
-| List / Detail / Board / Viewer | `:` or `Ctrl+P` | Open Command Palette |
+| List / Detail / Board / Viewer | `:` or `Ctrl+P` (`Cmd+P` on macOS) | Open Command Palette |
 | List / Detail / Board / Viewer | `?` | Open keyboard shortcuts help overlay |
 | List | `j` / `k`, `↓` / `↑` | Move issue selection |
 | List | `Ctrl+D` / `Ctrl+U`, `PgDn` / `PgUp` | Page down / page up |
@@ -232,7 +232,7 @@ Footer hints and the `?` help overlay are generated directly from the active key
 | Comment Composer | `@` | Trigger assignable-user mention autocomplete |
 | Comment Composer | `Ctrl+V` | Paste clipboard image (uploads PNG attachment & inserts reference) or text |
 | Comment Composer | `Ctrl+E` (or `Ctrl+G`) | Suspend TUI and edit draft in `$VISUAL` / `$EDITOR` |
-| Comment Composer | `Ctrl+P` | Toggle live rendered ADF / Wiki preview |
+| Comment Composer | `Ctrl+P` (`Cmd+P` on macOS) | Toggle live rendered ADF / Wiki preview |
 | Comment Composer | `Ctrl+S` / `Esc` | Post comment / close (prompts if draft is dirty) |
 | Upload Attachment | `Type`, `Tab`, `↑`/`↓`, `Ctrl+W`, `Enter`, `Esc` | Path input, shell-style completion, upload, or cancel |
 | Command Palette | `↑`/`↓`, `Ctrl+J`/`Ctrl+K`, `Tab`, `Enter`, `Esc` | Navigate, autocomplete, execute, or close |
@@ -254,6 +254,23 @@ Supported palette commands (leading `:` optional):
 - `upload [path]` / `attach [path]` — upload a local file attachment (opens path-completion modal or uploads immediately)
 - `theme dark|light|toggle` — switch colour theme live
 - `refresh` / `help` / `quit`
+
+### macOS `Cmd+P` & Terminal Compatibility
+
+On macOS, `Cmd+P` acts identically to `Ctrl+P` in every context (opening the Command Palette on List/Detail/Board/Viewer, toggling rendered preview in the composer, and moving to the previous item in pickers). `Ctrl+P` always continues to work everywhere on every platform.
+
+`jtui` enables the Kitty keyboard protocol (`DISAMBIGUATE_ESCAPE_CODES` only) when a terminal reports support within a bounded 200 ms startup probe, and pops it on every exit path (normal quit, errors, panics, and around `$EDITOR` suspend). Hints and `?` help display `Cmd+P` on macOS only when the protocol is active; otherwise they show `Ctrl+P`. `[keys]` overrides also accept `cmd+`, `command+`, and `super+` (displayed as `Cmd+` on macOS and `Super+` elsewhere; `meta+` remains an alias of `Alt+`).
+
+| macOS Terminal | `Cmd+P` Support | Notes |
+|---|---|---|
+| Kitty | Native (Kitty keyboard protocol) | Forwards `Cmd+P` unless bound in `kitty.conf` |
+| Ghostty | Native (Kitty keyboard protocol) | Forwards `Cmd+P` unless bound in your Ghostty config |
+| Alacritty | Native (Kitty keyboard protocol) | Forwards `Cmd+P` unless mapped in `alacritty.toml` |
+| WezTerm | Opt-in (`enable_kitty_keyboard = true`) | Enable Kitty keyboard protocol in `wezterm.lua`, or remap `Cmd+P` to send `\x10` |
+| iTerm2 | Remap required | Reserves `Cmd+P` for Print by default; remap `Cmd+P` to send hex code `0x10` |
+| macOS Terminal.app | Not supported | Does not implement the Kitty keyboard protocol and reserves `Cmd+P` for Print — use `Ctrl+P` or `:` |
+
+**Workaround for terminals that let you remap keys** (for example iTerm2 Preferences → Keys → Key Bindings, WezTerm `SendString("\x10")`, or similar): bind `Cmd+P` to send byte **`0x10`** (`Ctrl+P`). Because `Ctrl+P` works in every terminal without protocol negotiation, sending `0x10` gives identical `Cmd+P` behaviour in every context.
 
 ## Terminal Image Support Matrix
 

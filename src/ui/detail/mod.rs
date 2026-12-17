@@ -96,7 +96,10 @@ fn render_breadcrumb(
     let right_text = if palette_active {
         "Command Palette Active ".to_string()
     } else {
-        format!(":cmd  Ctrl+P palette  │  {user_handle}  │  ? help ")
+        format!(
+            ":cmd  {} palette  │  {user_handle}  │  ? help ",
+            app.ctrl_or_cmd_p_label()
+        )
     };
     let right_width = UnicodeWidthStr::width(right_text.as_str());
 

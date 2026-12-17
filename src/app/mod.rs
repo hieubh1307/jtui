@@ -31,7 +31,8 @@ pub use crate::app::composer::{
 pub use crate::app::detail::{DetailState, DetailTab, LinkNavItem};
 pub use crate::app::image_viewer::{ImageViewerState, ZoomMode};
 pub use crate::app::keymap::{
-    Action, HelpRow, HelpSection, KeyContext, Keymap, KeymapOverrideError,
+    Action, HelpRow, HelpSection, KeyContext, Keymap, KeymapOverrideError, has_non_text_modifier,
+    normalize_key_event,
 };
 pub use crate::app::media_state::{
     EncodeTarget, EncodedImage, ImageLoadState, InlineProtoKey, MediaState, ThumbProtoKey,
@@ -435,6 +436,13 @@ pub struct App {
     pub spinner_tick: usize,
     /// Set to `true` when the app should exit the TEA loop.
     pub should_quit: bool,
+    /// Whether Kitty keyboard enhancement flags (`DISAMBIGUATE_ESCAPE_CODES`) are active.
+    pub keyboard_enhanced: bool,
+    /// Whether hints, headers, and help should display `Cmd+P` instead of `Ctrl+P`.
+    ///
+    /// Defaults to `false` so unit and snapshot tests stay deterministic across platforms.
+    /// Set to `true` at runtime on macOS only when `keyboard_enhanced` is active.
+    pub show_cmd_p_hint: bool,
     /// Current wall-clock timestamp (Unix seconds) for deterministic relative times in `view()`.
     pub now_unix_secs: i64,
 }
@@ -520,6 +528,8 @@ impl App {
             toast_expires_at: None,
             spinner_tick: 0,
             should_quit: false,
+            keyboard_enhanced: false,
+            show_cmd_p_hint: false,
             now_unix_secs,
         }
     }
@@ -528,6 +538,16 @@ impl App {
     #[must_use]
     pub const fn theme(&self) -> Theme {
         Theme::for_kind(self.theme_kind)
+    }
+
+    /// Returns `"Cmd+P"` when macOS enhanced `Cmd+P` hints are active, otherwise `"Ctrl+P"`.
+    #[must_use]
+    pub const fn ctrl_or_cmd_p_label(&self) -> &'static str {
+        if self.show_cmd_p_hint {
+            "Cmd+P"
+        } else {
+            "Ctrl+P"
+        }
     }
 
     /// Hydrates list, filter counts, issue/comment caches, user metadata, and last-seen state from SQLite.
@@ -2729,8 +2749,9 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Effect> {
     }
 }
 
-fn handle_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
-    if matches!(key.code, KeyCode::Char('c' | 'C')) && key.modifiers.contains(KeyModifiers::CONTROL)
+fn handle_key(app: &mut App, raw_key: KeyEvent) -> Vec<Effect> {
+    if matches!(raw_key.code, KeyCode::Char('c' | 'C'))
+        && raw_key.modifiers.contains(KeyModifiers::CONTROL)
     {
         app.should_quit = true;
         return Vec::new();
@@ -2738,6 +2759,22 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
 
     // Clear transient toast on next interaction.
     app.clear_toast();
+
+    // Respect explicit `[keys]` bindings for `cmd+...` / `super+...` on normal screens
+    // before normalizing `Cmd+P` to `Ctrl+P`.
+    let in_normal_screen = app.overlay.is_none()
+        && !(matches!(app.active_screen(), Screen::List)
+            && app.list.input_mode != ListInputMode::Normal)
+        && !(matches!(app.active_screen(), Screen::Board) && app.board.filter_input_active);
+
+    if in_normal_screen
+        && raw_key.modifiers.contains(KeyModifiers::SUPER)
+        && let Some(action) = app.keymap.resolve(app.active_key_context(), raw_key)
+    {
+        return apply_action(app, action);
+    }
+
+    let key = normalize_key_event(raw_key);
 
     if app.overlay.is_some() {
         return handle_overlay_key(app, key);
@@ -2787,10 +2824,7 @@ fn handle_fuzzy_input(app: &mut App, key: KeyEvent) -> Vec<Effect> {
             app.list.fuzzy_query.clear();
             app.list.recompute_fuzzy_reset_selection();
         }
-        KeyCode::Char(c)
-            if !key.modifiers.contains(KeyModifiers::CONTROL)
-                && !key.modifiers.contains(KeyModifiers::ALT) =>
-        {
+        KeyCode::Char(c) if !has_non_text_modifier(key.modifiers) => {
             app.list.fuzzy_query.push(c);
             app.list.recompute_fuzzy_reset_selection();
         }
@@ -2832,10 +2866,7 @@ fn handle_jql_input(app: &mut App, key: KeyEvent) -> Vec<Effect> {
             app.list.jql_draft.clear();
             Vec::new()
         }
-        KeyCode::Char(c)
-            if !key.modifiers.contains(KeyModifiers::CONTROL)
-                && !key.modifiers.contains(KeyModifiers::ALT) =>
-        {
+        KeyCode::Char(c) if !has_non_text_modifier(key.modifiers) => {
             app.list.jql_draft.push(c);
             Vec::new()
         }
@@ -4042,7 +4073,10 @@ fn handle_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
             }
             TransitionStep::LoadError(_) => match key.code {
                 KeyCode::Esc => OverlayAction::Close,
-                KeyCode::Char('r') | KeyCode::Enter => OverlayAction::RetryLoad,
+                KeyCode::Char('r') if !has_non_text_modifier(key.modifiers) => {
+                    OverlayAction::RetryLoad
+                }
+                KeyCode::Enter => OverlayAction::RetryLoad,
                 _ => OverlayAction::None,
             },
             TransitionStep::PickTransition(picker) => match key.code {
@@ -4089,10 +4123,7 @@ fn handle_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
                     picker.recompute_fuzzy(&tr.transitions);
                     OverlayAction::None
                 }
-                KeyCode::Char(c)
-                    if !key.modifiers.contains(KeyModifiers::CONTROL)
-                        && !key.modifiers.contains(KeyModifiers::ALT) =>
-                {
+                KeyCode::Char(c) if !has_non_text_modifier(key.modifiers) => {
                     picker.query.push(c);
                     picker.recompute_fuzzy(&tr.transitions);
                     OverlayAction::None
@@ -4405,7 +4436,10 @@ fn handle_edit_field_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
             }
             EditFieldStep::LoadError(_) => match key.code {
                 KeyCode::Esc => EditAction::Close,
-                KeyCode::Char('r') | KeyCode::Enter => EditAction::RetryLoad,
+                KeyCode::Char('r') if !has_non_text_modifier(key.modifiers) => {
+                    EditAction::RetryLoad
+                }
+                KeyCode::Enter => EditAction::RetryLoad,
                 _ => EditAction::None,
             },
             EditFieldStep::PickField(picker) => match key.code {
@@ -4452,10 +4486,7 @@ fn handle_edit_field_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
                     picker.recompute_fuzzy(&ef.fields);
                     EditAction::None
                 }
-                KeyCode::Char(c)
-                    if !key.modifiers.contains(KeyModifiers::CONTROL)
-                        && !key.modifiers.contains(KeyModifiers::ALT) =>
-                {
+                KeyCode::Char(c) if !has_non_text_modifier(key.modifiers) => {
                     picker.query.push(c);
                     picker.recompute_fuzzy(&ef.fields);
                     EditAction::None
@@ -4750,10 +4781,7 @@ fn handle_palette_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
                 palette.recompute_fuzzy();
                 PaletteOutcome::None
             }
-            KeyCode::Char(c)
-                if !key.modifiers.contains(KeyModifiers::CONTROL)
-                    && !key.modifiers.contains(KeyModifiers::ALT) =>
-            {
+            KeyCode::Char(c) if !has_non_text_modifier(key.modifiers) => {
                 palette.query.push(c);
                 palette.error = None;
                 palette.recompute_fuzzy();
@@ -4781,14 +4809,24 @@ fn handle_help_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
     let Some(Overlay::Help(help)) = app.overlay.as_mut() else {
         return Vec::new();
     };
+    let plain = !has_non_text_modifier(key.modifiers);
     match key.code {
-        KeyCode::Esc | KeyCode::Char('?' | 'q') => {
+        KeyCode::Esc => {
             app.overlay = None;
         }
-        KeyCode::Down | KeyCode::Char('j') => {
+        KeyCode::Char('?' | 'q') if plain => {
+            app.overlay = None;
+        }
+        KeyCode::Down => {
             apply_scroll_delta(&mut help.scroll, 1);
         }
-        KeyCode::Up | KeyCode::Char('k') => {
+        KeyCode::Char('j') if plain => {
+            apply_scroll_delta(&mut help.scroll, 1);
+        }
+        KeyCode::Up => {
+            apply_scroll_delta(&mut help.scroll, -1);
+        }
+        KeyCode::Char('k') if plain => {
             apply_scroll_delta(&mut help.scroll, -1);
         }
         KeyCode::PageDown => {
@@ -4803,10 +4841,16 @@ fn handle_help_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
         KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
             apply_scroll_delta(&mut help.scroll, -(PAGE_JUMP_ROWS as isize));
         }
-        KeyCode::Home | KeyCode::Char('g') => {
+        KeyCode::Home => {
             help.scroll = 0;
         }
-        KeyCode::End | KeyCode::Char('G') => {
+        KeyCode::Char('g') if plain => {
+            help.scroll = 0;
+        }
+        KeyCode::End => {
+            help.scroll = usize::MAX;
+        }
+        KeyCode::Char('G') if plain => {
             help.scroll = usize::MAX;
         }
         _ => {}
@@ -4853,8 +4897,9 @@ fn resolve_saved_filter_index(filters: &[SavedFilter], query: &str) -> Option<us
 }
 
 fn handle_confirm_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
+    let plain = !has_non_text_modifier(key.modifiers);
     match key.code {
-        KeyCode::Char('y' | 'Y') | KeyCode::Enter => {
+        KeyCode::Enter => {
             let Some(Overlay::Confirm(confirm)) = app.overlay.take() else {
                 return Vec::new();
             };
@@ -4868,7 +4913,25 @@ fn handle_confirm_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
                 }],
             }
         }
-        KeyCode::Char('n' | 'N') | KeyCode::Esc => {
+        KeyCode::Char('y' | 'Y') if plain => {
+            let Some(Overlay::Confirm(confirm)) = app.overlay.take() else {
+                return Vec::new();
+            };
+            match confirm.action {
+                ConfirmAction::DeleteComment {
+                    issue_key,
+                    comment_id,
+                } => vec![Effect::DeleteComment {
+                    key: issue_key,
+                    comment_id,
+                }],
+            }
+        }
+        KeyCode::Esc => {
+            app.overlay = None;
+            Vec::new()
+        }
+        KeyCode::Char('n' | 'N') if plain => {
             app.overlay = None;
             Vec::new()
         }
@@ -5589,8 +5652,7 @@ fn handle_create_issue_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> 
                         CreateAction::None
                     }
                     KeyCode::Char(c)
-                        if !key.modifiers.contains(KeyModifiers::CONTROL)
-                            && !key.modifiers.contains(KeyModifiers::ALT)
+                        if !has_non_text_modifier(key.modifiers)
                             && (c.is_ascii_alphanumeric() || c == '_') =>
                     {
                         project_input.push(c.to_ascii_uppercase());
@@ -5608,8 +5670,14 @@ fn handle_create_issue_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> 
                 }
                 CreateIssueStep::LoadIssueTypesError(_) => match key.code {
                     KeyCode::Esc => CreateAction::Close,
-                    KeyCode::Char('r') | KeyCode::Enter => CreateAction::RetryIssueTypes,
-                    KeyCode::Char('p') | KeyCode::Tab if !is_subtask => CreateAction::EditProject,
+                    KeyCode::Enter => CreateAction::RetryIssueTypes,
+                    KeyCode::Char('r') if !has_non_text_modifier(key.modifiers) => {
+                        CreateAction::RetryIssueTypes
+                    }
+                    KeyCode::Tab if !is_subtask => CreateAction::EditProject,
+                    KeyCode::Char('p') if !is_subtask && !has_non_text_modifier(key.modifiers) => {
+                        CreateAction::EditProject
+                    }
                     _ => CreateAction::None,
                 },
                 CreateIssueStep::PickIssueType(picker) => match key.code {
@@ -5657,10 +5725,7 @@ fn handle_create_issue_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> 
                         picker.recompute_fuzzy();
                         CreateAction::None
                     }
-                    KeyCode::Char(c)
-                        if !key.modifiers.contains(KeyModifiers::CONTROL)
-                            && !key.modifiers.contains(KeyModifiers::ALT) =>
-                    {
+                    KeyCode::Char(c) if !has_non_text_modifier(key.modifiers) => {
                         picker.query.push(c);
                         picker.recompute_fuzzy();
                         CreateAction::None
@@ -5686,7 +5751,10 @@ fn handle_create_issue_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> 
                             CreateAction::Close
                         }
                     }
-                    KeyCode::Char('r') | KeyCode::Enter => CreateAction::RetryFields,
+                    KeyCode::Enter => CreateAction::RetryFields,
+                    KeyCode::Char('r') if !has_non_text_modifier(key.modifiers) => {
+                        CreateAction::RetryFields
+                    }
                     _ => CreateAction::None,
                 },
                 CreateIssueStep::Form { form, .. } => {
@@ -6182,10 +6250,7 @@ fn handle_board_filter_input(app: &mut App, key: KeyEvent) -> Vec<Effect> {
             app.board.fuzzy_query.clear();
             app.board.clamp_selections();
         }
-        KeyCode::Char(c)
-            if !key.modifiers.contains(KeyModifiers::CONTROL)
-                && !key.modifiers.contains(KeyModifiers::ALT) =>
-        {
+        KeyCode::Char(c) if !has_non_text_modifier(key.modifiers) => {
             app.board.fuzzy_query.push(c);
             app.board.clamp_selections();
         }
@@ -6213,7 +6278,8 @@ fn handle_board_picker_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> 
             }
             BoardPickerStep::LoadError(_) => match key.code {
                 KeyCode::Esc => PickerAction::Close,
-                KeyCode::Char('r') | KeyCode::Enter => PickerAction::Retry,
+                KeyCode::Enter => PickerAction::Retry,
+                KeyCode::Char('r') if !has_non_text_modifier(key.modifiers) => PickerAction::Retry,
                 _ => PickerAction::None,
             },
             BoardPickerStep::Pick(picker) => match key.code {
@@ -6259,10 +6325,7 @@ fn handle_board_picker_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> 
                     picker.recompute_fuzzy(&bp.boards);
                     PickerAction::None
                 }
-                KeyCode::Char(c)
-                    if !key.modifiers.contains(KeyModifiers::CONTROL)
-                        && !key.modifiers.contains(KeyModifiers::ALT) =>
-                {
+                KeyCode::Char(c) if !has_non_text_modifier(key.modifiers) => {
                     picker.query.push(c);
                     picker.recompute_fuzzy(&bp.boards);
                     PickerAction::None

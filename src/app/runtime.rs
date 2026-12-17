@@ -4,12 +4,15 @@ use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use color_eyre::eyre::{Result, WrapErr};
 use crossterm::cursor::{Hide, Show};
-use crossterm::event::{Event, EventStream, KeyEventKind};
+use crossterm::event::{
+    Event, EventStream, KeyEventKind, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+};
 use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
@@ -24,7 +27,10 @@ use tracing_subscriber::EnvFilter;
 
 use crate::app::composer::{resolve_editor_command, split_editor_command};
 use crate::app::media_state::{EncodeTarget, EncodedImage, ImageLoadState, MediaState};
-use crate::app::terminal::{ResilientBackend, init_fullscreen_terminal};
+use crate::app::terminal::{
+    KEYBOARD_ENHANCEMENT_FLAGS, ResilientBackend, TerminalSuspendOps, detect_keyboard_enhancement,
+    init_fullscreen_terminal, suspend_for_editor_with,
+};
 use crate::app::{App, Effect, Msg, Toast, ToastLevel, update};
 use crate::backend::{BackendError, DEFAULT_LIST_FIELDS, JiraBackend};
 use crate::cache::CacheStore;
@@ -60,10 +66,32 @@ pub fn init_logging(log_level: &str) -> Result<WorkerGuard> {
     Ok(guard)
 }
 
-/// Restores terminal raw mode, alternate screen, and cursor visibility.
+/// Tracks whether Kitty keyboard enhancement flags are currently pushed on the active terminal.
+///
+/// Checked atomically by [`restore_terminal`] (including from the panic hook) and [`TerminalGuard`]
+/// so flags are popped on every exit path and never left enabled in the user's shell.
+static KEYBOARD_ENHANCEMENT_PUSHED: AtomicBool = AtomicBool::new(false);
+
+fn push_keyboard_enhancement_flags() -> io::Result<()> {
+    execute!(
+        io::stdout(),
+        PushKeyboardEnhancementFlags(KEYBOARD_ENHANCEMENT_FLAGS)
+    )?;
+    KEYBOARD_ENHANCEMENT_PUSHED.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+fn pop_keyboard_enhancement_flags_if_active() {
+    if KEYBOARD_ENHANCEMENT_PUSHED.swap(false, Ordering::SeqCst) {
+        let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
+    }
+}
+
+/// Restores keyboard enhancement flags, alternate screen, cursor visibility, and terminal raw mode.
 pub fn restore_terminal() {
-    let _ = disable_raw_mode();
+    pop_keyboard_enhancement_flags_if_active();
     let _ = execute!(io::stdout(), LeaveAlternateScreen, Show);
+    let _ = disable_raw_mode();
 }
 
 /// Installs a panic hook that always restores the terminal before printing the panic report.
@@ -97,6 +125,20 @@ impl TerminalGuard {
         self.in_alt_screen = true;
         Ok(())
     }
+
+    /// Pushes `DISAMBIGUATE_ESCAPE_CODES` on the alternate screen, logging and falling back cleanly on error.
+    fn enable_keyboard_enhancement(&mut self) -> bool {
+        match push_keyboard_enhancement_flags() {
+            Ok(()) => true,
+            Err(err) => {
+                tracing::warn!(
+                    error = %err,
+                    "failed to push keyboard enhancement flags; continuing without enhanced keyboard mode"
+                );
+                false
+            }
+        }
+    }
 }
 
 impl Drop for TerminalGuard {
@@ -104,8 +146,9 @@ impl Drop for TerminalGuard {
         if self.in_alt_screen {
             restore_terminal();
         } else {
-            let _ = disable_raw_mode();
+            pop_keyboard_enhancement_flags_if_active();
             let _ = execute!(io::stdout(), Show);
+            let _ = disable_raw_mode();
         }
     }
 }
@@ -135,6 +178,14 @@ pub async fn run_tui_with_cache(
     );
     app.set_picker_init(picker_init);
 
+    // Probe Kitty keyboard enhancement support with a short bounded timeout before EventStream starts.
+    let kb_init = detect_keyboard_enhancement();
+    tracing::info!(
+        supported = kb_init.supported,
+        warning = ?kb_init.warning,
+        "probed terminal keyboard enhancement support"
+    );
+
     let max_cache_bytes = app
         .config
         .ui
@@ -144,6 +195,13 @@ pub async fn run_tui_with_cache(
     let disk_cache = Arc::new(DiskCache::for_site(&app.base_url, max_cache_bytes));
 
     guard.enter_alternate_screen()?;
+    let keyboard_enhanced = if kb_init.supported {
+        guard.enable_keyboard_enhancement()
+    } else {
+        false
+    };
+    app.keyboard_enhanced = keyboard_enhanced;
+    app.show_cmd_p_hint = cfg!(target_os = "macos") && keyboard_enhanced;
 
     let stdout = io::stdout();
     let term_backend = CrosstermBackend::new(stdout);
@@ -274,8 +332,15 @@ pub async fn run_tui_with_cache(
         if let Some((seq, issue_key, initial_text)) = pending_editor {
             // Release stdin from crossterm's EventStream while the external editor owns the TTY.
             drop(events);
-            let editor_result =
-                run_external_editor_suspended(&mut terminal, &issue_key, seq, &initial_text);
+            let (editor_result, still_enhanced) = run_external_editor_suspended(
+                &mut terminal,
+                app.keyboard_enhanced,
+                &issue_key,
+                seq,
+                &initial_text,
+            );
+            app.keyboard_enhanced = still_enhanced;
+            app.show_cmd_p_hint = cfg!(target_os = "macos") && still_enhanced;
             events = EventStream::new();
             let follow_up = update(
                 &mut app,
@@ -863,29 +928,69 @@ fn split_editor_effects(effects: Vec<Effect>) -> (Option<(u64, String, String)>,
     (editor, rest)
 }
 
+struct LiveSuspendOps<'a> {
+    terminal: &'a mut Terminal<ResilientBackend<CrosstermBackend<io::Stdout>>>,
+    repush_ok: bool,
+}
+
+impl TerminalSuspendOps for LiveSuspendOps<'_> {
+    fn pop_keyboard_enhancement(&mut self) {
+        pop_keyboard_enhancement_flags_if_active();
+    }
+
+    fn leave_alternate_screen(&mut self) {
+        let _ = execute!(io::stdout(), LeaveAlternateScreen, Show);
+    }
+
+    fn disable_raw_mode(&mut self) {
+        let _ = disable_raw_mode();
+    }
+
+    fn enable_raw_mode(&mut self) {
+        if let Err(err) = enable_raw_mode() {
+            tracing::error!(error = %err, "failed to re-enable raw mode after $EDITOR");
+        }
+    }
+
+    fn enter_alternate_screen(&mut self) {
+        if let Err(err) = execute!(io::stdout(), EnterAlternateScreen, Hide) {
+            tracing::error!(error = %err, "failed to re-enter alternate screen after $EDITOR");
+        }
+    }
+
+    fn push_keyboard_enhancement(&mut self) {
+        if let Err(err) = push_keyboard_enhancement_flags() {
+            tracing::warn!(
+                error = %err,
+                "failed to re-push keyboard enhancement flags after $EDITOR"
+            );
+            self.repush_ok = false;
+        }
+    }
+
+    fn clear_terminal(&mut self) {
+        if let Err(err) = self.terminal.clear() {
+            tracing::error!(error = %err, "failed to clear terminal after $EDITOR");
+        }
+    }
+}
+
 fn run_external_editor_suspended(
     terminal: &mut Terminal<ResilientBackend<CrosstermBackend<io::Stdout>>>,
+    keyboard_enhanced: bool,
     issue_key: &str,
     seq: u64,
     initial_text: &str,
-) -> std::result::Result<String, String> {
-    restore_terminal();
-
+) -> (std::result::Result<String, String>, bool) {
+    let mut ops = LiveSuspendOps {
+        terminal,
+        repush_ok: keyboard_enhanced,
+    };
     let command = resolve_editor_command();
-    let edit_result = edit_markdown_with_command(&command, issue_key, seq, initial_text);
-
-    // Always restore raw mode + alternate screen even when the editor fails.
-    if let Err(err) = enable_raw_mode() {
-        tracing::error!(error = %err, "failed to re-enable raw mode after $EDITOR");
-    }
-    if let Err(err) = execute!(io::stdout(), EnterAlternateScreen, Hide) {
-        tracing::error!(error = %err, "failed to re-enter alternate screen after $EDITOR");
-    }
-    if let Err(err) = terminal.clear() {
-        tracing::error!(error = %err, "failed to clear terminal after $EDITOR");
-    }
-
-    edit_result
+    let edit_result = suspend_for_editor_with(&mut ops, keyboard_enhanced, || {
+        edit_markdown_with_command(&command, issue_key, seq, initial_text)
+    });
+    (edit_result, ops.repush_ok)
 }
 
 /// Writes `initial_text` to a temporary `.md` file, invokes `command <file>`, reads the updated

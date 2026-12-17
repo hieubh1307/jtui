@@ -16,6 +16,7 @@ pub fn render_palette_overlay(
     frame: &mut Frame<'_>,
     area: Rect,
     palette: &PaletteOverlay,
+    show_cmd_p_hint: bool,
     theme: &Theme,
 ) {
     if area.width < 24 || area.height < 9 {
@@ -25,12 +26,17 @@ pub fn render_palette_overlay(
     let modal_area = centered_modal_rect(area, 92, 22, 36, 9);
     frame.render_widget(Clear, modal_area);
 
+    let palette_key = if show_cmd_p_hint { "Cmd+P" } else { "Ctrl+P" };
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(theme.border_focused)
         .title_top(
-            Line::from(Span::styled(" Command Palette (Ctrl+P / :) ", theme.accent)).left_aligned(),
+            Line::from(Span::styled(
+                format!(" Command Palette ({palette_key} / :) "),
+                theme.accent,
+            ))
+            .left_aligned(),
         )
         .title_top(Line::from(Span::styled(" fuzzy match ", theme.muted)).right_aligned());
 

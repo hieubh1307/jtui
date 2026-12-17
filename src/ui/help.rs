@@ -113,9 +113,11 @@ pub fn build_help_lines(
     width: usize,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
-    let sections = app
-        .keymap
-        .help_sections(help.origin_context, app.list.filters.len());
+    let sections = app.keymap.help_sections_with_cmd(
+        help.origin_context,
+        app.list.filters.len(),
+        app.show_cmd_p_hint,
+    );
     let key_col_w = (width / 3).clamp(14, 24);
     let desc_col_w = width.saturating_sub(key_col_w + 4).max(10);
 

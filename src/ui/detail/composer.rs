@@ -52,6 +52,7 @@ pub fn render_composer_overlay(
     area: Rect,
     composer: &ComposerOverlay,
     anchored_on_detail_comments: bool,
+    show_cmd_p_hint: bool,
     theme: &Theme,
 ) {
     if area.width < 20 || area.height < 8 {
@@ -114,12 +115,14 @@ pub fn render_composer_overlay(
     ])
     .split(inner);
 
-    render_mode_bar(frame, rows[0], composer, theme);
+    render_mode_bar(frame, rows[0], composer, show_cmd_p_hint, theme);
     render_rule(frame, rows[1], theme);
 
     match composer.mode {
         ComposerMode::Write => render_write_body(frame, rows[2], composer, theme),
-        ComposerMode::Preview => render_preview_body(frame, rows[2], composer, theme),
+        ComposerMode::Preview => {
+            render_preview_body(frame, rows[2], composer, show_cmd_p_hint, theme);
+        }
     }
 
     render_rule(frame, rows[3], theme);
@@ -175,9 +178,16 @@ pub fn render_confirm_overlay(
     frame.render_widget(Paragraph::new(actions), chunks[1]);
 }
 
-fn render_mode_bar(frame: &mut Frame<'_>, area: Rect, composer: &ComposerOverlay, theme: &Theme) {
+fn render_mode_bar(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    composer: &ComposerOverlay,
+    show_cmd_p_hint: bool,
+    theme: &Theme,
+) {
     let fmt = composer.format_label();
     let preview_label = format!("Preview ({fmt})");
+    let preview_key = if show_cmd_p_hint { "Cmd+P" } else { "Ctrl+P" };
 
     let mut spans = vec![Span::raw("  ")];
     if composer.mode == ComposerMode::Write {
@@ -193,7 +203,7 @@ fn render_mode_bar(frame: &mut Frame<'_>, area: Rect, composer: &ComposerOverlay
     spans.push(Span::styled("Ctrl+E", theme.keycap));
     spans.push(Span::styled(" Launch $EDITOR", theme.muted));
     spans.push(Span::raw("   "));
-    spans.push(Span::styled("Ctrl+P", theme.keycap));
+    spans.push(Span::styled(preview_key, theme.keycap));
     spans.push(Span::styled(" Toggle Preview", theme.muted));
 
     let right_text = format!("Target: Jira {fmt} ");
@@ -472,6 +482,7 @@ fn render_preview_body(
     frame: &mut Frame<'_>,
     area: Rect,
     composer: &ComposerOverlay,
+    show_cmd_p_hint: bool,
     theme: &Theme,
 ) {
     let padded = Rect {
@@ -486,8 +497,9 @@ fn render_preview_body(
 
     let draft = composer.markdown_text();
     if draft.trim().is_empty() {
+        let preview_key = if show_cmd_p_hint { "Cmd+P" } else { "Ctrl+P" };
         let msg = Line::from(Span::styled(
-            "Nothing to preview yet — press Ctrl+P to return to Write mode.",
+            format!("Nothing to preview yet — press {preview_key} to return to Write mode."),
             theme.muted,
         ));
         frame.render_widget(Paragraph::new(msg), padded);

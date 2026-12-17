@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use directories::UserDirs;
 
+use crate::app::keymap::has_non_text_modifier;
+
 /// Maximum number of path completion candidates shown in the upload modal.
 const MAX_PATH_CANDIDATES: usize = 50;
 
@@ -160,7 +162,6 @@ impl UploadAttachmentOverlay {
     /// Handles a key event while the upload modal is focused.
     pub fn handle_key(&mut self, key: KeyEvent) -> UploadKeyOutcome {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        let alt = key.modifiers.contains(KeyModifiers::ALT);
 
         match key.code {
             KeyCode::Esc => UploadKeyOutcome::Close,
@@ -203,7 +204,7 @@ impl UploadAttachmentOverlay {
                 self.refresh_candidates();
                 UploadKeyOutcome::Consumed
             }
-            KeyCode::Char(c) if !ctrl && !alt => {
+            KeyCode::Char(c) if !has_non_text_modifier(key.modifiers) => {
                 self.input.push(c);
                 self.error = None;
                 self.refresh_candidates();

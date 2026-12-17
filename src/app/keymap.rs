@@ -196,12 +196,46 @@ pub enum Action {
     CycleAssigneeFilter,
 }
 
+/// Returns `true` when `modifiers` includes a command/shortcut modifier (`Ctrl`, `Alt`, `Super`,
+/// `Hyper`, or `Meta`) that must prevent inserting printable characters into text inputs.
+#[must_use]
+pub const fn has_non_text_modifier(modifiers: KeyModifiers) -> bool {
+    modifiers.intersects(
+        KeyModifiers::CONTROL
+            .union(KeyModifiers::ALT)
+            .union(KeyModifiers::SUPER)
+            .union(KeyModifiers::HYPER)
+            .union(KeyModifiers::META),
+    )
+}
+
+/// Normalizes a terminal [`KeyEvent`] once at the application entry point.
+///
+/// Maps `Cmd+P` (`Super+P`, with no `Ctrl`/`Alt`/`Hyper`/`Meta`) to `Ctrl+P` so `Cmd+P`
+/// behaves identically to `Ctrl+P` across every screen, picker, and composer without
+/// repeating `SUPER` checks at each call site.
+#[must_use]
+pub fn normalize_key_event(mut key: KeyEvent) -> KeyEvent {
+    if matches!(key.code, KeyCode::Char('p' | 'P'))
+        && key.modifiers.contains(KeyModifiers::SUPER)
+        && !key.modifiers.intersects(
+            KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::HYPER | KeyModifiers::META,
+        )
+    {
+        key.code = KeyCode::Char('p');
+        key.modifiers
+            .remove(KeyModifiers::SUPER | KeyModifiers::SHIFT);
+        key.modifiers.insert(KeyModifiers::CONTROL);
+    }
+    key
+}
+
 /// Normalized key chord for binding lookup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct KeyChord {
     /// Primary key code.
     pub code: KeyCode,
-    /// Modifier flags (SHIFT normalized for printable chars).
+    /// Modifier flags (SHIFT normalized for printable chars and BackTab).
     pub modifiers: KeyModifiers,
 }
 
@@ -224,29 +258,41 @@ impl KeyChord {
         }
     }
 
+    /// Creates a chord with `Super` (`Cmd` on macOS) held.
+    #[must_use]
+    pub const fn super_key(c: char) -> Self {
+        Self {
+            code: KeyCode::Char(c),
+            modifiers: KeyModifiers::SUPER,
+        }
+    }
+
     /// Normalizes a crossterm [`KeyEvent`] into a lookup [`KeyChord`].
     #[must_use]
     pub fn from_event(event: KeyEvent) -> Self {
         let mut modifiers = event.modifiers;
         let code = match event.code {
             KeyCode::Char(c) => {
-                if modifiers.contains(KeyModifiers::CONTROL)
-                    || modifiers.contains(KeyModifiers::ALT)
-                {
+                if has_non_text_modifier(modifiers) {
                     modifiers.remove(KeyModifiers::SHIFT);
                     KeyCode::Char(c.to_ascii_lowercase())
                 } else {
-                    // For printable chars without Ctrl/Alt, case already encodes Shift (e.g. 'J', 'G', '?').
+                    // For printable chars without command modifiers, case already encodes Shift (e.g. 'J', 'G', '?').
                     modifiers.remove(KeyModifiers::SHIFT);
                     KeyCode::Char(c)
                 }
+            }
+            KeyCode::BackTab => {
+                // Both legacy `ESC [ Z` and Kitty `CSI 9 ; 2 u` include SHIFT on BackTab.
+                modifiers.remove(KeyModifiers::SHIFT);
+                KeyCode::BackTab
             }
             other => other,
         };
         Self { code, modifiers }
     }
 
-    /// Parses a key string from `config.toml` (e.g. `"ctrl+p"`, `"j"`, `"enter"`, `"/"`).
+    /// Parses a key string from `config.toml` (e.g. `"ctrl+p"`, `"cmd+k"`, `"j"`, `"enter"`, `"/"`).
     #[must_use]
     pub fn parse(raw: &str) -> Option<Self> {
         let trimmed = raw.trim();
@@ -263,6 +309,7 @@ impl KeyChord {
             match m.trim().to_ascii_lowercase().as_str() {
                 "ctrl" | "control" => modifiers |= KeyModifiers::CONTROL,
                 "alt" | "meta" => modifiers |= KeyModifiers::ALT,
+                "cmd" | "command" | "super" => modifiers |= KeyModifiers::SUPER,
                 "shift" => modifiers |= KeyModifiers::SHIFT,
                 _ => return None,
             }
@@ -272,8 +319,18 @@ impl KeyChord {
         let code = match lower.as_str() {
             "enter" | "return" => KeyCode::Enter,
             "esc" | "escape" => KeyCode::Esc,
-            "tab" => KeyCode::Tab,
-            "backtab" => KeyCode::BackTab,
+            "tab" => {
+                if modifiers.contains(KeyModifiers::SHIFT) {
+                    modifiers.remove(KeyModifiers::SHIFT);
+                    KeyCode::BackTab
+                } else {
+                    KeyCode::Tab
+                }
+            }
+            "backtab" => {
+                modifiers.remove(KeyModifiers::SHIFT);
+                KeyCode::BackTab
+            }
             "backspace" => KeyCode::Backspace,
             "up" => KeyCode::Up,
             "down" => KeyCode::Down,
@@ -295,9 +352,7 @@ impl KeyChord {
                 if chars.next().is_some() {
                     return None;
                 }
-                if modifiers.contains(KeyModifiers::CONTROL)
-                    || modifiers.contains(KeyModifiers::ALT)
-                {
+                if has_non_text_modifier(modifiers) {
                     modifiers.remove(KeyModifiers::SHIFT);
                     KeyCode::Char(ch.to_ascii_lowercase())
                 } else if modifiers.contains(KeyModifiers::SHIFT) {
@@ -312,15 +367,19 @@ impl KeyChord {
         Some(Self { code, modifiers })
     }
 
-    /// Formats a chord into a human-friendly keycap label for the footer.
+    /// Formats a chord into a human-friendly keycap label for the footer/help, rendering
+    /// `KeyModifiers::SUPER` as `Cmd+` when `prefer_cmd_label` is `true` and `Super+` otherwise.
     #[must_use]
-    pub fn display_label(self) -> String {
+    pub fn display_label_with_cmd(self, prefer_cmd_label: bool) -> String {
         let mut prefix = String::new();
         if self.modifiers.contains(KeyModifiers::CONTROL) {
             prefix.push_str("Ctrl+");
         }
         if self.modifiers.contains(KeyModifiers::ALT) {
             prefix.push_str("Alt+");
+        }
+        if self.modifiers.contains(KeyModifiers::SUPER) {
+            prefix.push_str(if prefer_cmd_label { "Cmd+" } else { "Super+" });
         }
         let key = match self.code {
             KeyCode::Enter => "Enter".to_string(),
@@ -337,13 +396,24 @@ impl KeyChord {
             KeyCode::Home => "Home".to_string(),
             KeyCode::End => "End".to_string(),
             KeyCode::Char(' ') => "Space".to_string(),
-            KeyCode::Char(c) if self.modifiers.contains(KeyModifiers::CONTROL) => {
+            KeyCode::Char(c)
+                if self.modifiers.contains(KeyModifiers::CONTROL)
+                    || self.modifiers.contains(KeyModifiers::SUPER) =>
+            {
                 c.to_ascii_uppercase().to_string()
             }
             KeyCode::Char(c) => c.to_string(),
             other => format!("{other:?}"),
         };
         format!("{prefix}{key}")
+    }
+
+    /// Formats a chord into a human-friendly keycap label for the footer.
+    ///
+    /// Renders `KeyModifiers::SUPER` as `Cmd+` on macOS and `Super+` on other platforms.
+    #[must_use]
+    pub fn display_label(self) -> String {
+        self.display_label_with_cmd(cfg!(target_os = "macos"))
     }
 }
 
@@ -1133,10 +1203,22 @@ impl Keymap {
     /// Returns all formatted key labels bound to `action` in `context` (deduplicated, preserving priority).
     #[must_use]
     pub fn keys_for(&self, context: Option<KeyContext>, action: Action) -> Vec<String> {
+        self.keys_for_with_cmd(context, action, false)
+    }
+
+    /// Returns all formatted key labels bound to `action` in `context`, showing `Cmd+P` instead of
+    /// `Ctrl+P` when `show_cmd_p` is `true`.
+    #[must_use]
+    pub fn keys_for_with_cmd(
+        &self,
+        context: Option<KeyContext>,
+        action: Action,
+        show_cmd_p: bool,
+    ) -> Vec<String> {
         let mut labels = Vec::new();
         for binding in &self.bindings {
             if binding.context == context && binding.action == action {
-                let label = binding.chord.display_label();
+                let label = format_binding_label(binding.chord, show_cmd_p);
                 if !labels.contains(&label) {
                     labels.push(label);
                 }
@@ -1152,6 +1234,25 @@ impl Keymap {
         active_context: KeyContext,
         filter_count: usize,
     ) -> Vec<HelpSection> {
+        self.help_sections_with_cmd(active_context, filter_count, false)
+    }
+
+    /// Generates structured sections for the `?` help overlay, displaying `Cmd+P` instead of
+    /// `Ctrl+P` when `show_cmd_p` is `true` (active Kitty keyboard protocol on macOS).
+    #[must_use]
+    pub fn help_sections_with_cmd(
+        &self,
+        active_context: KeyContext,
+        filter_count: usize,
+        show_cmd_p: bool,
+    ) -> Vec<HelpSection> {
+        let p_key = if show_cmd_p { "Cmd+P" } else { "Ctrl+P" };
+        let palette_section_title = if show_cmd_p {
+            "Command Palette (: / Cmd+P)"
+        } else {
+            "Command Palette (: / Ctrl+P)"
+        };
+
         let mut sections = vec![
             self.build_context_section(
                 "Issue List",
@@ -1161,12 +1262,14 @@ impl Keymap {
                     KeyContext::List | KeyContext::ListFilter | KeyContext::ListJql
                 ),
                 filter_count,
+                show_cmd_p,
             ),
             self.build_context_section(
                 "Issue Detail",
                 Some(KeyContext::Detail),
                 active_context == KeyContext::Detail,
                 filter_count,
+                show_cmd_p,
             ),
             self.build_context_section(
                 "Kanban Board",
@@ -1176,14 +1279,16 @@ impl Keymap {
                     KeyContext::Board | KeyContext::BoardFilter | KeyContext::BoardPicker
                 ),
                 filter_count,
+                show_cmd_p,
             ),
             self.build_context_section(
                 "Image Viewer",
                 Some(KeyContext::ImageViewer),
                 active_context == KeyContext::ImageViewer,
                 filter_count,
+                show_cmd_p,
             ),
-            self.build_global_section(),
+            self.build_global_section(show_cmd_p),
             HelpSection {
                 title: "Modals & Editing",
                 is_active: matches!(
@@ -1231,7 +1336,7 @@ impl Keymap {
                         description: "Edit comment draft in $VISUAL / $EDITOR".to_string(),
                     },
                     HelpRow {
-                        keys: "Ctrl+P".to_string(),
+                        keys: p_key.to_string(),
                         description: "Toggle rendered ADF/Wiki preview in composer".to_string(),
                     },
                     HelpRow {
@@ -1245,7 +1350,7 @@ impl Keymap {
                 ],
             },
             HelpSection {
-                title: "Command Palette (: / Ctrl+P)",
+                title: palette_section_title,
                 is_active: active_context == KeyContext::Palette,
                 rows: vec![
                     HelpRow {
@@ -1339,13 +1444,15 @@ impl Keymap {
         sections
     }
 
-    fn build_global_section(&self) -> HelpSection {
+    fn build_global_section(&self, show_cmd_p: bool) -> HelpSection {
         let mut rows = Vec::new();
         let mut seen = Vec::new();
         for binding in &self.bindings {
             if binding.context.is_none() && !seen.contains(&binding.action) {
                 seen.push(binding.action);
-                let keys = self.keys_for(None, binding.action).join(" / ");
+                let keys = self
+                    .keys_for_with_cmd(None, binding.action, show_cmd_p)
+                    .join(" / ");
                 rows.push(HelpRow {
                     keys,
                     description: action_description(binding.action, None).to_string(),
@@ -1365,6 +1472,7 @@ impl Keymap {
         context: Option<KeyContext>,
         is_active: bool,
         filter_count: usize,
+        show_cmd_p: bool,
     ) -> HelpSection {
         let mut rows = Vec::new();
         let mut seen_actions: Vec<Action> = Vec::new();
@@ -1404,7 +1512,9 @@ impl Keymap {
                 action => {
                     if !seen_actions.contains(&action) {
                         seen_actions.push(action);
-                        let keys = self.keys_for(context, action).join(" / ");
+                        let keys = self
+                            .keys_for_with_cmd(context, action, show_cmd_p)
+                            .join(" / ");
                         rows.push(HelpRow {
                             keys,
                             description: action_description(action, context).to_string(),
@@ -1441,6 +1551,18 @@ impl Keymap {
     /// Finds the primary display key label bound to `action` in `context`.
     #[must_use]
     pub fn key_for(&self, context: KeyContext, action: Action) -> Option<String> {
+        self.key_for_with_cmd(context, action, false)
+    }
+
+    /// Finds the primary display key label bound to `action` in `context`, formatting `Ctrl+P`
+    /// as `Cmd+P` when `show_cmd_p` is `true`.
+    #[must_use]
+    pub fn key_for_with_cmd(
+        &self,
+        context: KeyContext,
+        action: Action,
+        show_cmd_p: bool,
+    ) -> Option<String> {
         self.bindings
             .iter()
             .find(|b| b.context == Some(context) && b.action == action)
@@ -1449,47 +1571,60 @@ impl Keymap {
                     .iter()
                     .find(|b| b.context.is_none() && b.action == action)
             })
-            .map(|b| b.chord.display_label())
+            .map(|b| format_binding_label(b.chord, show_cmd_p))
     }
 
     /// Generates ordered footer hints directly from the active context's bindings.
     #[must_use]
     pub fn hints_for(&self, context: KeyContext, filter_count: usize) -> Vec<KeyHint> {
+        self.hints_for_with_cmd(context, filter_count, false)
+    }
+
+    /// Generates ordered footer hints directly from the active context's bindings, displaying
+    /// `Cmd+P` instead of `Ctrl+P` when `show_cmd_p` is `true`.
+    #[must_use]
+    pub fn hints_for_with_cmd(
+        &self,
+        context: KeyContext,
+        filter_count: usize,
+        show_cmd_p: bool,
+    ) -> Vec<KeyHint> {
+        let p_key = if show_cmd_p { "Cmd+P" } else { "Ctrl+P" };
         match context {
             KeyContext::List => {
                 let nav = match (
-                    self.key_for(context, Action::MoveDown),
-                    self.key_for(context, Action::MoveUp),
+                    self.key_for_with_cmd(context, Action::MoveDown, show_cmd_p),
+                    self.key_for_with_cmd(context, Action::MoveUp, show_cmd_p),
                 ) {
                     (Some(d), Some(u)) => format!("{d}/{u}"),
                     _ => "j/k".to_string(),
                 };
                 let open = self
-                    .key_for(context, Action::OpenSelected)
+                    .key_for_with_cmd(context, Action::OpenSelected, show_cmd_p)
                     .unwrap_or_else(|| "Enter".to_string());
                 let mine = self
-                    .key_for(context, Action::ToggleMine)
+                    .key_for_with_cmd(context, Action::ToggleMine, show_cmd_p)
                     .unwrap_or_else(|| "m".to_string());
                 let fuzzy = self
-                    .key_for(context, Action::StartFuzzyFilter)
+                    .key_for_with_cmd(context, Action::StartFuzzyFilter, show_cmd_p)
                     .unwrap_or_else(|| "/".to_string());
                 let jql = self
-                    .key_for(context, Action::StartJqlEdit)
+                    .key_for_with_cmd(context, Action::StartJqlEdit, show_cmd_p)
                     .unwrap_or_else(|| "J".to_string());
                 let refresh = self
-                    .key_for(context, Action::Refresh)
+                    .key_for_with_cmd(context, Action::Refresh, show_cmd_p)
                     .unwrap_or_else(|| "r".to_string());
                 let transition = self
-                    .key_for(context, Action::Transition)
+                    .key_for_with_cmd(context, Action::Transition, show_cmd_p)
                     .unwrap_or_else(|| "t".to_string());
                 let comment = self
-                    .key_for(context, Action::Comment)
+                    .key_for_with_cmd(context, Action::Comment, show_cmd_p)
                     .unwrap_or_else(|| "c".to_string());
                 let palette = self
-                    .key_for(context, Action::OpenPalette)
+                    .key_for_with_cmd(context, Action::OpenPalette, show_cmd_p)
                     .unwrap_or_else(|| ":".to_string());
                 let quit = self
-                    .key_for(context, Action::Quit)
+                    .key_for_with_cmd(context, Action::Quit, show_cmd_p)
                     .unwrap_or_else(|| "q".to_string());
 
                 let mut hints = vec![
@@ -1583,39 +1718,39 @@ impl Keymap {
             ],
             KeyContext::Detail => {
                 let nav = match (
-                    self.key_for(context, Action::MoveDown),
-                    self.key_for(context, Action::MoveUp),
+                    self.key_for_with_cmd(context, Action::MoveDown, show_cmd_p),
+                    self.key_for_with_cmd(context, Action::MoveUp, show_cmd_p),
                 ) {
                     (Some(d), Some(u)) => format!("{d}/{u}"),
                     _ => "j/k".to_string(),
                 };
                 let images = self
-                    .key_for(context, Action::OpenImageViewer)
+                    .key_for_with_cmd(context, Action::OpenImageViewer, show_cmd_p)
                     .unwrap_or_else(|| "i".to_string());
                 let transition = self
-                    .key_for(context, Action::Transition)
+                    .key_for_with_cmd(context, Action::Transition, show_cmd_p)
                     .unwrap_or_else(|| "t".to_string());
                 let comment = self
-                    .key_for(context, Action::Comment)
+                    .key_for_with_cmd(context, Action::Comment, show_cmd_p)
                     .unwrap_or_else(|| "c".to_string());
                 let edit = self
-                    .key_for(context, Action::EditField)
+                    .key_for_with_cmd(context, Action::EditField, show_cmd_p)
                     .unwrap_or_else(|| "e".to_string());
                 let open = self
-                    .key_for(context, Action::OpenBrowser)
+                    .key_for_with_cmd(context, Action::OpenBrowser, show_cmd_p)
                     .unwrap_or_else(|| "o".to_string());
                 let copy = match (
-                    self.key_for(context, Action::CopyKey),
-                    self.key_for(context, Action::CopyUrl),
+                    self.key_for_with_cmd(context, Action::CopyKey, show_cmd_p),
+                    self.key_for_with_cmd(context, Action::CopyUrl, show_cmd_p),
                 ) {
                     (Some(k), Some(u)) => format!("{k}/{u}"),
                     _ => "y/Y".to_string(),
                 };
                 let refresh = self
-                    .key_for(context, Action::Refresh)
+                    .key_for_with_cmd(context, Action::Refresh, show_cmd_p)
                     .unwrap_or_else(|| "r".to_string());
                 let back = self
-                    .key_for(context, Action::Back)
+                    .key_for_with_cmd(context, Action::Back, show_cmd_p)
                     .unwrap_or_else(|| "Esc".to_string());
 
                 vec![
@@ -1663,30 +1798,30 @@ impl Keymap {
             }
             KeyContext::ImageViewer => {
                 let nav = match (
-                    self.key_for(context, Action::PrevImage),
-                    self.key_for(context, Action::NextImage),
+                    self.key_for_with_cmd(context, Action::PrevImage, show_cmd_p),
+                    self.key_for_with_cmd(context, Action::NextImage, show_cmd_p),
                 ) {
                     (Some(p), Some(n)) => format!("{p}/{n}"),
                     _ => "h/l".to_string(),
                 };
                 let zoom = match (
-                    self.key_for(context, Action::ZoomIn),
-                    self.key_for(context, Action::ZoomOut),
+                    self.key_for_with_cmd(context, Action::ZoomIn, show_cmd_p),
+                    self.key_for_with_cmd(context, Action::ZoomOut, show_cmd_p),
                 ) {
                     (Some(zi), Some(zo)) => format!("{zi}/{zo}"),
                     _ => "+/-".to_string(),
                 };
                 let fit = self
-                    .key_for(context, Action::ZoomFit)
+                    .key_for_with_cmd(context, Action::ZoomFit, show_cmd_p)
                     .unwrap_or_else(|| "z".to_string());
                 let open = self
-                    .key_for(context, Action::OpenAttachment)
+                    .key_for_with_cmd(context, Action::OpenAttachment, show_cmd_p)
                     .unwrap_or_else(|| "o".to_string());
                 let save = self
-                    .key_for(context, Action::SaveAttachment)
+                    .key_for_with_cmd(context, Action::SaveAttachment, show_cmd_p)
                     .unwrap_or_else(|| "s".to_string());
                 let back = self
-                    .key_for(context, Action::Back)
+                    .key_for_with_cmd(context, Action::Back, show_cmd_p)
                     .unwrap_or_else(|| "Esc".to_string());
 
                 vec![
@@ -1718,43 +1853,43 @@ impl Keymap {
             }
             KeyContext::Board => {
                 let col_nav = match (
-                    self.key_for(context, Action::PrevColumn),
-                    self.key_for(context, Action::NextColumn),
+                    self.key_for_with_cmd(context, Action::PrevColumn, show_cmd_p),
+                    self.key_for_with_cmd(context, Action::NextColumn, show_cmd_p),
                 ) {
                     (Some(l), Some(r)) => format!("{l}/{r}"),
                     _ => "h/l".to_string(),
                 };
                 let card_nav = match (
-                    self.key_for(context, Action::MoveDown),
-                    self.key_for(context, Action::MoveUp),
+                    self.key_for_with_cmd(context, Action::MoveDown, show_cmd_p),
+                    self.key_for_with_cmd(context, Action::MoveUp, show_cmd_p),
                 ) {
                     (Some(d), Some(u)) => format!("{d}/{u}"),
                     _ => "j/k".to_string(),
                 };
                 let move_card = match (
-                    self.key_for(context, Action::MoveCardLeft),
-                    self.key_for(context, Action::MoveCardRight),
+                    self.key_for_with_cmd(context, Action::MoveCardLeft, show_cmd_p),
+                    self.key_for_with_cmd(context, Action::MoveCardRight, show_cmd_p),
                 ) {
                     (Some(l), Some(r)) => format!("{l}/{r}"),
                     _ => "H/L".to_string(),
                 };
                 let open = self
-                    .key_for(context, Action::OpenSelected)
+                    .key_for_with_cmd(context, Action::OpenSelected, show_cmd_p)
                     .unwrap_or_else(|| "Enter".to_string());
                 let list = self
-                    .key_for(context, Action::SwitchToList)
+                    .key_for_with_cmd(context, Action::SwitchToList, show_cmd_p)
                     .unwrap_or_else(|| "v".to_string());
                 let fuzzy = self
-                    .key_for(context, Action::StartFuzzyFilter)
+                    .key_for_with_cmd(context, Action::StartFuzzyFilter, show_cmd_p)
                     .unwrap_or_else(|| "/".to_string());
                 let who = self
-                    .key_for(context, Action::CycleAssigneeFilter)
+                    .key_for_with_cmd(context, Action::CycleAssigneeFilter, show_cmd_p)
                     .unwrap_or_else(|| "w".to_string());
                 let pick = self
-                    .key_for(context, Action::PickBoard)
+                    .key_for_with_cmd(context, Action::PickBoard, show_cmd_p)
                     .unwrap_or_else(|| "b".to_string());
                 let refresh = self
-                    .key_for(context, Action::Refresh)
+                    .key_for_with_cmd(context, Action::Refresh, show_cmd_p)
                     .unwrap_or_else(|| "r".to_string());
 
                 vec![
@@ -1976,7 +2111,7 @@ impl Keymap {
                     label: "$EDITOR",
                 },
                 KeyHint {
-                    keys: "Ctrl+P".to_string(),
+                    keys: p_key.to_string(),
                     label: "preview",
                 },
                 KeyHint {
@@ -2024,7 +2159,7 @@ impl Keymap {
                     label: "$EDITOR",
                 },
                 KeyHint {
-                    keys: "Ctrl+P".to_string(),
+                    keys: p_key.to_string(),
                     label: "preview",
                 },
                 KeyHint {
@@ -2083,6 +2218,14 @@ impl Keymap {
                 },
             ],
         }
+    }
+}
+
+fn format_binding_label(chord: KeyChord, show_cmd_p: bool) -> String {
+    if show_cmd_p && chord == KeyChord::ctrl('p') {
+        "Cmd+P".to_string()
+    } else {
+        chord.display_label()
     }
 }
 
@@ -2454,6 +2597,236 @@ mod tests {
             sections[0].rows.iter().any(|r| {
                 r.keys.contains('M') && r.description.contains("Mine · all statuses")
             })
+        );
+    }
+
+    #[test]
+    fn parses_cmd_command_super_and_keeps_meta_as_alt() {
+        assert_eq!(KeyChord::parse("cmd+p"), Some(KeyChord::super_key('p')));
+        assert_eq!(KeyChord::parse("command+p"), Some(KeyChord::super_key('p')));
+        assert_eq!(KeyChord::parse("super+p"), Some(KeyChord::super_key('p')));
+        assert_eq!(KeyChord::parse("CMD+K"), Some(KeyChord::super_key('k')));
+        assert_eq!(
+            KeyChord::parse("cmd+shift+p"),
+            Some(KeyChord::super_key('p'))
+        );
+        assert_eq!(
+            KeyChord::parse("cmd+enter"),
+            Some(KeyChord {
+                code: KeyCode::Enter,
+                modifiers: KeyModifiers::SUPER,
+            })
+        );
+        assert_eq!(
+            KeyChord::parse("meta+p"),
+            Some(KeyChord {
+                code: KeyCode::Char('p'),
+                modifiers: KeyModifiers::ALT,
+            })
+        );
+        assert_eq!(
+            KeyChord::parse("alt+enter"),
+            Some(KeyChord {
+                code: KeyCode::Enter,
+                modifiers: KeyModifiers::ALT,
+            })
+        );
+
+        let super_p = KeyChord::super_key('p');
+        assert_eq!(super_p.display_label_with_cmd(true), "Cmd+P");
+        assert_eq!(super_p.display_label_with_cmd(false), "Super+P");
+        assert_eq!(
+            KeyChord {
+                code: KeyCode::Enter,
+                modifiers: KeyModifiers::SUPER,
+            }
+            .display_label_with_cmd(true),
+            "Cmd+Enter"
+        );
+        assert_eq!(
+            KeyChord {
+                code: KeyCode::Enter,
+                modifiers: KeyModifiers::SUPER,
+            }
+            .display_label_with_cmd(false),
+            "Super+Enter"
+        );
+        if cfg!(target_os = "macos") {
+            assert_eq!(super_p.display_label(), "Cmd+P");
+        } else {
+            assert_eq!(super_p.display_label(), "Super+P");
+        }
+    }
+
+    #[test]
+    fn disambiguated_keys_resolve_identically() {
+        let km = Keymap::default();
+
+        // Shift+Tab arrives with KeyModifiers::SHIFT in both legacy ESC [ Z and Kitty CSI 9 ; 2 u.
+        assert_eq!(
+            km.resolve(
+                KeyContext::Detail,
+                KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT)
+            ),
+            Some(Action::PrevTab)
+        );
+        assert_eq!(
+            km.resolve(
+                KeyContext::Detail,
+                KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE)
+            ),
+            Some(Action::NextTab)
+        );
+        assert_eq!(
+            km.resolve(
+                KeyContext::Detail,
+                KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)
+            ),
+            Some(Action::Back)
+        );
+        assert_eq!(
+            km.resolve(
+                KeyContext::List,
+                KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)
+            ),
+            Some(Action::OpenSelected)
+        );
+
+        // Shifted symbols work whether SHIFT is present or stripped by the terminal.
+        for (ctx, ch, expected) in [
+            (KeyContext::List, '?', Action::ToggleHelp),
+            (KeyContext::List, ':', Action::OpenPalette),
+            (KeyContext::List, 'G', Action::JumpBottom),
+            (KeyContext::List, 'J', Action::StartJqlEdit),
+            (KeyContext::ImageViewer, '+', Action::ZoomIn),
+        ] {
+            assert_eq!(
+                km.resolve(ctx, KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE)),
+                Some(expected)
+            );
+            assert_eq!(
+                km.resolve(ctx, KeyEvent::new(KeyCode::Char(ch), KeyModifiers::SHIFT)),
+                Some(expected)
+            );
+        }
+
+        // Config overrides with cmd+/command+/super+ bind cleanly and resolve SUPER events.
+        let mut overrides = BTreeMap::new();
+        overrides.insert("cmd+k".to_string(), "palette".to_string());
+        overrides.insert("command+r".to_string(), "refresh".to_string());
+        overrides.insert("super+b".to_string(), "board".to_string());
+        let (custom, errors) = Keymap::from_config_overrides_checked(&overrides);
+        assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+        assert_eq!(
+            custom.resolve(
+                KeyContext::List,
+                KeyEvent::new(KeyCode::Char('k'), KeyModifiers::SUPER)
+            ),
+            Some(Action::OpenPalette)
+        );
+        assert_eq!(
+            custom.resolve(
+                KeyContext::List,
+                KeyEvent::new(KeyCode::Char('r'), KeyModifiers::SUPER)
+            ),
+            Some(Action::Refresh)
+        );
+        assert_eq!(
+            custom.resolve(
+                KeyContext::List,
+                KeyEvent::new(KeyCode::Char('b'), KeyModifiers::SUPER)
+            ),
+            Some(Action::OpenBoard)
+        );
+    }
+
+    #[test]
+    fn normalize_key_event_maps_cmd_p_to_ctrl_p_only() {
+        let cmd_p = KeyEvent::new(KeyCode::Char('p'), KeyModifiers::SUPER);
+        let norm = normalize_key_event(cmd_p);
+        assert_eq!(norm.code, KeyCode::Char('p'));
+        assert_eq!(norm.modifiers, KeyModifiers::CONTROL);
+
+        let cmd_shift_p = KeyEvent::new(
+            KeyCode::Char('P'),
+            KeyModifiers::SUPER | KeyModifiers::SHIFT,
+        );
+        let norm_shift = normalize_key_event(cmd_shift_p);
+        assert_eq!(norm_shift.code, KeyCode::Char('p'));
+        assert_eq!(norm_shift.modifiers, KeyModifiers::CONTROL);
+
+        // Other Cmd chords stay untouched so unbound Cmd+<letter> is ignored.
+        let cmd_a = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::SUPER);
+        assert_eq!(normalize_key_event(cmd_a), cmd_a);
+
+        // Cmd+Alt+P is not mapped to plain Ctrl+P.
+        let cmd_alt_p = KeyEvent::new(KeyCode::Char('p'), KeyModifiers::SUPER | KeyModifiers::ALT);
+        assert_eq!(normalize_key_event(cmd_alt_p), cmd_alt_p);
+    }
+
+    #[test]
+    fn cmd_p_hints_and_help_toggle_deterministically() {
+        let km = Keymap::default();
+
+        let composer_ctrl = km.hints_for_with_cmd(KeyContext::Composer, 3, false);
+        assert!(
+            composer_ctrl
+                .iter()
+                .any(|h| h.keys == "Ctrl+P" && h.label == "preview")
+        );
+        assert!(!composer_ctrl.iter().any(|h| h.keys == "Cmd+P"));
+
+        let composer_cmd = km.hints_for_with_cmd(KeyContext::Composer, 3, true);
+        assert!(
+            composer_cmd
+                .iter()
+                .any(|h| h.keys == "Cmd+P" && h.label == "preview")
+        );
+        assert!(!composer_cmd.iter().any(|h| h.keys == "Ctrl+P"));
+
+        let mention_cmd = km.hints_for_with_cmd(KeyContext::ComposerMention, 3, true);
+        assert!(
+            mention_cmd
+                .iter()
+                .any(|h| h.keys == "Cmd+P" && h.label == "preview")
+        );
+
+        let help_ctrl = km.help_sections_with_cmd(KeyContext::List, 3, false);
+        assert!(
+            help_ctrl[0]
+                .rows
+                .iter()
+                .any(|r| r.keys == ": / Ctrl+P" && r.description.contains("palette"))
+        );
+        assert!(
+            help_ctrl
+                .iter()
+                .any(|s| s.title == "Command Palette (: / Ctrl+P)")
+        );
+        assert!(
+            help_ctrl
+                .iter()
+                .find(|s| s.title == "Modals & Editing")
+                .is_some_and(|s| s.rows.iter().any(|r| r.keys == "Ctrl+P"))
+        );
+
+        let help_cmd = km.help_sections_with_cmd(KeyContext::List, 3, true);
+        assert!(
+            help_cmd[0]
+                .rows
+                .iter()
+                .any(|r| r.keys == ": / Cmd+P" && r.description.contains("palette"))
+        );
+        assert!(
+            help_cmd
+                .iter()
+                .any(|s| s.title == "Command Palette (: / Cmd+P)")
+        );
+        assert!(
+            help_cmd
+                .iter()
+                .find(|s| s.title == "Modals & Editing")
+                .is_some_and(|s| s.rows.iter().any(|r| r.keys == "Cmd+P"))
         );
     }
 }

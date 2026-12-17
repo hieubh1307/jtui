@@ -4,6 +4,7 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui_textarea::{CursorMove, DataCursor, TextArea, WrapMode};
 
+use crate::app::keymap::has_non_text_modifier;
 use crate::domain::{DeploymentType, User};
 
 /// Reserved field key used to route debounced `SearchAssignableUsers` responses to the composer.
@@ -360,9 +361,15 @@ impl ComposerOverlay {
         }
 
         if self.confirm_discard {
+            let plain = !has_non_text_modifier(key.modifiers);
             return match key.code {
-                KeyCode::Char('y' | 'Y') | KeyCode::Enter => ComposerKeyOutcome::Close,
-                KeyCode::Char('n' | 'N') | KeyCode::Esc => {
+                KeyCode::Enter => ComposerKeyOutcome::Close,
+                KeyCode::Char('y' | 'Y') if plain => ComposerKeyOutcome::Close,
+                KeyCode::Esc => {
+                    self.confirm_discard = false;
+                    ComposerKeyOutcome::Consumed
+                }
+                KeyCode::Char('n' | 'N') if plain => {
                     self.confirm_discard = false;
                     ComposerKeyOutcome::Consumed
                 }
@@ -445,6 +452,15 @@ impl ComposerOverlay {
             return ComposerKeyOutcome::Close;
         }
 
+        // Ignore unbound Super/Hyper/Meta chords before forwarding to `ratatui-textarea`
+        // (`ratatui-textarea` only inspects Ctrl/Alt/Shift and would otherwise insert the character).
+        if key
+            .modifiers
+            .intersects(KeyModifiers::SUPER | KeyModifiers::HYPER | KeyModifiers::META)
+        {
+            return ComposerKeyOutcome::Consumed;
+        }
+
         // Clear any prior submit validation error when user edits text.
         if !ctrl && !alt {
             self.error = None;
@@ -469,6 +485,7 @@ impl ComposerOverlay {
     }
 
     fn handle_preview_key(&mut self, key: KeyEvent, ctrl: bool) -> ComposerKeyOutcome {
+        let plain = !has_non_text_modifier(key.modifiers);
         match key.code {
             KeyCode::Esc => {
                 if self.is_dirty() {
@@ -478,15 +495,27 @@ impl ComposerOverlay {
                     ComposerKeyOutcome::Close
                 }
             }
-            KeyCode::Char('w' | 'i') if !ctrl => {
+            KeyCode::Char('w' | 'i') if plain => {
                 self.mode = ComposerMode::Write;
                 ComposerKeyOutcome::Consumed
             }
-            KeyCode::Char('j') | KeyCode::Down => {
+            KeyCode::Down => {
                 self.preview_scroll = self.preview_scroll.saturating_add(1);
                 ComposerKeyOutcome::Consumed
             }
-            KeyCode::Char('k') | KeyCode::Up => {
+            KeyCode::Char('j') if plain => {
+                self.preview_scroll = self.preview_scroll.saturating_add(1);
+                ComposerKeyOutcome::Consumed
+            }
+            KeyCode::Up => {
+                self.preview_scroll = if self.preview_scroll == usize::MAX {
+                    0
+                } else {
+                    self.preview_scroll.saturating_sub(1)
+                };
+                ComposerKeyOutcome::Consumed
+            }
+            KeyCode::Char('k') if plain => {
                 self.preview_scroll = if self.preview_scroll == usize::MAX {
                     0
                 } else {
@@ -518,11 +547,19 @@ impl ComposerOverlay {
                 };
                 ComposerKeyOutcome::Consumed
             }
-            KeyCode::Char('g') | KeyCode::Home => {
+            KeyCode::Home => {
                 self.preview_scroll = 0;
                 ComposerKeyOutcome::Consumed
             }
-            KeyCode::Char('G') | KeyCode::End => {
+            KeyCode::Char('g') if plain => {
+                self.preview_scroll = 0;
+                ComposerKeyOutcome::Consumed
+            }
+            KeyCode::End => {
+                self.preview_scroll = usize::MAX;
+                ComposerKeyOutcome::Consumed
+            }
+            KeyCode::Char('G') if plain => {
                 self.preview_scroll = usize::MAX;
                 ComposerKeyOutcome::Consumed
             }

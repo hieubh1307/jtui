@@ -8,7 +8,10 @@
 
 use std::cell::Cell;
 use std::fmt;
+use std::io::{self, IsTerminal};
+use std::time::Duration;
 
+use crossterm::event::KeyboardEnhancementFlags;
 use ratatui::backend::{Backend, ClearType, WindowSize};
 use ratatui::buffer::Cell as BufferCell;
 use ratatui::layout::{Position, Size};
@@ -16,6 +19,29 @@ use ratatui::{Terminal, TerminalOptions, Viewport};
 
 /// Default terminal viewport size (`80x24`) used when size queries fail or report zero.
 pub const DEFAULT_TERMINAL_SIZE: Size = Size::new(80, 24);
+
+/// Bounded timeout for probing Kitty keyboard protocol support at startup.
+///
+/// Kept short so silent terminals (slow SSH, serial consoles, minimal multiplexers) never
+/// stall startup like crossterm's built-in 2 s `supports_keyboard_enhancement` probe.
+pub const KEYBOARD_ENHANCEMENT_QUERY_TIMEOUT: Duration = Duration::from_millis(200);
+
+/// Extra grace period when a partial CSI response is already in flight at timeout, so we finish
+/// draining the sequence rather than splitting it and leaking trailing bytes into `EventStream`.
+#[cfg(unix)]
+const PARTIAL_SEQUENCE_DRAIN_GRACE: Duration = Duration::from_millis(50);
+
+/// Kitty keyboard protocol flags pushed when the terminal confirms support.
+///
+/// Requests *only* `DISAMBIGUATE_ESCAPE_CODES` so plain and shifted keys retain standard
+/// press-only semantics while disambiguating `Cmd` (`SUPER`) and modifier chords.
+pub const KEYBOARD_ENHANCEMENT_FLAGS: KeyboardEnhancementFlags =
+    KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES;
+
+/// Standard Kitty keyboard protocol support query (`CSI ? u`) followed by Primary Device
+/// Attributes (`CSI c`) as a terminator so non-supporting terminals reply immediately.
+#[cfg(unix)]
+const KEYBOARD_ENHANCEMENT_QUERY: &[u8] = b"\x1b[?u\x1b[c";
 
 /// Result of resolving the initial fullscreen viewport dimensions.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -336,6 +362,349 @@ where
     Ok((terminal, viewport_init))
 }
 
+/// Result of probing terminal support for the Kitty keyboard enhancement protocol.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyboardEnhancementInit {
+    /// `true` when the terminal confirmed Kitty keyboard protocol support.
+    pub supported: bool,
+    /// Optional warning recorded when probing timed out, failed, or was skipped.
+    pub warning: Option<String>,
+}
+
+/// Incremental CSI parser for `\x1b[?u\x1b[c` Kitty keyboard enhancement probe responses.
+#[derive(Debug, Default, Clone)]
+pub struct KeyboardProbeParser {
+    state: ProbeParseState,
+    saw_kitty_flags: bool,
+    saw_da1: bool,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum ProbeParseState {
+    #[default]
+    Idle,
+    Esc,
+    CsiParams {
+        prefix: Option<u8>,
+        digits_only: bool,
+        has_digits: bool,
+        saw_any_param: bool,
+    },
+}
+
+impl KeyboardProbeParser {
+    /// Creates a new parser ready to consume raw terminal response bytes.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            state: ProbeParseState::Idle,
+            saw_kitty_flags: false,
+            saw_da1: false,
+        }
+    }
+
+    /// Feeds raw bytes read from the terminal into the parser.
+    pub fn feed(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.push_byte(byte);
+        }
+    }
+
+    fn push_byte(&mut self, byte: u8) {
+        match self.state {
+            ProbeParseState::Idle => {
+                if byte == 0x1b {
+                    self.state = ProbeParseState::Esc;
+                }
+            }
+            ProbeParseState::Esc => {
+                if byte == b'[' {
+                    self.state = ProbeParseState::CsiParams {
+                        prefix: None,
+                        digits_only: true,
+                        has_digits: false,
+                        saw_any_param: false,
+                    };
+                } else if byte == 0x1b {
+                    self.state = ProbeParseState::Esc;
+                } else {
+                    self.state = ProbeParseState::Idle;
+                }
+            }
+            ProbeParseState::CsiParams {
+                mut prefix,
+                mut digits_only,
+                mut has_digits,
+                mut saw_any_param,
+            } => {
+                if byte == 0x1b {
+                    self.state = ProbeParseState::Esc;
+                    return;
+                }
+                if (0x40..=0x7e).contains(&byte) {
+                    if byte == b'u' && prefix == Some(b'?') && digits_only && has_digits {
+                        self.saw_kitty_flags = true;
+                    } else if byte == b'c' && matches!(prefix, None | Some(b'?')) {
+                        self.saw_da1 = true;
+                    }
+                    self.state = ProbeParseState::Idle;
+                    return;
+                }
+                if (0x20..=0x3f).contains(&byte) {
+                    if !saw_any_param && matches!(byte, b'?' | b'>' | b'<' | b'=') {
+                        prefix = Some(byte);
+                    } else if byte.is_ascii_digit() {
+                        has_digits = true;
+                    } else {
+                        digits_only = false;
+                    }
+                    saw_any_param = true;
+                    self.state = ProbeParseState::CsiParams {
+                        prefix,
+                        digits_only,
+                        has_digits,
+                        saw_any_param,
+                    };
+                } else {
+                    self.state = ProbeParseState::Idle;
+                }
+            }
+        }
+    }
+
+    /// Returns `true` once the trailing Primary Device Attributes (`CSI ... c`) reply arrived.
+    #[must_use]
+    pub const fn is_complete(&self) -> bool {
+        self.saw_da1
+    }
+
+    /// Returns `true` if a valid Kitty keyboard flags response (`CSI ? <n> u`) was observed.
+    #[must_use]
+    pub const fn supported(&self) -> bool {
+        self.saw_kitty_flags
+    }
+
+    /// Returns `true` when the parser is mid-way through an incomplete escape sequence.
+    #[must_use]
+    pub const fn in_escape_sequence(&self) -> bool {
+        !matches!(self.state, ProbeParseState::Idle)
+    }
+}
+
+/// Resolves Kitty keyboard protocol support via an injectable probe function.
+///
+/// Obeys the FIX1 rule: errors, timeouts, and non-TTY stdio never fail startup — they log a
+/// warning and fall back cleanly to `supported = false`.
+#[must_use]
+pub fn detect_keyboard_enhancement_with<F, E>(
+    is_tty: bool,
+    query_support: F,
+) -> KeyboardEnhancementInit
+where
+    F: FnOnce() -> Result<bool, E>,
+    E: fmt::Display,
+{
+    if !is_tty {
+        let msg = "stdio is not a TTY; skipping keyboard enhancement query".to_string();
+        tracing::warn!("{msg}");
+        return KeyboardEnhancementInit {
+            supported: false,
+            warning: Some(msg),
+        };
+    }
+
+    match query_support() {
+        Ok(supported) => KeyboardEnhancementInit {
+            supported,
+            warning: None,
+        },
+        Err(err) => {
+            let msg = format!(
+                "keyboard enhancement query failed ({err}); continuing without enhanced keyboard flags"
+            );
+            tracing::warn!("{msg}");
+            KeyboardEnhancementInit {
+                supported: false,
+                warning: Some(msg),
+            }
+        }
+    }
+}
+
+/// Probes whether the active terminal supports the Kitty keyboard protocol within a bounded timeout.
+#[must_use]
+pub fn detect_keyboard_enhancement() -> KeyboardEnhancementInit {
+    let is_tty = io::stdin().is_terminal() && io::stdout().is_terminal();
+    detect_keyboard_enhancement_with(is_tty, || {
+        query_keyboard_enhancement_bounded(KEYBOARD_ENHANCEMENT_QUERY_TIMEOUT)
+    })
+}
+
+#[cfg(unix)]
+fn query_keyboard_enhancement_bounded(timeout: Duration) -> io::Result<bool> {
+    use std::os::fd::AsRawFd;
+
+    let stdin = io::stdin();
+    let mut stdout = io::stdout();
+    query_keyboard_enhancement_on_fd(stdin.as_raw_fd(), &mut stdout, timeout)
+}
+
+#[cfg(not(unix))]
+fn query_keyboard_enhancement_bounded(_timeout: Duration) -> io::Result<bool> {
+    crossterm::terminal::supports_keyboard_enhancement()
+}
+
+/// Sends `\x1b[?u\x1b[c]` to `writer` and polls `read_fd` for up to `timeout` using `libc::poll`.
+///
+/// Drains the full DA1 reply so no partial escape sequence is left in the TTY buffer for
+/// `EventStream` to misinterpret as typed characters.
+#[cfg(unix)]
+pub fn query_keyboard_enhancement_on_fd<W: io::Write>(
+    read_fd: std::os::fd::RawFd,
+    writer: &mut W,
+    timeout: Duration,
+) -> io::Result<bool> {
+    use std::time::Instant;
+
+    writer.write_all(KEYBOARD_ENHANCEMENT_QUERY)?;
+    writer.flush()?;
+
+    let mut parser = KeyboardProbeParser::new();
+    let mut deadline = Instant::now() + timeout;
+    let mut extended_for_partial = false;
+    let mut buf = [0_u8; 64];
+
+    loop {
+        let now = Instant::now();
+        let remaining = deadline.saturating_duration_since(now);
+        if remaining.is_zero() {
+            if parser.in_escape_sequence() && !extended_for_partial {
+                extended_for_partial = true;
+                deadline = now + PARTIAL_SEQUENCE_DRAIN_GRACE;
+                continue;
+            }
+            if parser.supported() {
+                return Ok(true);
+            }
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!(
+                    "no keyboard enhancement response within {}ms",
+                    timeout.as_millis()
+                ),
+            ));
+        }
+
+        let wait_ms = remaining.as_millis().clamp(1, i32::MAX as u128) as libc::c_int;
+        let mut pfd = libc::pollfd {
+            fd: read_fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: `pfd` is a valid single-element `pollfd` pointing to `read_fd` for the duration
+        // of the syscall.
+        let ready = unsafe { libc::poll(&mut pfd, 1, wait_ms) };
+        if ready < 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(err);
+        }
+        if ready == 0 {
+            if parser.in_escape_sequence() && !extended_for_partial {
+                extended_for_partial = true;
+                deadline = Instant::now() + PARTIAL_SEQUENCE_DRAIN_GRACE;
+                continue;
+            }
+            if parser.supported() {
+                return Ok(true);
+            }
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!(
+                    "no keyboard enhancement response within {}ms",
+                    timeout.as_millis()
+                ),
+            ));
+        }
+
+        if (pfd.revents & (libc::POLLERR | libc::POLLNVAL)) != 0 {
+            return Err(io::Error::other("terminal fd poll error"));
+        }
+
+        if (pfd.revents & (libc::POLLIN | libc::POLLHUP)) != 0 {
+            // SAFETY: `buf` is a valid writable byte slice of length `buf.len()`.
+            let n = unsafe { libc::read(read_fd, buf.as_mut_ptr().cast(), buf.len()) };
+            if n < 0 {
+                let err = io::Error::last_os_error();
+                if err.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(err);
+            }
+            if n == 0 {
+                if parser.supported() {
+                    return Ok(true);
+                }
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "terminal closed while probing keyboard enhancement",
+                ));
+            }
+            parser.feed(&buf[..n as usize]);
+            if parser.is_complete() {
+                return Ok(parser.supported());
+            }
+        }
+    }
+}
+
+/// Terminal lifecycle hooks executed around suspending the TUI for an external `$EDITOR`.
+pub trait TerminalSuspendOps {
+    /// Pops Kitty keyboard enhancement flags while still on the alternate screen.
+    fn pop_keyboard_enhancement(&mut self);
+    /// Leaves the alternate screen and restores cursor visibility.
+    fn leave_alternate_screen(&mut self);
+    /// Disables terminal raw mode before handing the TTY to `$EDITOR`.
+    fn disable_raw_mode(&mut self);
+    /// Re-enables terminal raw mode after `$EDITOR` returns.
+    fn enable_raw_mode(&mut self);
+    /// Re-enters the alternate screen and hides the cursor.
+    fn enter_alternate_screen(&mut self);
+    /// Re-pushes Kitty keyboard enhancement flags after re-entering the alternate screen.
+    fn push_keyboard_enhancement(&mut self);
+    /// Clears and resynchronizes the terminal buffer after returning from `$EDITOR`.
+    fn clear_terminal(&mut self);
+}
+
+/// Suspends the TUI, runs `run_editor`, and always restores terminal state in the exact required order.
+///
+/// When `keyboard_enhanced` is `true`, pops enhancement flags *before* leaving the alternate
+/// screen and re-pushes them *after* re-entering the alternate screen (even if `run_editor` fails).
+pub fn suspend_for_editor_with<O, F, T>(ops: &mut O, keyboard_enhanced: bool, run_editor: F) -> T
+where
+    O: TerminalSuspendOps,
+    F: FnOnce() -> T,
+{
+    if keyboard_enhanced {
+        ops.pop_keyboard_enhancement();
+    }
+    ops.leave_alternate_screen();
+    ops.disable_raw_mode();
+
+    let result = run_editor();
+
+    ops.enable_raw_mode();
+    ops.enter_alternate_screen();
+    if keyboard_enhanced {
+        ops.push_keyboard_enhancement();
+    }
+    ops.clear_terminal();
+
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use std::io;
@@ -529,5 +898,255 @@ mod tests {
         terminal
             .clear()
             .expect("terminal.clear() must not fail when cursor query times out");
+    }
+
+    #[test]
+    fn keyboard_enhancement_flags_only_enables_disambiguate_and_timeout_is_bounded() {
+        assert_eq!(
+            KEYBOARD_ENHANCEMENT_FLAGS,
+            KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+        );
+        assert!(KEYBOARD_ENHANCEMENT_QUERY_TIMEOUT >= Duration::from_millis(50));
+        assert!(KEYBOARD_ENHANCEMENT_QUERY_TIMEOUT <= Duration::from_millis(500));
+    }
+
+    #[test]
+    fn keyboard_probe_parser_handles_supported_unsupported_and_chunked_replies() {
+        // Supported terminal replying with flags + DA1 in split chunks.
+        let mut parser = KeyboardProbeParser::new();
+        parser.feed(b"\x1b[?0");
+        assert!(parser.in_escape_sequence());
+        assert!(!parser.supported());
+        assert!(!parser.is_complete());
+
+        parser.feed(b"u\x1b[?62;");
+        assert!(parser.supported());
+        assert!(!parser.is_complete());
+        assert!(parser.in_escape_sequence());
+
+        parser.feed(b"1;2;4c");
+        assert!(parser.supported());
+        assert!(parser.is_complete());
+        assert!(!parser.in_escape_sequence());
+
+        // Unsupported terminal replying with only DA1.
+        let mut unsupported = KeyboardProbeParser::new();
+        unsupported.feed(b"\x1b[?1;2c");
+        assert!(unsupported.is_complete());
+        assert!(!unsupported.supported());
+
+        // Ordinary CSI u keystroke (without leading `?`) must not be mistaken for flags query reply.
+        let mut keystroke = KeyboardProbeParser::new();
+        keystroke.feed(b"\x1b[112;9u\x1b[?1;2c");
+        assert!(keystroke.is_complete());
+        assert!(!keystroke.supported());
+    }
+
+    #[test]
+    fn detect_keyboard_enhancement_with_handles_all_fallback_cases() {
+        let supported = detect_keyboard_enhancement_with(true, || Ok::<bool, io::Error>(true));
+        assert!(supported.supported);
+        assert!(supported.warning.is_none());
+
+        let unsupported = detect_keyboard_enhancement_with(true, || Ok::<bool, io::Error>(false));
+        assert!(!unsupported.supported);
+        assert!(unsupported.warning.is_none());
+
+        let errored = detect_keyboard_enhancement_with(true, || {
+            Err::<bool, _>(io::Error::other("broken tty"))
+        });
+        assert!(!errored.supported);
+        assert!(
+            errored
+                .warning
+                .as_deref()
+                .is_some_and(|w| w.contains("broken tty"))
+        );
+
+        let timed_out = detect_keyboard_enhancement_with(true, || {
+            Err::<bool, _>(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "no keyboard enhancement response within 200ms",
+            ))
+        });
+        assert!(!timed_out.supported);
+        assert!(
+            timed_out
+                .warning
+                .as_deref()
+                .is_some_and(|w| w.contains("200ms"))
+        );
+
+        let non_tty = detect_keyboard_enhancement_with(false, || -> Result<bool, io::Error> {
+            panic!("non-TTY must skip keyboard enhancement query")
+        });
+        assert!(!non_tty.supported);
+        assert!(
+            non_tty
+                .warning
+                .as_deref()
+                .is_some_and(|w| w.contains("not a TTY"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn query_keyboard_enhancement_on_fd_drains_da1_and_bounds_silent_timeout() {
+        use std::io::{Read, Write};
+        use std::os::fd::AsRawFd;
+        use std::os::unix::net::UnixStream;
+        use std::thread;
+        use std::time::Instant;
+
+        // 1. Supported terminal sending flags + delayed DA1: both sequences are fully drained.
+        let (mut app_side, mut term_side) = UnixStream::pair().expect("socket pair");
+        let writer_handle = thread::spawn(move || {
+            let mut req = [0_u8; 16];
+            let n = term_side.read(&mut req).expect("read query");
+            assert_eq!(&req[..n], KEYBOARD_ENHANCEMENT_QUERY);
+            term_side.write_all(b"\x1b[?0u").expect("write flags");
+            term_side.flush().expect("flush flags");
+            thread::sleep(Duration::from_millis(10));
+            term_side.write_all(b"\x1b[?62;1;2c").expect("write da1");
+            term_side.flush().expect("flush da1");
+            term_side
+        });
+
+        let mut writer = app_side.try_clone().expect("clone stream");
+        let supported = query_keyboard_enhancement_on_fd(
+            app_side.as_raw_fd(),
+            &mut writer,
+            Duration::from_millis(200),
+        )
+        .expect("supported reply should succeed");
+        assert!(supported);
+        let _term_side = writer_handle.join().expect("join writer");
+
+        // Verify zero unread bytes remain in the socket after draining DA1.
+        app_side.set_nonblocking(true).expect("set nonblocking");
+        let mut leftover = [0_u8; 16];
+        let leftover_res = app_side.read(&mut leftover);
+        assert!(
+            matches!(leftover_res, Err(ref e) if e.kind() == io::ErrorKind::WouldBlock),
+            "expected no leftover reply bytes, got {leftover_res:?}"
+        );
+
+        // 2. Unsupported terminal answering only DA1 returns false immediately.
+        let (app_side, mut term_side) = UnixStream::pair().expect("socket pair");
+        let unsupported_handle = thread::spawn(move || {
+            let mut req = [0_u8; 16];
+            let _ = term_side.read(&mut req);
+            term_side.write_all(b"\x1b[?1;2c").expect("write da1");
+            term_side.flush().expect("flush da1");
+        });
+        let mut writer = app_side.try_clone().expect("clone stream");
+        let supported = query_keyboard_enhancement_on_fd(
+            app_side.as_raw_fd(),
+            &mut writer,
+            Duration::from_millis(200),
+        )
+        .expect("unsupported DA1 reply should return Ok(false)");
+        assert!(!supported);
+        unsupported_handle.join().expect("join unsupported");
+
+        // 3. Silent terminal times out boundedly (nowhere near crossterm's ~2s stall).
+        let (app_side, _silent_term) = UnixStream::pair().expect("socket pair");
+        let mut writer = app_side.try_clone().expect("clone stream");
+        let started = Instant::now();
+        let err = query_keyboard_enhancement_on_fd(
+            app_side.as_raw_fd(),
+            &mut writer,
+            Duration::from_millis(40),
+        )
+        .expect_err("silent terminal must time out");
+        let elapsed = started.elapsed();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "timeout should be bounded, took {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn suspend_for_editor_orders_pop_before_leave_and_push_after_enter() {
+        #[derive(Default)]
+        struct MockSuspendOps {
+            events: Vec<&'static str>,
+        }
+
+        impl TerminalSuspendOps for MockSuspendOps {
+            fn pop_keyboard_enhancement(&mut self) {
+                self.events.push("pop_kb");
+            }
+            fn leave_alternate_screen(&mut self) {
+                self.events.push("leave_alt");
+            }
+            fn disable_raw_mode(&mut self) {
+                self.events.push("disable_raw");
+            }
+            fn enable_raw_mode(&mut self) {
+                self.events.push("enable_raw");
+            }
+            fn enter_alternate_screen(&mut self) {
+                self.events.push("enter_alt");
+            }
+            fn push_keyboard_enhancement(&mut self) {
+                self.events.push("push_kb");
+            }
+            fn clear_terminal(&mut self) {
+                self.events.push("clear");
+            }
+        }
+
+        // Enhanced terminal + successful editor run.
+        let mut ops = MockSuspendOps::default();
+        let res = suspend_for_editor_with(&mut ops, true, || Ok::<_, String>("edited"));
+        assert_eq!(res, Ok("edited"));
+        assert_eq!(
+            ops.events,
+            vec![
+                "pop_kb",
+                "leave_alt",
+                "disable_raw",
+                "enable_raw",
+                "enter_alt",
+                "push_kb",
+                "clear",
+            ]
+        );
+
+        // Enhanced terminal + failed editor run still restores and re-pushes flags.
+        let mut ops_err = MockSuspendOps::default();
+        let res_err = suspend_for_editor_with(&mut ops_err, true, || {
+            Err::<String, _>("editor failed".to_string())
+        });
+        assert_eq!(res_err, Err("editor failed".to_string()));
+        assert_eq!(
+            ops_err.events,
+            vec![
+                "pop_kb",
+                "leave_alt",
+                "disable_raw",
+                "enable_raw",
+                "enter_alt",
+                "push_kb",
+                "clear",
+            ]
+        );
+
+        // Non-enhanced terminal never emits pop or push.
+        let mut ops_plain = MockSuspendOps::default();
+        let res_plain = suspend_for_editor_with(&mut ops_plain, false, || Ok::<_, String>("ok"));
+        assert_eq!(res_plain, Ok("ok"));
+        assert_eq!(
+            ops_plain.events,
+            vec![
+                "leave_alt",
+                "disable_raw",
+                "enable_raw",
+                "enter_alt",
+                "clear"
+            ]
+        );
     }
 }

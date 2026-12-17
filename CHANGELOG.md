@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **macOS `Cmd+P` & Kitty keyboard protocol support**:
+  - Added bounded, non-fatal Kitty keyboard protocol detection (`CSI ? u` + `CSI c` with a 200 ms timeout that drains Primary Device Attributes replies so silent terminals never stall and late replies never leak as typed keys), pushing only `KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES` when supported and popping it on every exit path (normal quit, error, panic hook, and around `$EDITOR` suspend).
+  - Normalized `Cmd+P` (`KeyModifiers::SUPER` + `p`) to `Ctrl+P` in one central entry point so `Cmd+P` opens the Command Palette on List/Detail/Board/ImageViewer, toggles preview in the comment/description composer, and moves to the previous item in pickers, while `Ctrl+P` continues working on all platforms.
+  - Guarded all text inputs (fuzzy filters, JQL bar, command palette, pickers, dynamic forms, `ratatui-textarea` composer, and attachment upload path) so `Cmd+<letter>` never inserts characters and unbound `Cmd` chords are ignored; normalized `BackTab` `SHIFT` so `Shift+Tab` and shifted symbols (`?`, `:`, `G`, `J`, `+`) behave identically with disambiguation enabled.
+  - Extended `[keys]` chord parsing with `cmd+`, `command+`, and `super+` (rendered as `Cmd+` on macOS and `Super+` elsewhere; `meta+` stays an alias of `Alt+`).
+  - Updated headers, palette title, composer hints, footer hints, and `?` help to show `Cmd+P` on macOS only when the keyboard enhancement protocol is active (and `Ctrl+P` otherwise), controlled via explicit `App::show_cmd_p_hint` state for cross-platform deterministic snapshots.
 - **"Mine · all statuses" quick filter (`m` / `:mine`)**:
   - Added a built-in `m` toggle on the Issue List screen (and `:mine` command palette action from any screen) that queries `assignee = currentUser() ORDER BY updated DESC` (prefixed with `project = <KEY> AND ` when `default_project` is set) without any resolution or status filter, so Done/resolved issues assigned to you are immediately reachable on existing configs without editing `config.toml`.
   - Pressing `m` (or `:mine`) again restores whichever saved filter or custom JQL was active before; switching via `1`–`9`, `:filter`, `J`, or `:jql` leaves the mode cleanly.

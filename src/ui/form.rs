@@ -18,6 +18,7 @@ use serde_json::{Map, Value, json};
 use crate::app::{
     CreateIssueOverlay, CreateIssueStep, CreateIssueTypePickerState, CreatePickerItem,
     EditFieldOverlay, EditFieldStep, FieldPickerState, TransitionOverlay, TransitionStep,
+    has_non_text_modifier,
 };
 use crate::config::IssueTemplate;
 use crate::doc::compose::{doc_to_markdown, markdown_to_adf, markdown_to_wiki};
@@ -1156,6 +1157,7 @@ impl FormState {
 fn handle_field_key(field: &mut FormField, key: KeyEvent) -> FormKeyOutcome {
     let required = field.meta.required;
     let field_key = field.meta.key.clone();
+    let plain = !has_non_text_modifier(key.modifiers);
 
     match &mut field.control {
         FieldControl::SingleSelect(sel) => {
@@ -1187,10 +1189,7 @@ fn handle_field_key(field: &mut FormField, key: KeyEvent) -> FormKeyOutcome {
                             sel.cursor = (sel.cursor + 1).min(len - 1);
                         }
                     }
-                    KeyCode::Char(c)
-                        if !key.modifiers.contains(KeyModifiers::CONTROL)
-                            && !key.modifiers.contains(KeyModifiers::ALT) =>
-                    {
+                    KeyCode::Char(c) if plain => {
                         sel.filter.push(c);
                         sel.cursor = 0;
                     }
@@ -1200,16 +1199,36 @@ fn handle_field_key(field: &mut FormField, key: KeyEvent) -> FormKeyOutcome {
             }
 
             match key.code {
-                KeyCode::Char('j') | KeyCode::Down => {
+                KeyCode::Down => {
                     let len = sel.filtered_indices().len();
                     if len > 0 {
                         sel.cursor = (sel.cursor + 1).min(len - 1);
                     }
                 }
-                KeyCode::Char('k') | KeyCode::Up => {
+                KeyCode::Char('j') if plain => {
+                    let len = sel.filtered_indices().len();
+                    if len > 0 {
+                        sel.cursor = (sel.cursor + 1).min(len - 1);
+                    }
+                }
+                KeyCode::Up => {
                     sel.cursor = sel.cursor.saturating_sub(1);
                 }
-                KeyCode::Char(' ') | KeyCode::Enter => {
+                KeyCode::Char('k') if plain => {
+                    sel.cursor = sel.cursor.saturating_sub(1);
+                }
+                KeyCode::Enter => {
+                    let filtered = sel.filtered_indices();
+                    if let Some(&opt_idx) = filtered.get(sel.cursor) {
+                        if sel.selected == Some(opt_idx) && !required {
+                            sel.selected = None;
+                        } else {
+                            sel.selected = Some(opt_idx);
+                        }
+                        field.clear_errors();
+                    }
+                }
+                KeyCode::Char(' ') if plain => {
                     let filtered = sel.filtered_indices();
                     if let Some(&opt_idx) = filtered.get(sel.cursor) {
                         if sel.selected == Some(opt_idx) && !required {
@@ -1224,7 +1243,7 @@ fn handle_field_key(field: &mut FormField, key: KeyEvent) -> FormKeyOutcome {
                     sel.selected = None;
                     field.clear_errors();
                 }
-                KeyCode::Char('/') => {
+                KeyCode::Char('/') if plain => {
                     sel.filtering = true;
                 }
                 _ => {}
@@ -1261,10 +1280,7 @@ fn handle_field_key(field: &mut FormField, key: KeyEvent) -> FormKeyOutcome {
                             multi.cursor = (multi.cursor + 1).min(len - 1);
                         }
                     }
-                    KeyCode::Char(c)
-                        if !key.modifiers.contains(KeyModifiers::CONTROL)
-                            && !key.modifiers.contains(KeyModifiers::ALT) =>
-                    {
+                    KeyCode::Char(c) if plain => {
                         multi.filter.push(c);
                         multi.cursor = 0;
                     }
@@ -1274,28 +1290,36 @@ fn handle_field_key(field: &mut FormField, key: KeyEvent) -> FormKeyOutcome {
             }
 
             match key.code {
-                KeyCode::Char('j') | KeyCode::Down => {
+                KeyCode::Down => {
                     let len = multi.filtered_indices().len();
                     if len > 0 {
                         multi.cursor = (multi.cursor + 1).min(len - 1);
                     }
                 }
-                KeyCode::Char('k') | KeyCode::Up => {
+                KeyCode::Char('j') if plain => {
+                    let len = multi.filtered_indices().len();
+                    if len > 0 {
+                        multi.cursor = (multi.cursor + 1).min(len - 1);
+                    }
+                }
+                KeyCode::Up => {
                     multi.cursor = multi.cursor.saturating_sub(1);
                 }
-                KeyCode::Char(' ') | KeyCode::Enter => {
+                KeyCode::Char('k') if plain => {
+                    multi.cursor = multi.cursor.saturating_sub(1);
+                }
+                KeyCode::Enter => {
                     multi.toggle_highlighted();
                     field.clear_errors();
                 }
-                KeyCode::Char('/') => {
+                KeyCode::Char(' ') if plain => {
+                    multi.toggle_highlighted();
+                    field.clear_errors();
+                }
+                KeyCode::Char('/') if plain => {
                     multi.filtering = true;
                 }
-                KeyCode::Char(c)
-                    if multi.free_entry
-                        && multi.options.is_empty()
-                        && !key.modifiers.contains(KeyModifiers::CONTROL)
-                        && !key.modifiers.contains(KeyModifiers::ALT) =>
-                {
+                KeyCode::Char(c) if multi.free_entry && multi.options.is_empty() && plain => {
                     multi.filtering = true;
                     multi.filter.push(c);
                     multi.cursor = 0;
@@ -1333,10 +1357,7 @@ fn handle_field_key(field: &mut FormField, key: KeyEvent) -> FormKeyOutcome {
                     value.clear();
                     field.clear_errors();
                 }
-                KeyCode::Char(c)
-                    if !key.modifiers.contains(KeyModifiers::CONTROL)
-                        && !key.modifiers.contains(KeyModifiers::ALT) =>
-                {
+                KeyCode::Char(c) if plain => {
                     value.push(c);
                     field.clear_errors();
                 }
@@ -1413,10 +1434,7 @@ fn handle_field_key(field: &mut FormField, key: KeyEvent) -> FormKeyOutcome {
                     seq,
                 }
             }
-            KeyCode::Char(c)
-                if !key.modifiers.contains(KeyModifiers::CONTROL)
-                    && !key.modifiers.contains(KeyModifiers::ALT) =>
-            {
+            KeyCode::Char(c) if plain => {
                 picker.query.push(c);
                 picker.search_seq = picker.search_seq.saturating_add(1);
                 picker.loading = true;
@@ -1442,10 +1460,7 @@ fn edit_single_line_buffer(buf: &mut String, key: KeyEvent) {
         KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
             buf.clear();
         }
-        KeyCode::Char(c)
-            if !key.modifiers.contains(KeyModifiers::CONTROL)
-                && !key.modifiers.contains(KeyModifiers::ALT) =>
-        {
+        KeyCode::Char(c) if !has_non_text_modifier(key.modifiers) => {
             buf.push(c);
         }
         _ => {}
@@ -3346,10 +3361,18 @@ pub fn render_create_issue_overlay(
     frame: &mut Frame<'_>,
     area: Rect,
     overlay: &CreateIssueOverlay,
+    show_cmd_p_hint: bool,
     theme: &Theme,
 ) {
     if let CreateIssueStep::ComposeDescription { composer, .. } = &overlay.step {
-        crate::ui::detail::composer::render_composer_overlay(frame, area, composer, false, theme);
+        crate::ui::detail::composer::render_composer_overlay(
+            frame,
+            area,
+            composer,
+            false,
+            show_cmd_p_hint,
+            theme,
+        );
         return;
     }
 
