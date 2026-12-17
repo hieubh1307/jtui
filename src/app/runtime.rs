@@ -650,6 +650,63 @@ fn spawn_effects(
                     let result = backend.edit_meta(&key).await.map_err(|e| e.to_string());
                     let _ = tx.send(Msg::EditMetaLoaded { seq, key, result });
                 }
+                Effect::FetchIssueField {
+                    seq,
+                    key,
+                    field_key,
+                } => {
+                    let result = backend
+                        .issue_fields(&key, &[field_key.as_str()])
+                        .await
+                        .map(|mut map| map.remove(&field_key).unwrap_or(serde_json::Value::Null))
+                        .map_err(|e| e.to_string());
+                    let _ = tx.send(Msg::IssueFieldLoaded {
+                        seq,
+                        key,
+                        field_key,
+                        result,
+                    });
+                }
+                Effect::FetchComment {
+                    seq,
+                    key,
+                    comment_id,
+                } => {
+                    let result = backend
+                        .comment(&key, &comment_id)
+                        .await
+                        .map_err(|e| e.to_string());
+                    let _ = tx.send(Msg::CommentLoaded {
+                        seq,
+                        key,
+                        comment_id,
+                        result,
+                    });
+                }
+                Effect::CheckDescriptionBeforeSave { seq, key } => {
+                    let result = backend
+                        .issue_fields(&key, &["description"])
+                        .await
+                        .map(|mut map| map.remove("description").unwrap_or(serde_json::Value::Null))
+                        .map_err(|e| e.to_string());
+                    let _ = tx.send(Msg::DescriptionCheckedBeforeSave { seq, key, result });
+                }
+                Effect::CheckCommentBeforeSave {
+                    seq,
+                    key,
+                    comment_id,
+                } => {
+                    let result = backend
+                        .comment(&key, &comment_id)
+                        .await
+                        .map_err(|e| e.to_string());
+                    let _ = tx.send(Msg::CommentCheckedBeforeSave {
+                        seq,
+                        key,
+                        comment_id,
+                        result,
+                    });
+                }
                 Effect::EditIssue {
                     seq,
                     key,

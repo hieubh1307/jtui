@@ -55,6 +55,7 @@ fn make_comment(id: &str, author: User, text: &str, created: &str) -> Comment {
         id: id.to_string(),
         author: Some(author),
         body: Doc::new(vec![BlockNode::Paragraph(vec![Inline::plain(text)])]),
+        raw_body: None,
         created: Some(created.to_string()),
         updated: None,
     }
@@ -125,6 +126,7 @@ fn make_full_issue(
                 "Cached rich description supporting Vietnamese diacritics: Sửa lỗi hiển thị.",
             )]),
         ]),
+        raw_description: None,
         comments,
         attachments: vec![Attachment {
             id: "att-101".to_string(),

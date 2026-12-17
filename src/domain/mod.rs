@@ -228,6 +228,8 @@ pub struct Comment {
     pub author: Option<User>,
     /// Parsed rich-text body.
     pub body: Doc,
+    /// Raw JSON body returned by Jira (ADF object on Cloud, wiki string on DC) for lossless editing.
+    pub raw_body: Option<serde_json::Value>,
     /// ISO-8601 creation timestamp.
     pub created: Option<String>,
     /// ISO-8601 last-updated timestamp.
@@ -418,6 +420,8 @@ pub struct Issue {
     pub attachment_count: usize,
     /// Parsed rich-text description (empty in M1 list queries; populated in M2).
     pub description: Doc,
+    /// Raw JSON description returned by Jira (ADF object on Cloud, wiki string on DC) for lossless editing.
+    pub raw_description: Option<serde_json::Value>,
     /// Loaded comments (populated in M2).
     pub comments: Vec<Comment>,
     /// Loaded attachments.

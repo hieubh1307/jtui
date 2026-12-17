@@ -286,6 +286,7 @@ fn extracts_nested_adf_cards_bare_urls_punctuation_and_deduplicates_in_reading_o
                     }
                 ]
             })),
+            raw_body: None,
             created: None,
             updated: None,
         },
@@ -304,6 +305,7 @@ fn extracts_nested_adf_cards_bare_urls_punctuation_and_deduplicates_in_reading_o
                     }
                 ]
             })),
+            raw_body: None,
             created: None,
             updated: None,
         },
@@ -499,6 +501,7 @@ fn picker_navigation_filter_copy_open_with_injected_opener_and_unsafe_refusal() 
             body: parse_wiki(
                 "Ping mailto:alice@example.com or https://staging.example.internal/app.",
             ),
+            raw_body: None,
             created: None,
             updated: None,
         }],
@@ -665,6 +668,7 @@ fn picker_stays_anchored_when_comments_or_issue_finish_loading_while_open() {
                     id: "c-10".to_string(),
                     author: Some(user("acc-lan", "Lan Tran", "lan")),
                     body: parse_wiki("Check [Third|https://docs.example.internal/3]"),
+                    raw_body: None,
                     created: None,
                     updated: None,
                 }],
@@ -822,6 +826,7 @@ fn link_picker_overlay_snapshot_and_resize_safety() {
                 body: parse_wiki(
                     "Repro build at https://staging.example.internal/builds/418 and [Unsafe script|javascript:alert(1)].",
                 ),
+                raw_body: None,
                 created: Some("2026-12-17T08:20:00.000+0700".to_string()),
                 updated: None,
             },
@@ -829,6 +834,7 @@ fn link_picker_overlay_snapshot_and_resize_safety() {
                 id: "c-2".to_string(),
                 author: Some(user("acc-bob", "Bob Wilson", "bob")),
                 body: parse_wiki("Contact [QA Lead|mailto:qa@example.com] before release."),
+                raw_body: None,
                 created: Some("2026-12-17T09:15:00.000+0700".to_string()),
                 updated: None,
             },

@@ -700,9 +700,7 @@ fn cmd_letter_never_inserts_into_any_text_input_and_unbound_cmd_is_ignored() {
         assert!(
             matches!(&form.fields[4].control, FieldControl::Date { raw, .. } if raw.is_empty())
         );
-        assert!(
-            matches!(&form.fields[5].control, FieldControl::Textarea { value } if value.is_empty())
-        );
+        assert!(matches!(&form.fields[5].control, FieldControl::Textarea(ta) if ta.is_empty()));
         assert!(
             matches!(&form.fields[6].control, FieldControl::UserPicker(u) if u.query.is_empty())
         );

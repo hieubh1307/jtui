@@ -14,7 +14,8 @@ use crate::backend::{
     RawComment, RawCommentsResponse, RawCreatedIssue, RawEditMetaResponse, RawIssue,
     RawTransitionsResponse, RawUser, build_comment_payload, build_create_payload,
     build_edit_payload, build_transition_payload, comment_page_params, detect,
-    fetch_createmeta_fields, fetch_createmeta_issue_types, upload_attachment_file,
+    fetch_createmeta_fields, fetch_createmeta_issue_types, fetch_issue_fields,
+    upload_attachment_file,
 };
 use crate::domain::{
     Attachment, BoardConfig, BoardPage, Comment, CommentPage, ComposedBody, DeploymentType,
@@ -125,6 +126,20 @@ impl JiraBackend for CloudBackend {
             .http
             .send_json(Method::GET, &path, &[("fields", fields_csv)], None)
             .await?;
+        Ok(raw.into_domain(true))
+    }
+
+    async fn issue_fields(
+        &self,
+        key: &str,
+        fields: &[&str],
+    ) -> Result<serde_json::Map<String, serde_json::Value>, BackendError> {
+        fetch_issue_fields(&self.http, "/rest/api/3", key, fields).await
+    }
+
+    async fn comment(&self, key: &str, comment_id: &str) -> Result<Comment, BackendError> {
+        let path = format!("/rest/api/3/issue/{key}/comment/{comment_id}");
+        let raw: RawComment = self.http.send_json(Method::GET, &path, &[], None).await?;
         Ok(raw.into_domain(true))
     }
 

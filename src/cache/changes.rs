@@ -280,6 +280,7 @@ mod tests {
             id: id.to_string(),
             author: None,
             body: Doc::new(vec![BlockNode::Paragraph(vec![Inline::plain("note")])]),
+            raw_body: None,
             created: Some(created.to_string()),
             updated: None,
         }

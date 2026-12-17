@@ -25,8 +25,8 @@ pub use crate::app::board::{
     resolve_board_column_transitions,
 };
 pub use crate::app::composer::{
-    ComposerKeyOutcome, ComposerMode, ComposerOverlay, ComposerTarget, MENTION_SEARCH_FIELD_KEY,
-    MentionPopupState,
+    ComposerKeyOutcome, ComposerMode, ComposerOverlay, ComposerTarget, DeleteConfirmState,
+    MENTION_SEARCH_FIELD_KEY, MentionPopupState,
 };
 pub use crate::app::detail::{DetailState, DetailTab, LinkNavItem};
 pub use crate::app::image_viewer::{ImageViewerState, ZoomMode};
@@ -59,8 +59,10 @@ use crate::cache::{
     merge_summary_into_full, normalize_jql_key,
 };
 use crate::config::{Config, IssueTemplate, ProfileConfig, SavedFilter, mine_all_statuses_jql};
-use crate::doc::compose::{compose_body, doc_to_markdown};
+use crate::doc::DocError;
+use crate::doc::compose::compose_body;
 use crate::doc::links::{escape_control_chars, extract_issue_links, validate_openable_url};
+use crate::doc::lossless::SavePlan;
 use crate::domain::{
     Attachment, Board, BoardConfig, BoardPage, Comment, CommentPage, ComposedBody, DeploymentType,
     FieldMeta, Issue, IssueStub, IssueTypeMeta, PageCursor, SearchPage, Sprint, StatusCategory,
@@ -74,7 +76,9 @@ use crate::ui::detail::inline_media::{
     build_scrollable_overview, comments_pane_inner_size, image_viewer_canvas_size,
     overview_pane_inner_size,
 };
-use crate::ui::form::{FormKeyOutcome, FormState, FormSubmitError};
+use crate::ui::form::{
+    FormKeyOutcome, FormState, FormSubmitError, check_field_edit_support, is_description_field,
+};
 use crate::ui::theme::{ColorDepth, Theme, ThemeKind};
 
 /// Number of rows/lines moved by `PageUp` / `PageDown` (`Ctrl+U` / `Ctrl+D`).
@@ -804,7 +808,11 @@ impl App {
                 tr.submitting || matches!(tr.step, TransitionStep::Loading)
             }
             Some(Overlay::EditField(ef)) => {
-                ef.submitting || matches!(ef.step, EditFieldStep::Loading)
+                ef.submitting
+                    || matches!(
+                        ef.step,
+                        EditFieldStep::Loading | EditFieldStep::LoadingFieldValue { .. }
+                    )
             }
             Some(Overlay::CreateIssue(ci)) => {
                 ci.submitting
@@ -819,7 +827,10 @@ impl App {
                     )
             }
             Some(Overlay::Composer(c)) => {
-                c.submitting || c.uploading_image || c.mention.as_ref().is_some_and(|m| m.loading)
+                c.submitting
+                    || c.uploading_image
+                    || c.loading_source
+                    || c.mention.as_ref().is_some_and(|m| m.loading)
             }
             Some(Overlay::UploadAttachment(_)) => false,
             Some(Overlay::BoardPicker(bp)) => matches!(bp.step, BoardPickerStep::Loading),
@@ -937,7 +948,9 @@ impl App {
                     EditFieldStep::Form { .. } => KeyContext::EditFieldForm,
                     EditFieldStep::Loading
                     | EditFieldStep::LoadError(_)
-                    | EditFieldStep::PickField(_) => KeyContext::EditFieldPicker,
+                    | EditFieldStep::PickField(_)
+                    | EditFieldStep::LoadingFieldValue { .. }
+                    | EditFieldStep::FieldLoadError { .. } => KeyContext::EditFieldPicker,
                 },
                 Overlay::CreateIssue(ci) => match &ci.step {
                     CreateIssueStep::EnterProject { .. } => KeyContext::CreateProject,
@@ -958,7 +971,7 @@ impl App {
                     }
                 },
                 Overlay::Composer(c) => {
-                    if c.confirm_discard {
+                    if c.confirm_discard || c.confirm_delete.is_some() {
                         KeyContext::Confirm
                     } else if c.mention.is_some() {
                         KeyContext::ComposerMention
@@ -1349,7 +1362,8 @@ impl App {
         Vec::new()
     }
 
-    /// Opens the composer pre-filled with the current user's latest comment on the Comments tab (`e`).
+    /// Opens the composer to edit the current user's latest comment on the Comments tab (`e`),
+    /// fetching the fresh raw comment from Jira first for lossless editing.
     pub fn open_edit_own_comment(&mut self) -> Vec<Effect> {
         let Some((key, comment)) = self.latest_own_comment_on_comments_tab() else {
             self.toast = Some(Toast {
@@ -1359,17 +1373,22 @@ impl App {
             return Vec::new();
         };
 
-        let markdown = doc_to_markdown(&comment.body);
         self.next_composer_seq = self.next_composer_seq.saturating_add(1);
         let seq = self.next_composer_seq;
-        self.overlay = Some(Overlay::Composer(Box::new(ComposerOverlay::edit_comment(
+        let comment_id = comment.id;
+        self.overlay = Some(Overlay::Composer(Box::new(
+            ComposerOverlay::loading_edit_comment(
+                seq,
+                key.clone(),
+                self.deployment,
+                comment_id.clone(),
+            ),
+        )));
+        vec![Effect::FetchComment {
             seq,
             key,
-            self.deployment,
-            comment.id,
-            markdown,
-        ))));
-        Vec::new()
+            comment_id,
+        }]
     }
 
     /// Opens a confirmation dialog to delete the current user's latest comment on the Comments tab (`d`).
@@ -1989,6 +2008,48 @@ pub enum Msg {
         /// Loaded editable fields or error string.
         result: Result<Vec<FieldMeta>, String>,
     },
+    /// Result of fetching the current raw JSON value for a single field before opening its editor.
+    IssueFieldLoaded {
+        /// Sequence number matching `EditFieldOverlay::seq`.
+        seq: u64,
+        /// Issue key requested.
+        key: String,
+        /// Jira field key requested (e.g. `"description"`, `"duedate"`, `"customfield_10010"`).
+        field_key: String,
+        /// Raw JSON field value (`Value::Null` when unset) or error string.
+        result: Result<serde_json::Value, String>,
+    },
+    /// Result of fetching a fresh single comment before starting a lossless comment edit.
+    CommentLoaded {
+        /// Sequence number matching `ComposerOverlay::seq`.
+        seq: u64,
+        /// Issue key owning the comment.
+        key: String,
+        /// Jira comment ID requested.
+        comment_id: String,
+        /// Loaded comment (with `raw_body`) or error string.
+        result: Result<Comment, String>,
+    },
+    /// Result of re-fetching the server's description right before saving to detect conflicts.
+    DescriptionCheckedBeforeSave {
+        /// Sequence number matching `ComposerOverlay::seq`.
+        seq: u64,
+        /// Issue key checked.
+        key: String,
+        /// Current raw JSON description on Jira (`Value::Null` when unset) or error string.
+        result: Result<serde_json::Value, String>,
+    },
+    /// Result of re-fetching the server's comment right before saving to detect conflicts.
+    CommentCheckedBeforeSave {
+        /// Sequence number matching `ComposerOverlay::seq`.
+        seq: u64,
+        /// Issue key owning the comment.
+        key: String,
+        /// Jira comment ID checked.
+        comment_id: String,
+        /// Current comment on Jira (with `raw_body`) or error string.
+        result: Result<Comment, String>,
+    },
     /// Result of applying field edits (`PUT /issue/{key}`) on Jira.
     IssueEdited {
         /// Sequence number matching `EditFieldOverlay::seq` (or `App::next_edit_seq` for quick edits).
@@ -2238,6 +2299,40 @@ pub enum Effect {
         seq: u64,
         /// Target issue key.
         key: String,
+    },
+    /// Call `backend.issue_fields(key, &[field_key])` to prefill the chosen field before editing.
+    FetchIssueField {
+        /// Monotonic edit-field modal sequence number.
+        seq: u64,
+        /// Target issue key.
+        key: String,
+        /// Jira field key to fetch (e.g. `"description"`, `"duedate"`, `"customfield_10010"`).
+        field_key: String,
+    },
+    /// Call `backend.comment(key, comment_id)` to load the latest raw comment before editing.
+    FetchComment {
+        /// Monotonic composer sequence number.
+        seq: u64,
+        /// Target issue key.
+        key: String,
+        /// Jira comment ID to fetch.
+        comment_id: String,
+    },
+    /// Re-fetch `description` from Jira immediately before `PUT` to detect concurrent server edits.
+    CheckDescriptionBeforeSave {
+        /// Monotonic composer sequence number.
+        seq: u64,
+        /// Target issue key.
+        key: String,
+    },
+    /// Re-fetch a comment from Jira immediately before `PUT` to detect concurrent server edits.
+    CheckCommentBeforeSave {
+        /// Monotonic composer sequence number.
+        seq: u64,
+        /// Target issue key.
+        key: String,
+        /// Jira comment ID to verify.
+        comment_id: String,
     },
     /// Call `backend.edit(key, fields)` to update fields on an issue.
     EditIssue {
@@ -2773,6 +2868,27 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Effect> {
             result,
         } => handle_transition_submitted(app, seq, &key, &transition_name, &to_status, result),
         Msg::EditMetaLoaded { seq, key, result } => handle_edit_meta_loaded(app, seq, &key, result),
+        Msg::IssueFieldLoaded {
+            seq,
+            key,
+            field_key,
+            result,
+        } => handle_issue_field_loaded(app, seq, &key, &field_key, result),
+        Msg::CommentLoaded {
+            seq,
+            key,
+            comment_id,
+            result,
+        } => handle_comment_loaded(app, seq, &key, &comment_id, result),
+        Msg::DescriptionCheckedBeforeSave { seq, key, result } => {
+            handle_description_checked_before_save(app, seq, &key, result)
+        }
+        Msg::CommentCheckedBeforeSave {
+            seq,
+            key,
+            comment_id,
+            result,
+        } => handle_comment_checked_before_save(app, seq, &key, &comment_id, result),
         Msg::IssueEdited {
             seq,
             key,
@@ -4503,39 +4619,127 @@ fn choose_edit_field(
     field_meta: FieldMeta,
     preset_value: Option<String>,
 ) -> Vec<Effect> {
-    let issue_key = match app.overlay.as_ref() {
-        Some(Overlay::EditField(ef)) => ef.issue_key.clone(),
+    let (seq, issue_key) = match app.overlay.as_ref() {
+        Some(Overlay::EditField(ef)) => (ef.seq, ef.issue_key.clone()),
         _ => return Vec::new(),
     };
-    let issue_snapshot = app.active_issue_snapshot(&issue_key);
-    let mut form = FormState::from_edit_fields(
-        std::slice::from_ref(&field_meta),
-        issue_snapshot.as_ref(),
-        app.current_user.as_ref(),
-    );
-    if let Some(preset) = preset_value.as_deref() {
-        form.apply_preset_filter(preset);
-    }
-    let initial_user_queries = form.take_initial_user_picker_queries();
-    let initial_query = preset_value.unwrap_or_default();
 
+    if !is_description_field(&field_meta)
+        && let Err(reason) = check_field_edit_support(&field_meta)
+    {
+        if let Some(Overlay::EditField(ef)) = app.overlay.as_mut() {
+            ef.step = EditFieldStep::FieldLoadError {
+                field_meta: Box::new(field_meta),
+                preset_value,
+                error: reason,
+                retryable: false,
+            };
+        }
+        return Vec::new();
+    }
+
+    let field_key = field_meta.key.clone();
     if let Some(Overlay::EditField(ef)) = app.overlay.as_mut() {
-        ef.step = EditFieldStep::Form {
+        ef.step = EditFieldStep::LoadingFieldValue {
             field_meta: Box::new(field_meta),
-            form,
+            preset_value,
         };
     }
 
-    initial_user_queries
-        .into_iter()
-        .map(|(field_key, seq)| Effect::SearchAssignableUsers {
-            field_key,
-            issue_key: issue_key.clone(),
-            query: initial_query.clone(),
-            seq,
-            debounce_ms: 0,
-        })
-        .collect()
+    vec![Effect::FetchIssueField {
+        seq,
+        key: issue_key,
+        field_key,
+    }]
+}
+
+fn handle_issue_field_loaded(
+    app: &mut App,
+    seq: u64,
+    key: &str,
+    field_key: &str,
+    result: Result<serde_json::Value, String>,
+) -> Vec<Effect> {
+    let (field_meta, preset_value) = match app.overlay.as_ref() {
+        Some(Overlay::EditField(ef)) if ef.seq == seq && ef.issue_key == key => match &ef.step {
+            EditFieldStep::LoadingFieldValue {
+                field_meta,
+                preset_value,
+            } if field_meta.key == field_key => ((**field_meta).clone(), preset_value.clone()),
+            _ => return Vec::new(),
+        },
+        _ => return Vec::new(),
+    };
+
+    match result {
+        Err(err) => {
+            if let Some(Overlay::EditField(ef)) = app.overlay.as_mut() {
+                ef.step = EditFieldStep::FieldLoadError {
+                    field_meta: Box::new(field_meta),
+                    preset_value,
+                    error: err,
+                    retryable: true,
+                };
+            }
+            Vec::new()
+        }
+        Ok(raw_value) => {
+            if is_description_field(&field_meta) {
+                app.next_composer_seq = app.next_composer_seq.saturating_add(1);
+                let composer_seq = app.next_composer_seq;
+                let composer = ComposerOverlay::edit_description_from_raw(
+                    composer_seq,
+                    key.to_string(),
+                    app.deployment,
+                    raw_value,
+                );
+                app.overlay = Some(Overlay::Composer(Box::new(composer)));
+                return Vec::new();
+            }
+
+            match FormState::from_edit_field_with_raw(
+                field_meta.clone(),
+                &raw_value,
+                app.current_user.as_ref(),
+                app.deployment,
+            ) {
+                Ok(mut form) => {
+                    if let Some(preset) = preset_value.as_deref() {
+                        form.apply_preset_filter(preset);
+                    }
+                    let initial_user_queries = form.take_initial_user_picker_queries();
+                    let initial_query = preset_value.unwrap_or_default();
+                    if let Some(Overlay::EditField(ef)) = app.overlay.as_mut() {
+                        ef.step = EditFieldStep::Form {
+                            field_meta: Box::new(field_meta),
+                            form,
+                        };
+                    }
+                    initial_user_queries
+                        .into_iter()
+                        .map(|(fk, user_seq)| Effect::SearchAssignableUsers {
+                            field_key: fk,
+                            issue_key: key.to_string(),
+                            query: initial_query.clone(),
+                            seq: user_seq,
+                            debounce_ms: 0,
+                        })
+                        .collect()
+                }
+                Err(reason) => {
+                    if let Some(Overlay::EditField(ef)) = app.overlay.as_mut() {
+                        ef.step = EditFieldStep::FieldLoadError {
+                            field_meta: Box::new(field_meta),
+                            preset_value,
+                            error: reason,
+                            retryable: false,
+                        };
+                    }
+                    Vec::new()
+                }
+            }
+        }
+    }
 }
 
 fn handle_edit_field_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
@@ -4554,6 +4758,11 @@ fn handle_edit_field_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
         None,
         Close,
         RetryLoad,
+        RetryFieldLoad {
+            field_meta: FieldMeta,
+            preset_value: Option<String>,
+        },
+        OpenInBrowser(String),
         Choose(FieldMeta),
         SubmitForm,
         BackToPicker,
@@ -4574,6 +4783,17 @@ fn handle_edit_field_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
                     EditAction::None
                 }
             }
+            EditFieldStep::LoadingFieldValue { .. } => {
+                if key.code == KeyCode::Esc {
+                    if ef.allow_back_to_picker && ef.fields.len() > 1 {
+                        EditAction::BackToPicker
+                    } else {
+                        EditAction::Close
+                    }
+                } else {
+                    EditAction::None
+                }
+            }
             EditFieldStep::LoadError(_) => match key.code {
                 KeyCode::Esc => EditAction::Close,
                 KeyCode::Char('r') if !has_non_text_modifier(key.modifiers) => {
@@ -4582,6 +4802,35 @@ fn handle_edit_field_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
                 KeyCode::Enter => EditAction::RetryLoad,
                 _ => EditAction::None,
             },
+            EditFieldStep::FieldLoadError {
+                field_meta,
+                preset_value,
+                retryable,
+                ..
+            } => {
+                let plain = !has_non_text_modifier(key.modifiers);
+                match key.code {
+                    KeyCode::Esc => {
+                        if ef.allow_back_to_picker && ef.fields.len() > 1 {
+                            EditAction::BackToPicker
+                        } else {
+                            EditAction::Close
+                        }
+                    }
+                    KeyCode::Char('r' | 'R') if plain && *retryable => EditAction::RetryFieldLoad {
+                        field_meta: (**field_meta).clone(),
+                        preset_value: preset_value.clone(),
+                    },
+                    KeyCode::Enter if *retryable => EditAction::RetryFieldLoad {
+                        field_meta: (**field_meta).clone(),
+                        preset_value: preset_value.clone(),
+                    },
+                    KeyCode::Char('o' | 'O') if plain => {
+                        EditAction::OpenInBrowser(ef.issue_key.clone())
+                    }
+                    _ => EditAction::None,
+                }
+            }
             EditFieldStep::PickField(picker) => match key.code {
                 KeyCode::Esc => {
                     if !picker.query.is_empty() {
@@ -4675,6 +4924,17 @@ fn handle_edit_field_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
                 Vec::new()
             }
         }
+        EditAction::RetryFieldLoad {
+            field_meta,
+            preset_value,
+        } => choose_edit_field(app, field_meta, preset_value),
+        EditAction::OpenInBrowser(issue_key) => {
+            let url = app.issue_url(&issue_key);
+            vec![Effect::OpenBrowser {
+                url,
+                key: issue_key,
+            }]
+        }
         EditAction::Choose(field_meta) => choose_edit_field(app, field_meta, None),
         EditAction::BackToPicker => {
             if let Some(Overlay::EditField(ef)) = app.overlay.as_mut() {
@@ -4732,10 +4992,15 @@ fn handle_issue_edited(
     field_label: &str,
     result: Result<(), FormSubmitError>,
 ) -> Vec<Effect> {
-    let matches_overlay = matches!(
+    let matches_edit_overlay = matches!(
         app.overlay.as_ref(),
         Some(Overlay::EditField(ef)) if ef.seq == seq && ef.issue_key == key
     );
+    let matches_desc_composer = matches!(
+        app.overlay.as_ref(),
+        Some(Overlay::Composer(c)) if c.seq == seq && c.issue_key == key && c.is_edit_description()
+    );
+    let matches_overlay = matches_edit_overlay || matches_desc_composer;
     let matches_direct = app.overlay.is_none() && app.next_edit_seq == seq;
     if !matches_overlay && !matches_direct {
         return Vec::new();
@@ -4799,10 +5064,18 @@ fn handle_issue_edited(
                     EditFieldStep::PickField(picker) => {
                         picker.error = Some(summary.clone());
                     }
-                    EditFieldStep::Loading | EditFieldStep::LoadError(_) => {
+                    EditFieldStep::Loading
+                    | EditFieldStep::LoadError(_)
+                    | EditFieldStep::LoadingFieldValue { .. }
+                    | EditFieldStep::FieldLoadError { .. } => {
                         ef.step = EditFieldStep::LoadError(summary.clone());
                     }
                 }
+            } else if let Some(Overlay::Composer(c)) = app.overlay.as_mut() {
+                // Keep the draft open and intact on PUT failure!
+                c.submitting = false;
+                c.pending_save_payload = None;
+                c.error = Some(summary.clone());
             }
             app.set_toast(Toast {
                 message: format!("Failed to update {field_label} on {key}: {summary}"),
@@ -4815,52 +5088,342 @@ fn handle_issue_edited(
 
 fn handle_composer_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
     let deployment = app.deployment;
-    let Some(Overlay::Composer(composer)) = app.overlay.as_mut() else {
-        return Vec::new();
+    let outcome = match app.overlay.as_mut() {
+        Some(Overlay::Composer(composer)) => (
+            composer.handle_key(key),
+            composer.seq,
+            composer.issue_key.clone(),
+        ),
+        _ => return Vec::new(),
     };
 
-    match composer.handle_key(key) {
+    let (key_outcome, seq, issue_key) = outcome;
+    match key_outcome {
         ComposerKeyOutcome::Consumed => Vec::new(),
         ComposerKeyOutcome::Close => {
             app.overlay = None;
             Vec::new()
         }
-        ComposerKeyOutcome::OpenEditor => vec![Effect::OpenExternalEditor {
-            seq: composer.seq,
-            issue_key: composer.issue_key.clone(),
-            initial_text: composer.markdown_text(),
-        }],
-        ComposerKeyOutcome::PasteClipboard => vec![Effect::ReadClipboardForComposer {
-            seq: composer.seq,
-            issue_key: composer.issue_key.clone(),
-        }],
-        ComposerKeyOutcome::SearchMention { query, seq } => vec![Effect::SearchAssignableUsers {
-            field_key: MENTION_SEARCH_FIELD_KEY.to_string(),
-            issue_key: composer.issue_key.clone(),
+        ComposerKeyOutcome::OpenInBrowser => {
+            let url = app.issue_url(&issue_key);
+            vec![Effect::OpenBrowser {
+                url,
+                key: issue_key,
+            }]
+        }
+        ComposerKeyOutcome::RetryLoad => {
+            if let Some(Overlay::Composer(composer)) = app.overlay.as_mut()
+                && let ComposerTarget::Edit { comment_id } = &composer.target
+            {
+                let cid = comment_id.clone();
+                composer.loading_source = true;
+                composer.load_error = None;
+                return vec![Effect::FetchComment {
+                    seq,
+                    key: issue_key,
+                    comment_id: cid,
+                }];
+            }
+            Vec::new()
+        }
+        ComposerKeyOutcome::OpenEditor => {
+            let initial_text = match app.overlay.as_ref() {
+                Some(Overlay::Composer(c)) => c.markdown_text(),
+                _ => return Vec::new(),
+            };
+            vec![Effect::OpenExternalEditor {
+                seq,
+                issue_key,
+                initial_text,
+            }]
+        }
+        ComposerKeyOutcome::PasteClipboard => {
+            vec![Effect::ReadClipboardForComposer { seq, issue_key }]
+        }
+        ComposerKeyOutcome::SearchMention {
             query,
-            seq,
+            seq: mention_seq,
+        } => vec![Effect::SearchAssignableUsers {
+            field_key: MENTION_SEARCH_FIELD_KEY.to_string(),
+            issue_key,
+            query,
+            seq: mention_seq,
             debounce_ms: USER_SEARCH_DEBOUNCE_MS,
         }],
+        ComposerKeyOutcome::SubmitConfirmed(payload) => begin_pre_save_check(app, payload),
         ComposerKeyOutcome::Submit => {
-            let markdown = composer.markdown_text();
-            let Some(body) = compose_body(&markdown, deployment) else {
-                composer.error = Some("Comment cannot be empty.".to_string());
+            let Some(Overlay::Composer(composer)) = app.overlay.as_mut() else {
                 return Vec::new();
             };
-            composer.error = None;
-            composer.submitting = true;
-            let seq = composer.seq;
-            let key = composer.issue_key.clone();
+            let markdown = composer.markdown_text();
             match &composer.target {
-                ComposerTarget::New => vec![Effect::AddComment { seq, key, body }],
-                ComposerTarget::Edit { comment_id } => vec![Effect::UpdateComment {
-                    seq,
-                    key,
-                    comment_id: comment_id.clone(),
-                    body,
-                }],
+                ComposerTarget::New => {
+                    let Some(body) = compose_body(&markdown, deployment) else {
+                        composer.error = Some("Comment cannot be empty.".to_string());
+                        return Vec::new();
+                    };
+                    composer.error = None;
+                    composer.submitting = true;
+                    vec![Effect::AddComment {
+                        seq,
+                        key: issue_key,
+                        body,
+                    }]
+                }
+                ComposerTarget::Edit { .. } | ComposerTarget::EditDescription => {
+                    let allow_empty = matches!(composer.target, ComposerTarget::EditDescription);
+                    let Some(session) = composer.lossless.as_ref() else {
+                        composer.unpreservable_error = Some(
+                            "Original Jira content is unavailable; refusing to save lossily."
+                                .to_string(),
+                        );
+                        return Vec::new();
+                    };
+                    match session.prepare_save(&markdown, allow_empty) {
+                        Ok(SavePlan::Unchanged) => {
+                            app.overlay = None;
+                            app.set_toast(Toast {
+                                message: "No changes to save.".to_string(),
+                                level: ToastLevel::Info,
+                            });
+                            Vec::new()
+                        }
+                        Ok(SavePlan::NeedsDeleteConfirmation {
+                            summary,
+                            deleted_count,
+                            payload,
+                        }) => {
+                            composer.confirm_delete = Some(DeleteConfirmState {
+                                summary,
+                                deleted_count,
+                                payload,
+                            });
+                            Vec::new()
+                        }
+                        Ok(SavePlan::Ready(payload)) => begin_pre_save_check(app, payload),
+                        Err(DocError::EmptyContent) => {
+                            composer.error = Some("Comment cannot be empty.".to_string());
+                            Vec::new()
+                        }
+                        Err(err) => {
+                            composer.unpreservable_error = Some(err.to_string());
+                            Vec::new()
+                        }
+                    }
+                }
                 ComposerTarget::IssueDescription { .. } => Vec::new(),
             }
+        }
+    }
+}
+
+fn begin_pre_save_check(app: &mut App, payload: serde_json::Value) -> Vec<Effect> {
+    let Some(Overlay::Composer(composer)) = app.overlay.as_mut() else {
+        return Vec::new();
+    };
+    composer.error = None;
+    composer.server_conflict = false;
+    composer.submitting = true;
+    composer.pending_save_payload = Some(payload);
+    let seq = composer.seq;
+    let key = composer.issue_key.clone();
+    match &composer.target {
+        ComposerTarget::EditDescription => vec![Effect::CheckDescriptionBeforeSave { seq, key }],
+        ComposerTarget::Edit { comment_id } => vec![Effect::CheckCommentBeforeSave {
+            seq,
+            key,
+            comment_id: comment_id.clone(),
+        }],
+        ComposerTarget::New | ComposerTarget::IssueDescription { .. } => {
+            composer.submitting = false;
+            composer.pending_save_payload = None;
+            Vec::new()
+        }
+    }
+}
+
+fn handle_comment_loaded(
+    app: &mut App,
+    seq: u64,
+    key: &str,
+    comment_id: &str,
+    result: Result<Comment, String>,
+) -> Vec<Effect> {
+    let Some(Overlay::Composer(composer)) = app.overlay.as_mut() else {
+        return Vec::new();
+    };
+    let matches = composer.seq == seq
+        && composer.issue_key == key
+        && matches!(&composer.target, ComposerTarget::Edit { comment_id: cid } if cid == comment_id);
+    if !matches {
+        return Vec::new();
+    }
+
+    match result {
+        Ok(comment) => {
+            let raw = comment.raw_body.unwrap_or(serde_json::Value::Null);
+            composer.apply_loaded_source(raw);
+        }
+        Err(err) => {
+            composer.loading_source = false;
+            composer.load_error = Some(err);
+        }
+    }
+    Vec::new()
+}
+
+fn handle_description_checked_before_save(
+    app: &mut App,
+    seq: u64,
+    key: &str,
+    result: Result<serde_json::Value, String>,
+) -> Vec<Effect> {
+    let matches = matches!(
+        app.overlay.as_ref(),
+        Some(Overlay::Composer(c)) if c.seq == seq && c.issue_key == key && c.is_edit_description()
+    );
+    if !matches {
+        return Vec::new();
+    }
+
+    match result {
+        Err(err) => {
+            if let Some(Overlay::Composer(c)) = app.overlay.as_mut() {
+                c.submitting = false;
+                c.pending_save_payload = None;
+                c.error = Some(format!("Could not verify server version: {err}"));
+            }
+            app.set_toast(Toast {
+                message: format!("Save aborted for {key}: could not verify server version ({err})"),
+                level: ToastLevel::Error,
+            });
+            Vec::new()
+        }
+        Ok(server_raw) => {
+            let (changed_on_server, payload) = match app.overlay.as_mut() {
+                Some(Overlay::Composer(c)) => {
+                    let expected = c.lossless.as_ref().map(|s| s.original_raw());
+                    let changed = expected != Some(&server_raw);
+                    if changed {
+                        c.submitting = false;
+                        c.pending_save_payload = None;
+                        c.server_conflict = true;
+                        c.error = Some(
+                            "Description changed on Jira since you started editing — not overwritten. Draft kept (Ctrl+O to open in browser)."
+                                .to_string(),
+                        );
+                        (true, None)
+                    } else {
+                        (false, c.pending_save_payload.take())
+                    }
+                }
+                _ => return Vec::new(),
+            };
+            if changed_on_server {
+                app.set_toast(Toast {
+                    message: format!(
+                        "Description changed on {key} since editing began; draft kept, nothing overwritten."
+                    ),
+                    level: ToastLevel::Error,
+                });
+                return Vec::new();
+            }
+            let Some(new_desc) = payload else {
+                if let Some(Overlay::Composer(c)) = app.overlay.as_mut() {
+                    c.submitting = false;
+                }
+                return Vec::new();
+            };
+            vec![Effect::EditIssue {
+                seq,
+                key: key.to_string(),
+                field_label: "Description".to_string(),
+                fields: serde_json::json!({ "description": new_desc }),
+            }]
+        }
+    }
+}
+
+fn handle_comment_checked_before_save(
+    app: &mut App,
+    seq: u64,
+    key: &str,
+    comment_id: &str,
+    result: Result<Comment, String>,
+) -> Vec<Effect> {
+    let matches = matches!(
+        app.overlay.as_ref(),
+        Some(Overlay::Composer(c))
+            if c.seq == seq
+                && c.issue_key == key
+                && matches!(&c.target, ComposerTarget::Edit { comment_id: cid } if cid == comment_id)
+    );
+    if !matches {
+        return Vec::new();
+    }
+
+    match result {
+        Err(err) => {
+            if let Some(Overlay::Composer(c)) = app.overlay.as_mut() {
+                c.submitting = false;
+                c.pending_save_payload = None;
+                c.error = Some(format!("Could not verify server version: {err}"));
+            }
+            app.set_toast(Toast {
+                message: format!(
+                    "Save aborted for {key}: could not verify comment on server ({err})"
+                ),
+                level: ToastLevel::Error,
+            });
+            Vec::new()
+        }
+        Ok(latest_comment) => {
+            let server_raw = latest_comment.raw_body.unwrap_or(serde_json::Value::Null);
+            let (changed_on_server, body) = match app.overlay.as_mut() {
+                Some(Overlay::Composer(c)) => {
+                    let expected = c.lossless.as_ref().map(|s| s.original_raw());
+                    let changed = expected != Some(&server_raw);
+                    if changed {
+                        c.submitting = false;
+                        c.pending_save_payload = None;
+                        c.server_conflict = true;
+                        c.error = Some(
+                            "Comment changed on Jira since you started editing — not overwritten. Draft kept (Ctrl+O to open in browser)."
+                                .to_string(),
+                        );
+                        (true, None)
+                    } else {
+                        let draft = c.markdown_text();
+                        let body = c.pending_save_payload.take().map(|payload| ComposedBody {
+                            markdown: draft,
+                            payload,
+                        });
+                        (false, body)
+                    }
+                }
+                _ => return Vec::new(),
+            };
+            if changed_on_server {
+                app.set_toast(Toast {
+                    message: format!(
+                        "Comment changed on {key} since editing began; draft kept, nothing overwritten."
+                    ),
+                    level: ToastLevel::Error,
+                });
+                return Vec::new();
+            }
+            let Some(body) = body else {
+                if let Some(Overlay::Composer(c)) = app.overlay.as_mut() {
+                    c.submitting = false;
+                }
+                return Vec::new();
+            };
+            vec![Effect::UpdateComment {
+                seq,
+                key: key.to_string(),
+                comment_id: comment_id.to_string(),
+                body,
+            }]
         }
     }
 }
@@ -5452,8 +6015,12 @@ fn handle_attachment_uploaded(
                 if let Some(Overlay::Composer(c)) = app.overlay.as_mut()
                     && c.seq == c_seq
                 {
-                    let md_ref = format_pasted_image_markdown(&attachment.filename);
-                    c.insert_text_at_cursor(&md_ref);
+                    let inserted = if c.is_raw_wiki() {
+                        format!("!{}|thumbnail!", attachment.filename)
+                    } else {
+                        format_pasted_image_markdown(&attachment.filename)
+                    };
+                    c.insert_text_at_cursor(&inserted);
                 }
                 let toast_msg = if app.deployment.is_cloud() {
                     format!(
@@ -6145,6 +6712,9 @@ fn handle_create_description_composer_key(app: &mut App, key: KeyEvent) -> Vec<E
             seq,
             debounce_ms: USER_SEARCH_DEBOUNCE_MS,
         }],
+        ComposerKeyOutcome::SubmitConfirmed(_)
+        | ComposerKeyOutcome::RetryLoad
+        | ComposerKeyOutcome::OpenInBrowser => Vec::new(),
     }
 }
 

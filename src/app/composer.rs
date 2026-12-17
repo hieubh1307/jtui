@@ -5,6 +5,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui_textarea::{CursorMove, DataCursor, TextArea, WrapMode};
 
 use crate::app::keymap::has_non_text_modifier;
+use crate::doc::lossless::RichTextEditSession;
 use crate::domain::{DeploymentType, User};
 
 /// Reserved field key used to route debounced `SearchAssignableUsers` responses to the composer.
@@ -30,6 +31,8 @@ pub enum ComposerTarget {
         /// Jira comment ID being updated.
         comment_id: String,
     },
+    /// Edit an existing issue's description losslessly (`PUT .../issue/{key}`).
+    EditDescription,
     /// Edit the Markdown description of a new issue or sub-task being created (P1b).
     IssueDescription {
         /// Target Jira project key (e.g. `"PROJ"`).
@@ -37,6 +40,17 @@ pub enum ComposerTarget {
         /// Target issue type display name (e.g. `"Bug"`, `"Sub-task"`).
         issue_type: String,
     },
+}
+
+/// Confirmation state when the user removed one or more preserved placeholder tokens before saving.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeleteConfirmState {
+    /// Human-readable summary naming what will be removed (e.g. `"removes 1 table, 2 images"`).
+    pub summary: String,
+    /// Count of deleted placeholder tokens.
+    pub deleted_count: usize,
+    /// Prepared payload to submit once the user confirms deletion.
+    pub payload: serde_json::Value,
 }
 
 /// Floating `@` mention autocomplete popup state.
@@ -100,8 +114,14 @@ pub enum ComposerKeyOutcome {
     Consumed,
     /// Close the composer overlay immediately (clean cancel or confirmed discard).
     Close,
-    /// Submit the composed comment to Jira (`Ctrl+S`).
+    /// Submit the composed body to Jira (`Ctrl+S`).
     Submit,
+    /// User confirmed deleting placeholders; proceed with pre-save check and submit `payload`.
+    SubmitConfirmed(serde_json::Value),
+    /// Retry fetching the current description/comment after a load failure (`r`).
+    RetryLoad,
+    /// Open the issue in the OS browser (`o` on refusal/error screen or `Ctrl+O`).
+    OpenInBrowser,
     /// Suspend the TUI and launch `$VISUAL`/`$EDITOR` on a temp `.md` file (`Ctrl+E` / `Ctrl+G`).
     OpenEditor,
     /// Inspect the OS clipboard (`Ctrl+V`) to upload a pasted PNG image or insert pasted text.
@@ -140,7 +160,21 @@ pub struct ComposerOverlay {
     pub mention_seq: u64,
     /// True when the user pressed `Esc` on a dirty draft and confirmation is shown.
     pub confirm_discard: bool,
-    /// True while `add_comment` / `update_comment` HTTP request is in flight.
+    /// Active confirmation dialog when the user deleted preserved placeholder tokens.
+    pub confirm_delete: Option<DeleteConfirmState>,
+    /// True while fetching the latest raw description or comment from Jira before editing.
+    pub loading_source: bool,
+    /// Failure message when loading the current description/comment from Jira failed.
+    pub load_error: Option<String>,
+    /// Refusal message when content cannot be preserved losslessly (offers `o` to open in browser).
+    pub unpreservable_error: Option<String>,
+    /// True when a pre-save check detected that the server version changed since editing began.
+    pub server_conflict: bool,
+    /// Lossless editing session backing `EditDescription` and `Edit` comment targets.
+    pub lossless: Option<RichTextEditSession>,
+    /// Prepared payload held while a pre-save server conflict check is in flight.
+    pub pending_save_payload: Option<serde_json::Value>,
+    /// True while `add_comment` / `update_comment` / `edit` HTTP request (or pre-save check) is in flight.
     pub submitting: bool,
     /// True while a clipboard image pasted via `Ctrl+V` is being uploaded as an attachment.
     pub uploading_image: bool,
@@ -164,6 +198,26 @@ impl ComposerOverlay {
         )
     }
 
+    /// Creates a composer overlay in a loading state while fetching the latest comment from Jira.
+    #[must_use]
+    pub fn loading_edit_comment(
+        seq: u64,
+        issue_key: String,
+        deployment: DeploymentType,
+        comment_id: String,
+    ) -> Self {
+        let mut composer = Self::with_initial_text(
+            seq,
+            issue_key,
+            deployment,
+            ComposerTarget::Edit { comment_id },
+            String::new(),
+            detect_editor_display_name(),
+        );
+        composer.loading_source = true;
+        composer
+    }
+
     /// Creates a composer overlay pre-populated for editing an existing comment.
     #[must_use]
     pub fn edit_comment(
@@ -181,6 +235,50 @@ impl ComposerOverlay {
             initial_markdown,
             detect_editor_display_name(),
         )
+    }
+
+    /// Creates a lossless composer overlay for editing an existing issue's description from raw Jira JSON.
+    #[must_use]
+    pub fn edit_description_from_raw(
+        seq: u64,
+        issue_key: String,
+        deployment: DeploymentType,
+        raw_description: serde_json::Value,
+    ) -> Self {
+        let mut composer = Self::with_initial_text(
+            seq,
+            issue_key,
+            deployment,
+            ComposerTarget::EditDescription,
+            String::new(),
+            detect_editor_display_name(),
+        );
+        composer.apply_loaded_source(raw_description);
+        composer
+    }
+
+    /// Populates a lossless edit session from a freshly fetched raw Jira description or comment body.
+    pub fn apply_loaded_source(&mut self, raw_value: serde_json::Value) {
+        self.loading_source = false;
+        self.load_error = None;
+        self.server_conflict = false;
+        self.pending_save_payload = None;
+        self.confirm_delete = None;
+        self.error = None;
+        match RichTextEditSession::from_raw(raw_value, self.deployment) {
+            Ok(session) => {
+                let initial = session.initial_text().to_string();
+                let placeholder = composer_placeholder(&self.target, session.is_raw_wiki());
+                self.textarea = build_textarea(&initial, placeholder);
+                self.initial_text = initial;
+                self.lossless = Some(session);
+                self.unpreservable_error = None;
+            }
+            Err(err) => {
+                self.lossless = None;
+                self.unpreservable_error = Some(err.to_string());
+            }
+        }
     }
 
     /// Creates a composer overlay for editing the Markdown description of a new issue/sub-task.
@@ -215,14 +313,7 @@ impl ComposerOverlay {
         initial_text: String,
         detected_editor: String,
     ) -> Self {
-        let placeholder = match &target {
-            ComposerTarget::IssueDescription { .. } => {
-                "Write description in Markdown… (@ to mention, Ctrl+E for $EDITOR)"
-            }
-            ComposerTarget::New | ComposerTarget::Edit { .. } => {
-                "Write comment in Markdown… (@ to mention, Ctrl+E for $EDITOR)"
-            }
-        };
+        let placeholder = composer_placeholder(&target, false);
         let textarea = build_textarea(&initial_text, placeholder);
         Self {
             seq,
@@ -236,6 +327,13 @@ impl ComposerOverlay {
             mention: None,
             mention_seq: 0,
             confirm_discard: false,
+            confirm_delete: None,
+            loading_source: false,
+            load_error: None,
+            unpreservable_error: None,
+            server_conflict: false,
+            lossless: None,
+            pending_save_payload: None,
             submitting: false,
             uploading_image: false,
             error: None,
@@ -251,16 +349,13 @@ impl ComposerOverlay {
 
     /// Replaces the entire editor contents (e.g. after returning from `$EDITOR`) and positions cursor at end.
     pub fn replace_text(&mut self, new_text: String) {
-        let placeholder = if self.is_issue_description() {
-            "Write description in Markdown… (@ to mention, Ctrl+E for $EDITOR)"
-        } else {
-            "Write comment in Markdown… (@ to mention, Ctrl+E for $EDITOR)"
-        };
+        let placeholder = composer_placeholder(&self.target, self.is_raw_wiki());
         self.textarea = build_textarea(&new_text, placeholder);
         self.textarea.move_cursor(CursorMove::Bottom);
         self.textarea.move_cursor(CursorMove::End);
         self.mention = None;
         self.confirm_discard = false;
+        self.confirm_delete = None;
         self.error = None;
     }
 
@@ -309,10 +404,33 @@ impl ComposerOverlay {
         matches!(self.target, ComposerTarget::Edit { .. })
     }
 
+    /// Returns `true` when editing an existing issue's description.
+    #[must_use]
+    pub fn is_edit_description(&self) -> bool {
+        matches!(self.target, ComposerTarget::EditDescription)
+    }
+
     /// Returns `true` when composing an issue description during issue/sub-task creation.
     #[must_use]
     pub fn is_issue_description(&self) -> bool {
         matches!(self.target, ComposerTarget::IssueDescription { .. })
+    }
+
+    /// Returns `true` when editing either a new or existing issue description.
+    #[must_use]
+    pub fn is_description(&self) -> bool {
+        matches!(
+            self.target,
+            ComposerTarget::IssueDescription { .. } | ComposerTarget::EditDescription
+        )
+    }
+
+    /// Returns `true` when editing raw Jira Data Center / Server wiki markup directly.
+    #[must_use]
+    pub fn is_raw_wiki(&self) -> bool {
+        self.lossless
+            .as_ref()
+            .is_some_and(RichTextEditSession::is_raw_wiki)
     }
 
     /// Returns the human-readable target format label (`"ADF"` for Cloud, `"Wiki"` for DC/Server).
@@ -352,7 +470,7 @@ impl ComposerOverlay {
 
     /// Handles a key event while the composer overlay is active.
     pub fn handle_key(&mut self, key: KeyEvent) -> ComposerKeyOutcome {
-        if self.submitting {
+        if self.submitting || self.loading_source {
             return if key.code == KeyCode::Esc {
                 ComposerKeyOutcome::Close
             } else {
@@ -360,8 +478,59 @@ impl ComposerOverlay {
             };
         }
 
+        let plain = !has_non_text_modifier(key.modifiers);
+
+        if self.load_error.is_some() {
+            return match key.code {
+                KeyCode::Esc => ComposerKeyOutcome::Close,
+                KeyCode::Char('r' | 'R') if plain => ComposerKeyOutcome::RetryLoad,
+                KeyCode::Enter => ComposerKeyOutcome::RetryLoad,
+                KeyCode::Char('o' | 'O') if plain => ComposerKeyOutcome::OpenInBrowser,
+                _ => ComposerKeyOutcome::Consumed,
+            };
+        }
+
+        if self.unpreservable_error.is_some() {
+            return match key.code {
+                KeyCode::Char('o' | 'O') if plain => ComposerKeyOutcome::OpenInBrowser,
+                KeyCode::Esc => {
+                    if self.lossless.is_some() {
+                        // Save-time preservation refusal: dismiss notice and keep draft open.
+                        self.unpreservable_error = None;
+                        ComposerKeyOutcome::Consumed
+                    } else {
+                        ComposerKeyOutcome::Close
+                    }
+                }
+                _ => ComposerKeyOutcome::Consumed,
+            };
+        }
+
+        if let Some(confirm) = self.confirm_delete.as_ref() {
+            return match key.code {
+                KeyCode::Enter => {
+                    let payload = confirm.payload.clone();
+                    self.confirm_delete = None;
+                    ComposerKeyOutcome::SubmitConfirmed(payload)
+                }
+                KeyCode::Char('y' | 'Y') if plain => {
+                    let payload = confirm.payload.clone();
+                    self.confirm_delete = None;
+                    ComposerKeyOutcome::SubmitConfirmed(payload)
+                }
+                KeyCode::Esc => {
+                    self.confirm_delete = None;
+                    ComposerKeyOutcome::Consumed
+                }
+                KeyCode::Char('n' | 'N') if plain => {
+                    self.confirm_delete = None;
+                    ComposerKeyOutcome::Consumed
+                }
+                _ => ComposerKeyOutcome::Consumed,
+            };
+        }
+
         if self.confirm_discard {
-            let plain = !has_non_text_modifier(key.modifiers);
             return match key.code {
                 KeyCode::Enter => ComposerKeyOutcome::Close,
                 KeyCode::Char('y' | 'Y') if plain => ComposerKeyOutcome::Close,
@@ -388,6 +557,10 @@ impl ComposerOverlay {
         if ctrl && matches!(key.code, KeyCode::Char('e' | 'E' | 'g' | 'G')) {
             self.mention = None;
             return ComposerKeyOutcome::OpenEditor;
+        }
+        if ctrl && matches!(key.code, KeyCode::Char('o' | 'O')) {
+            self.mention = None;
+            return ComposerKeyOutcome::OpenInBrowser;
         }
         if ctrl && matches!(key.code, KeyCode::Char('p' | 'P')) {
             self.mention = None;
@@ -464,6 +637,18 @@ impl ComposerOverlay {
         // Clear any prior submit validation error when user edits text.
         if !ctrl && !alt {
             self.error = None;
+        }
+
+        // Support Ctrl+Home / Ctrl+End to jump to top/bottom of the document.
+        if ctrl && key.code == KeyCode::Home {
+            self.textarea.move_cursor(CursorMove::Top);
+            self.textarea.move_cursor(CursorMove::Head);
+            return self.sync_mention_popup(false);
+        }
+        if ctrl && key.code == KeyCode::End {
+            self.textarea.move_cursor(CursorMove::Bottom);
+            self.textarea.move_cursor(CursorMove::End);
+            return self.sync_mention_popup(false);
         }
 
         // Forward editing keystrokes to `ratatui-textarea`.
@@ -623,7 +808,11 @@ impl ComposerOverlay {
         } else {
             user.id.trim().to_string()
         };
-        let token = format!("@[{display}]({id}) ");
+        let token = if self.is_raw_wiki() {
+            format!("[~{id}] ")
+        } else {
+            format!("@[{display}]({id}) ")
+        };
 
         self.textarea
             .move_cursor(CursorMove::Jump(popup.row as u16, popup.at_col as u16));
@@ -634,14 +823,32 @@ impl ComposerOverlay {
     }
 }
 
+fn composer_placeholder(target: &ComposerTarget, raw_wiki: bool) -> &'static str {
+    match (target, raw_wiki) {
+        (ComposerTarget::IssueDescription { .. } | ComposerTarget::EditDescription, true) => {
+            "Edit description in Jira wiki markup… (@ to mention, Ctrl+E for $EDITOR)"
+        }
+        (ComposerTarget::IssueDescription { .. } | ComposerTarget::EditDescription, false) => {
+            "Write description in Markdown… (@ to mention, Ctrl+E for $EDITOR)"
+        }
+        (ComposerTarget::New | ComposerTarget::Edit { .. }, true) => {
+            "Edit comment in Jira wiki markup… (@ to mention, Ctrl+E for $EDITOR)"
+        }
+        (ComposerTarget::New | ComposerTarget::Edit { .. }, false) => {
+            "Write comment in Markdown… (@ to mention, Ctrl+E for $EDITOR)"
+        }
+    }
+}
+
 fn build_textarea(initial: &str, placeholder: &str) -> TextArea<'static> {
-    let lines: Vec<String> = if initial.is_empty() {
+    let normalized = initial.replace("\r\n", "\n");
+    let lines: Vec<String> = if normalized.is_empty() {
         vec![String::new()]
     } else {
-        initial.split('\n').map(ToString::to_string).collect()
+        normalized.split('\n').map(ToString::to_string).collect()
     };
     let mut textarea = TextArea::new(lines);
-    textarea.set_wrap_mode(WrapMode::Word);
+    textarea.set_wrap_mode(WrapMode::WordOrGlyph);
     textarea.set_cursor_line_style(ratatui::style::Style::default());
     textarea.set_placeholder_text(placeholder);
     textarea

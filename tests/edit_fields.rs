@@ -271,11 +271,29 @@ fn edit_key_on_detail_opens_fuzzy_picker_edits_field_handles_errors_and_saves() 
     assert!(picker_snap.contains("[MODAL: EDIT · PROJ-1042]"));
     insta::assert_snapshot!("edit_field_picker_140x32", picker_snap);
 
-    // Fuzzy-filter for "story" and press Enter -> opens Story Points number form.
+    // Fuzzy-filter for "story" and press Enter -> emits FetchIssueField and shows loading spinner.
     type_str(&mut app, "story");
-    update(
+    let field_fetch = update(
         &mut app,
         Msg::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+    );
+    assert_eq!(
+        field_fetch,
+        vec![Effect::FetchIssueField {
+            seq: 1,
+            key: "PROJ-1042".to_string(),
+            field_key: "customfield_10010".to_string(),
+        }]
+    );
+    assert!(app.is_loading());
+    update(
+        &mut app,
+        Msg::IssueFieldLoaded {
+            seq: 1,
+            key: "PROJ-1042".to_string(),
+            field_key: "customfield_10010".to_string(),
+            result: Ok(serde_json::Value::Null),
+        },
     );
     assert!(matches!(
         app.overlay,
@@ -476,12 +494,29 @@ fn priority_and_labels_shortcuts_and_palette_commands_work() {
             key: "PROJ-1042".to_string(),
         }]
     );
-    update(
+    let p_field_fetch = update(
         &mut app,
         Msg::EditMetaLoaded {
             seq: 1,
             key: "PROJ-1042".to_string(),
             result: Ok(sample_edit_meta()),
+        },
+    );
+    assert_eq!(
+        p_field_fetch,
+        vec![Effect::FetchIssueField {
+            seq: 1,
+            key: "PROJ-1042".to_string(),
+            field_key: "priority".to_string(),
+        }]
+    );
+    update(
+        &mut app,
+        Msg::IssueFieldLoaded {
+            seq: 1,
+            key: "PROJ-1042".to_string(),
+            field_key: "priority".to_string(),
+            result: Ok(json!({ "id": "2", "name": "High" })),
         },
     );
     // Move up from High (idx 1) to Highest (idx 0), select, and save.
@@ -528,12 +563,29 @@ fn priority_and_labels_shortcuts_and_palette_commands_work() {
             key: "PROJ-1042".to_string(),
         }]
     );
-    update(
+    let l_field_fetch = update(
         &mut app,
         Msg::EditMetaLoaded {
             seq: 2,
             key: "PROJ-1042".to_string(),
             result: Ok(sample_edit_meta()),
+        },
+    );
+    assert_eq!(
+        l_field_fetch,
+        vec![Effect::FetchIssueField {
+            seq: 2,
+            key: "PROJ-1042".to_string(),
+            field_key: "labels".to_string(),
+        }]
+    );
+    update(
+        &mut app,
+        Msg::IssueFieldLoaded {
+            seq: 2,
+            key: "PROJ-1042".to_string(),
+            field_key: "labels".to_string(),
+            result: Ok(json!(["vi-i18n", "regression"])),
         },
     );
     // Uncheck `vi-i18n` (row 0) and add new tag `hotfix`.
@@ -675,12 +727,29 @@ fn priority_and_labels_shortcuts_and_palette_commands_work() {
             key: "PROJ-1042".to_string(),
         }]
     );
-    update(
+    let sum_fetch = update(
         &mut app,
         Msg::EditMetaLoaded {
             seq: 5,
             key: "PROJ-1042".to_string(),
             result: Ok(sample_edit_meta()),
+        },
+    );
+    assert_eq!(
+        sum_fetch,
+        vec![Effect::FetchIssueField {
+            seq: 5,
+            key: "PROJ-1042".to_string(),
+            field_key: "summary".to_string(),
+        }]
+    );
+    update(
+        &mut app,
+        Msg::IssueFieldLoaded {
+            seq: 5,
+            key: "PROJ-1042".to_string(),
+            field_key: "summary".to_string(),
+            result: Ok(json!("Sửa lỗi hiển thị danh sách khi tên dài có dấu")),
         },
     );
     assert!(matches!(
@@ -711,6 +780,15 @@ fn priority_and_labels_shortcuts_and_palette_commands_work() {
             seq: 6,
             key: "PROJ-1042".to_string(),
             result: Ok(sample_edit_meta()),
+        },
+    );
+    update(
+        &mut app,
+        Msg::IssueFieldLoaded {
+            seq: 6,
+            key: "PROJ-1042".to_string(),
+            field_key: "labels".to_string(),
+            result: Ok(json!(["vi-i18n", "regression"])),
         },
     );
     // Enter adds `urgent` tag, Ctrl+S saves!

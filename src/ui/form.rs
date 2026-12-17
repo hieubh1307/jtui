@@ -10,9 +10,10 @@ use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config as MatcherConfig, Matcher, Utf32Str};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::Modifier;
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Paragraph, Wrap};
+use ratatui_textarea::{CursorMove, DataCursor, TextArea, WrapMode};
 use serde_json::{Map, Value, json};
 
 use crate::app::{
@@ -262,6 +263,100 @@ impl UserPickerState {
     }
 }
 
+/// Multi-line text editor control inside dynamic forms backed by `ratatui_textarea::TextArea`.
+///
+/// Provides a visible cursor, arrow/Home/End/PageUp/PageDown movement, word/glyph wrapping,
+/// and viewport scrolling that follows the cursor automatically.
+#[derive(Debug, Clone)]
+pub struct FormTextarea {
+    inner: Box<TextArea<'static>>,
+}
+
+impl PartialEq for FormTextarea {
+    fn eq(&self, other: &Self) -> bool {
+        self.inner.lines() == other.inner.lines() && self.inner.cursor() == other.inner.cursor()
+    }
+}
+
+impl Eq for FormTextarea {}
+
+impl FormTextarea {
+    /// Creates a new multi-line form textarea initialized with `initial` text and cursor at `(0, 0)`.
+    #[must_use]
+    pub fn new(initial: &str) -> Self {
+        let normalized = initial.replace("\r\n", "\n");
+        let lines: Vec<String> = if normalized.is_empty() {
+            vec![String::new()]
+        } else {
+            normalized.split('\n').map(ToString::to_string).collect()
+        };
+        let mut inner = TextArea::new(lines);
+        inner.set_wrap_mode(WrapMode::WordOrGlyph);
+        inner.set_cursor_line_style(Style::default());
+        Self {
+            inner: Box::new(inner),
+        }
+    }
+
+    /// Returns the full multi-line text buffer joined by `'\n'`.
+    #[must_use]
+    pub fn text(&self) -> String {
+        self.inner.lines().join("\n")
+    }
+
+    /// Replaces the entire buffer contents and resets cursor to the top `(0, 0)`.
+    pub fn set_text(&mut self, text: &str) {
+        *self = Self::new(text);
+    }
+
+    /// Returns `true` when the textarea buffer contains no characters.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.inner.is_empty()
+    }
+
+    /// Returns the current `(row, char_col)` cursor position.
+    #[must_use]
+    pub fn cursor(&self) -> (usize, usize) {
+        let DataCursor(row, col) = self.inner.cursor();
+        (row, col)
+    }
+
+    /// Returns the current `(row_offset, col_offset)` viewport scroll position.
+    #[must_use]
+    pub fn scroll_offset(&self) -> (u16, u16) {
+        self.inner.scroll_offset()
+    }
+
+    /// Routes a terminal key event to the textarea, ignoring unbound Super/Hyper/Meta chords.
+    pub fn handle_key(&mut self, key: KeyEvent) -> bool {
+        if key
+            .modifiers
+            .intersects(KeyModifiers::SUPER | KeyModifiers::HYPER | KeyModifiers::META)
+        {
+            return false;
+        }
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if ctrl && key.code == KeyCode::Home {
+            self.inner.move_cursor(CursorMove::Top);
+            self.inner.move_cursor(CursorMove::Head);
+            return false;
+        }
+        if ctrl && key.code == KeyCode::End {
+            self.inner.move_cursor(CursorMove::Bottom);
+            self.inner.move_cursor(CursorMove::End);
+            return false;
+        }
+        self.inner.input(key)
+    }
+
+    /// Returns a reference to the underlying `ratatui_textarea::TextArea` widget.
+    #[must_use]
+    pub fn widget(&self) -> &TextArea<'static> {
+        &self.inner
+    }
+}
+
 /// Typed field widget backing a single [`FormField`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FieldControl {
@@ -274,11 +369,8 @@ pub enum FieldControl {
         /// Current text buffer.
         value: String,
     },
-    /// Multi-line text area (long descriptions or optional transition comment).
-    Textarea {
-        /// Current multi-line text buffer.
-        value: String,
-    },
+    /// Multi-line text area (transition notes, custom textarea fields, create-issue description).
+    Textarea(FormTextarea),
     /// Numeric input validated as finite float/integer.
     Number {
         /// Raw typed numeric string.
@@ -371,9 +463,7 @@ impl FormField {
                 ..FieldMeta::default()
             },
             is_comment: true,
-            control: FieldControl::Textarea {
-                value: String::new(),
-            },
+            control: FieldControl::Textarea(FormTextarea::new("")),
             client_error: None,
             server_error: None,
         }
@@ -393,9 +483,8 @@ impl FormField {
         match &self.control {
             FieldControl::SingleSelect(s) => s.selected_option().is_some(),
             FieldControl::MultiSelect(m) => !m.selected.is_empty(),
-            FieldControl::Text { value } | FieldControl::Textarea { value } => {
-                !value.trim().is_empty()
-            }
+            FieldControl::Text { value } => !value.trim().is_empty(),
+            FieldControl::Textarea(ta) => !ta.text().trim().is_empty(),
             FieldControl::Number { raw } | FieldControl::Date { raw, .. } => !raw.trim().is_empty(),
             FieldControl::UserPicker(u) => u.selected.is_some(),
         }
@@ -491,33 +580,10 @@ impl FormField {
                     ))
                 }
             }
-            FieldControl::Text { value } | FieldControl::Textarea { value } => {
-                let trimmed = value.trim();
-                if trimmed.is_empty() {
-                    return None;
-                }
-                let is_parent_field = self.meta.key.eq_ignore_ascii_case("parent")
-                    || self
-                        .meta
-                        .schema_system
-                        .as_deref()
-                        .is_some_and(|s| s.eq_ignore_ascii_case("parent"));
-                if is_parent_field {
-                    return Some(json!({ "key": trimmed.to_ascii_uppercase() }));
-                }
-                let rich_system = self.meta.schema_system.as_deref().is_some_and(|s| {
-                    s.eq_ignore_ascii_case("description") || s.eq_ignore_ascii_case("environment")
-                }) || self.meta.key.eq_ignore_ascii_case("description")
-                    || self.meta.key.eq_ignore_ascii_case("environment");
-                if rich_system {
-                    if deployment.is_cloud() {
-                        Some(markdown_to_adf(trimmed))
-                    } else {
-                        Some(Value::String(markdown_to_wiki(trimmed)))
-                    }
-                } else {
-                    Some(Value::String(trimmed.to_string()))
-                }
+            FieldControl::Text { value } => serialize_text_field(&self.meta, value, deployment),
+            FieldControl::Textarea(ta) => {
+                let value = ta.text();
+                serialize_text_field(&self.meta, &value, deployment)
             }
             FieldControl::Number { raw } => {
                 let trimmed = raw.trim();
@@ -601,8 +667,13 @@ impl FormField {
                     .collect();
                 (!names.is_empty()).then(|| format!("[{}]", names.join(", ")))
             }
-            FieldControl::Text { value } | FieldControl::Textarea { value } => {
+            FieldControl::Text { value } => {
                 let trimmed = value.trim();
+                (!trimmed.is_empty()).then(|| format!("\"{}\"", truncate_to_width(trimmed, 24)))
+            }
+            FieldControl::Textarea(ta) => {
+                let text = ta.text();
+                let trimmed = text.trim();
                 (!trimmed.is_empty()).then(|| format!("\"{}\"", truncate_to_width(trimmed, 24)))
             }
             FieldControl::Number { raw } | FieldControl::Date { raw, .. } => {
@@ -633,10 +704,10 @@ impl FormField {
             } => "datetime",
             FieldControl::Date { .. } => "YYYY-MM-DD",
             FieldControl::Number { .. } => "number",
-            FieldControl::Textarea { .. } if is_description_field(&self.meta) => {
+            FieldControl::Textarea(_) if is_description_field(&self.meta) => {
                 "Markdown · Ctrl+E composer"
             }
-            FieldControl::Textarea { .. } => "multiline",
+            FieldControl::Textarea(_) => "multiline",
             FieldControl::Text { .. } if self.meta.required => "required",
             FieldControl::Text { .. } => "text",
         }
@@ -715,6 +786,30 @@ impl FormState {
         }
     }
 
+    /// Builds a single-field edit [`FormState`] pre-populated from a freshly fetched raw Jira JSON value.
+    ///
+    /// Rejects unsupported Jira schema types or non-null raw values that cannot be faithfully
+    /// represented by the form control so callers never overwrite an existing value with a blank.
+    pub fn from_edit_field_with_raw(
+        meta: FieldMeta,
+        raw_value: &Value,
+        current_user: Option<&User>,
+        deployment: DeploymentType,
+    ) -> Result<Self, String> {
+        check_field_edit_support(&meta)?;
+        let mut field = FormField::from_meta(meta);
+        if let FieldControl::UserPicker(picker) = &mut field.control {
+            picker.me_user = current_user.cloned();
+        }
+        seed_control_from_raw_value(&field.meta, &mut field.control, raw_value, deployment)?;
+        Ok(Self {
+            fields: vec![field],
+            focused: 0,
+            form_errors: Vec::new(),
+            validation_attempted: false,
+        })
+    }
+
     /// Builds a dynamic [`FormState`] for creating a new issue or sub-task from `create_meta`.
     ///
     /// Excludes `project` and `issuetype` (already selected), excludes `parent` when `parent_key`
@@ -781,9 +876,9 @@ impl FormState {
             }
             if let Some(desc) = tpl.description.as_deref().filter(|s| !s.is_empty())
                 && let Some(desc_field) = fields.iter_mut().find(|f| is_description_field(&f.meta))
-                && let FieldControl::Textarea { value } = &mut desc_field.control
+                && let FieldControl::Textarea(ta) = &mut desc_field.control
             {
-                *value = desc.to_string();
+                ta.set_text(desc);
             }
         }
 
@@ -808,7 +903,8 @@ impl FormState {
             .iter()
             .find(|f| is_description_field(&f.meta))
             .map(|f| match &f.control {
-                FieldControl::Textarea { value } | FieldControl::Text { value } => value.clone(),
+                FieldControl::Textarea(ta) => ta.text(),
+                FieldControl::Text { value } => value.clone(),
                 _ => String::new(),
             })
             .unwrap_or_default()
@@ -823,9 +919,8 @@ impl FormState {
             .find(|(_, f)| is_description_field(&f.meta))
         {
             match &mut field.control {
-                FieldControl::Textarea { value } | FieldControl::Text { value } => {
-                    *value = text;
-                }
+                FieldControl::Textarea(ta) => ta.set_text(&text),
+                FieldControl::Text { value } => *value = text,
                 _ => {}
             }
             field.clear_errors();
@@ -840,9 +935,8 @@ impl FormState {
             .iter()
             .find(|f| is_summary_field(&f.meta))
             .map(|f| match &f.control {
-                FieldControl::Text { value } | FieldControl::Textarea { value } => {
-                    value.trim().to_string()
-                }
+                FieldControl::Text { value } => value.trim().to_string(),
+                FieldControl::Textarea(ta) => ta.text().trim().to_string(),
                 _ => String::new(),
             })
             .unwrap_or_default()
@@ -1082,8 +1176,9 @@ impl FormState {
     #[must_use]
     pub fn comment_text(&self) -> Option<String> {
         self.fields.iter().find(|f| f.is_comment).and_then(|f| {
-            if let FieldControl::Textarea { value } = &f.control {
-                let trimmed = value.trim();
+            if let FieldControl::Textarea(ta) = &f.control {
+                let text = ta.text();
+                let trimmed = text.trim();
                 (!trimmed.is_empty()).then(|| trimmed.to_string())
             } else {
                 None
@@ -1345,25 +1440,9 @@ fn handle_field_key(field: &mut FormField, key: KeyEvent) -> FormKeyOutcome {
             field.clear_errors();
             FormKeyOutcome::Consumed
         }
-        FieldControl::Textarea { value } => {
-            match key.code {
-                KeyCode::Enter => {
-                    value.push('\n');
-                    field.clear_errors();
-                }
-                KeyCode::Backspace => {
-                    value.pop();
-                    field.clear_errors();
-                }
-                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    value.clear();
-                    field.clear_errors();
-                }
-                KeyCode::Char(c) if plain => {
-                    value.push(c);
-                    field.clear_errors();
-                }
-                _ => {}
+        FieldControl::Textarea(ta) => {
+            if ta.handle_key(key) {
+                field.clear_errors();
             }
             FormKeyOutcome::Consumed
         }
@@ -1557,12 +1636,118 @@ fn control_from_meta(meta: &FieldMeta) -> FieldControl {
         .unwrap_or_default()
         .to_string();
     if is_textarea {
-        FieldControl::Textarea {
-            value: default_text,
-        }
+        FieldControl::Textarea(FormTextarea::new(&default_text))
     } else {
         FieldControl::Text {
             value: default_text,
+        }
+    }
+}
+
+fn serialize_text_field(
+    meta: &FieldMeta,
+    value: &str,
+    deployment: DeploymentType,
+) -> Option<Value> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let is_parent_field = meta.key.eq_ignore_ascii_case("parent")
+        || meta
+            .schema_system
+            .as_deref()
+            .is_some_and(|s| s.eq_ignore_ascii_case("parent"));
+    if is_parent_field {
+        return Some(json!({ "key": trimmed.to_ascii_uppercase() }));
+    }
+    let rich_system = meta.schema_system.as_deref().is_some_and(|s| {
+        s.eq_ignore_ascii_case("description") || s.eq_ignore_ascii_case("environment")
+    }) || meta.key.eq_ignore_ascii_case("description")
+        || meta.key.eq_ignore_ascii_case("environment");
+    if rich_system {
+        if deployment.is_cloud() {
+            Some(markdown_to_adf(trimmed))
+        } else {
+            Some(Value::String(markdown_to_wiki(trimmed)))
+        }
+    } else {
+        Some(Value::String(trimmed.to_string()))
+    }
+}
+
+/// Validates whether a Jira field's schema type can be safely edited in the dynamic form editor.
+///
+/// Description fields are routed to the lossless rich-text composer instead of this form editor.
+pub fn check_field_edit_support(meta: &FieldMeta) -> Result<(), String> {
+    let schema = meta.schema_type.trim().to_ascii_lowercase();
+    let system = meta
+        .schema_system
+        .as_deref()
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    let custom = meta
+        .schema_custom
+        .as_deref()
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    let items = meta
+        .schema_items
+        .as_deref()
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+
+    if custom.contains("cascadingselect")
+        || custom.contains("multigrouppicker")
+        || custom.contains("multiuserpicker")
+        || custom.contains("gh-sprint")
+        || custom.contains("gh-lexo-rank")
+        || custom.contains("gh-epic-link")
+        || custom.contains("sd-approvals")
+        || custom.contains("sd-customerorganization")
+    {
+        return Err(format!(
+            "Field \"{}\" ({}) is not supported for editing in jtui.",
+            meta.name, meta.key
+        ));
+    }
+
+    if system == "parent" || meta.key.eq_ignore_ascii_case("parent") {
+        return Ok(());
+    }
+
+    match schema.as_str() {
+        "string" | "number" | "date" | "datetime" | "user" | "option" | "version" | "priority"
+        | "resolution" | "issuetype" | "securitylevel" | "component" => Ok(()),
+        "array" => {
+            let supported_item = items.is_empty()
+                || matches!(
+                    items.as_str(),
+                    "string" | "component" | "version" | "option" | "group"
+                )
+                || system == "labels"
+                || meta.key.eq_ignore_ascii_case("labels")
+                || !meta.allowed_values.is_empty();
+            if supported_item {
+                Ok(())
+            } else {
+                Err(format!(
+                    "Field \"{}\" (array of `{items}`) is not supported for editing in jtui.",
+                    meta.name
+                ))
+            }
+        }
+        "" if !meta.allowed_values.is_empty() => Ok(()),
+        other => {
+            if !meta.allowed_values.is_empty() && other != "option-with-child" {
+                Ok(())
+            } else {
+                let kind = if other.is_empty() { "unknown" } else { other };
+                Err(format!(
+                    "Field \"{}\" (type `{kind}`) is not supported for editing in jtui.",
+                    meta.name
+                ))
+            }
         }
     }
 }
@@ -1582,7 +1767,9 @@ fn is_summary_field(meta: &FieldMeta) -> bool {
             .is_some_and(|s| s.eq_ignore_ascii_case("summary"))
 }
 
-fn is_description_field(meta: &FieldMeta) -> bool {
+/// Returns `true` when `meta` represents Jira's `description` field.
+#[must_use]
+pub fn is_description_field(meta: &FieldMeta) -> bool {
     meta.key.eq_ignore_ascii_case("description")
         || meta
             .schema_system
@@ -1616,8 +1803,8 @@ fn seed_control_from_issue(meta: &FieldMeta, control: &mut FieldControl, issue: 
             }
         }
         "description" => {
-            if let FieldControl::Textarea { value } = control {
-                *value = doc_to_markdown(&issue.description);
+            if let FieldControl::Textarea(ta) = control {
+                ta.set_text(&doc_to_markdown(&issue.description));
             }
         }
         "priority" => {
@@ -1682,6 +1869,224 @@ fn seed_control_from_issue(meta: &FieldMeta, control: &mut FieldControl, issue: 
         }
         _ => {}
     }
+}
+
+fn seed_control_from_raw_value(
+    meta: &FieldMeta,
+    control: &mut FieldControl,
+    raw_value: &Value,
+    deployment: DeploymentType,
+) -> Result<(), String> {
+    if raw_value.is_null() {
+        return Ok(());
+    }
+
+    let is_parent = meta.key.eq_ignore_ascii_case("parent")
+        || meta
+            .schema_system
+            .as_deref()
+            .is_some_and(|s| s.eq_ignore_ascii_case("parent"));
+
+    match control {
+        FieldControl::Text { value } => {
+            if is_parent {
+                if let Some(key) = raw_value
+                    .as_object()
+                    .and_then(|o| o.get("key"))
+                    .and_then(Value::as_str)
+                {
+                    *value = key.to_string();
+                    return Ok(());
+                }
+                if let Some(s) = raw_value.as_str() {
+                    *value = s.to_string();
+                    return Ok(());
+                }
+                return Err(format!(
+                    "Field \"{}\" has an unsupported parent value shape.",
+                    meta.name
+                ));
+            }
+            if let Some(s) = raw_value.as_str() {
+                *value = s.to_string();
+                Ok(())
+            } else {
+                Err(format!(
+                    "Field \"{}\" holds a structured value that cannot be safely edited as plain text.",
+                    meta.name
+                ))
+            }
+        }
+        FieldControl::Textarea(ta) => {
+            if let Some(s) = raw_value.as_str() {
+                ta.set_text(s);
+                Ok(())
+            } else {
+                Err(format!(
+                    "Field \"{}\" uses rich/structured formatting not supported by the form editor.",
+                    meta.name
+                ))
+            }
+        }
+        FieldControl::Number { raw } => match raw_value {
+            Value::Number(n) => {
+                *raw = n.to_string();
+                Ok(())
+            }
+            Value::String(s) if s.trim().parse::<f64>().is_ok_and(f64::is_finite) => {
+                *raw = s.trim().to_string();
+                Ok(())
+            }
+            _ => Err(format!(
+                "Field \"{}\" holds a non-numeric value that cannot be edited as a number.",
+                meta.name
+            )),
+        },
+        FieldControl::Date { raw, .. } => {
+            if let Some(s) = raw_value.as_str() {
+                *raw = s.to_string();
+                Ok(())
+            } else {
+                Err(format!(
+                    "Field \"{}\" holds a non-string date value.",
+                    meta.name
+                ))
+            }
+        }
+        FieldControl::UserPicker(picker) => {
+            if let Some(user) = parse_user_value(raw_value, deployment) {
+                picker.selected = Some(user);
+                Ok(())
+            } else {
+                Err(format!(
+                    "Field \"{}\" holds a user value that could not be parsed.",
+                    meta.name
+                ))
+            }
+        }
+        FieldControl::SingleSelect(sel) => {
+            if let Some(pos) = match_option_index(&sel.options, raw_value) {
+                sel.selected = Some(pos);
+                sel.cursor = pos;
+                return Ok(());
+            }
+            if let Some(opt) = parse_allowed_value_from_raw(raw_value) {
+                let idx = sel.options.len();
+                sel.options.push(opt);
+                sel.selected = Some(idx);
+                sel.cursor = idx;
+                Ok(())
+            } else {
+                Err(format!(
+                    "Field \"{}\" holds an option value that cannot be represented in this selector.",
+                    meta.name
+                ))
+            }
+        }
+        FieldControl::MultiSelect(multi) => {
+            let Some(items) = raw_value.as_array() else {
+                return Err(format!(
+                    "Field \"{}\" expected an array value from Jira.",
+                    meta.name
+                ));
+            };
+            multi.selected.clear();
+            for item in items {
+                if let Some(idx) = match_option_index(&multi.options, item) {
+                    multi.selected.insert(idx);
+                } else if let Some(opt) = parse_allowed_value_from_raw(item) {
+                    let idx = multi.options.len();
+                    multi.options.push(opt);
+                    multi.selected.insert(idx);
+                } else {
+                    return Err(format!(
+                        "Field \"{}\" contains an array item type not supported by this editor.",
+                        meta.name
+                    ));
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+fn parse_allowed_value_from_raw(val: &Value) -> Option<AllowedValue> {
+    if let Some(s) = val.as_str() {
+        let trimmed = s.trim();
+        if !trimmed.is_empty() {
+            return Some(AllowedValue {
+                id: String::new(),
+                name: trimmed.to_string(),
+                description: None,
+            });
+        }
+        return None;
+    }
+    let obj = val.as_object()?;
+    let id = match obj.get("id") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Number(n)) => n.to_string(),
+        _ => String::new(),
+    };
+    let name = obj
+        .get("name")
+        .or_else(|| obj.get("value"))
+        .or_else(|| obj.get("label"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| id.clone());
+    if id.is_empty() && name.is_empty() {
+        return None;
+    }
+    Some(AllowedValue {
+        id,
+        name,
+        description: obj
+            .get("description")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(ToString::to_string),
+    })
+}
+
+fn parse_user_value(val: &Value, deployment: DeploymentType) -> Option<User> {
+    let obj = val.as_object()?;
+    let id = if deployment.is_cloud() {
+        obj.get("accountId")
+            .or_else(|| obj.get("key"))
+            .or_else(|| obj.get("name"))
+    } else {
+        obj.get("name")
+            .or_else(|| obj.get("key"))
+            .or_else(|| obj.get("accountId"))
+    }
+    .and_then(Value::as_str)?
+    .to_string();
+    if id.is_empty() {
+        return None;
+    }
+    let display_name = obj
+        .get("displayName")
+        .and_then(Value::as_str)
+        .unwrap_or(&id)
+        .to_string();
+    let handle = obj
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    Some(User {
+        id,
+        display_name,
+        handle,
+        email: obj
+            .get("emailAddress")
+            .and_then(Value::as_str)
+            .map(ToString::to_string),
+        active: obj.get("active").and_then(Value::as_bool).unwrap_or(true),
+    })
 }
 
 /// Formats a compact summary of `issue`'s current value for a given [`FieldMeta`], when known.
@@ -1936,7 +2341,7 @@ fn preferred_field_height(field: &FormField) -> u16 {
             let opt_rows = (s.options.len() as u16).clamp(2, 5);
             1 + 2 + opt_rows + 1
         }
-        FieldControl::Textarea { .. } => 1 + 5,
+        FieldControl::Textarea(_) => 1 + 5,
         FieldControl::UserPicker(_) => 1 + 6,
         FieldControl::Text { .. } | FieldControl::Number { .. } | FieldControl::Date { .. } => {
             1 + 3
@@ -2316,8 +2721,8 @@ fn render_field_control(
             };
             render_single_line_input(frame, inner, raw, ph, focused, theme);
         }
-        FieldControl::Textarea { value } => {
-            if value.is_empty() && !focused {
+        FieldControl::Textarea(ta) => {
+            if ta.is_empty() && !focused {
                 let placeholder = if field.is_comment {
                     "Optional note posted with transition…"
                 } else if is_description_field(&field.meta) {
@@ -2332,18 +2737,16 @@ fn render_field_control(
                     )),
                     inner,
                 );
+            } else if focused {
+                // Paint area with theme text style and render the live TextArea widget directly
+                // (without cloning) so viewport scrolling follows the cursor across frames.
+                frame.render_widget(Block::default().style(theme.text), inner);
+                frame.render_widget(ta.widget(), inner);
             } else {
-                let display = if focused {
-                    format!("{value}█")
-                } else {
-                    value.clone()
-                };
-                frame.render_widget(
-                    Paragraph::new(display)
-                        .style(theme.text)
-                        .wrap(Wrap { trim: false }),
-                    inner,
-                );
+                let mut unfocused = ta.widget().clone();
+                unfocused.set_style(theme.text);
+                unfocused.set_cursor_style(Style::default());
+                frame.render_widget(&unfocused, inner);
             }
         }
         FieldControl::UserPicker(picker) => {
@@ -2960,6 +3363,7 @@ pub fn render_edit_field_overlay(
     area: Rect,
     overlay: &EditFieldOverlay,
     issue: Option<&Issue>,
+    spinner: &str,
     theme: &Theme,
 ) {
     if area.width < 24 || area.height < 10 {
@@ -2969,7 +3373,10 @@ pub fn render_edit_field_overlay(
     let modal_area = match &overlay.step {
         EditFieldStep::Form { .. } => centered_rect(area, 88, 22, 50, 14),
         EditFieldStep::PickField(_) => centered_rect(area, 90, 20, 48, 12),
-        EditFieldStep::Loading | EditFieldStep::LoadError(_) => centered_rect(area, 64, 9, 40, 7),
+        EditFieldStep::Loading
+        | EditFieldStep::LoadError(_)
+        | EditFieldStep::LoadingFieldValue { .. } => centered_rect(area, 64, 9, 40, 7),
+        EditFieldStep::FieldLoadError { .. } => centered_rect(area, 72, 11, 44, 8),
     };
 
     clear_modal_area(frame, modal_area, theme);
@@ -2979,8 +3386,17 @@ pub fn render_edit_field_overlay(
         None => format!(" Edit Field · {} ", overlay.issue_key),
     };
     let title_right = match &overlay.step {
-        EditFieldStep::Loading => " Loading… ".to_string(),
+        EditFieldStep::Loading | EditFieldStep::LoadingFieldValue { .. } => {
+            format!(" {spinner} Loading… ")
+        }
         EditFieldStep::LoadError(_) => " Error ".to_string(),
+        EditFieldStep::FieldLoadError { retryable, .. } => {
+            if *retryable {
+                " Load Error ".to_string()
+            } else {
+                " Unsupported ".to_string()
+            }
+        }
         EditFieldStep::PickField(picker) => format!(
             " {}/{} editable fields ",
             picker.filtered_indices.len(),
@@ -2998,9 +3414,9 @@ pub fn render_edit_field_overlay(
     };
 
     let right_style = match &overlay.step {
-        EditFieldStep::LoadError(_) => theme.error,
+        EditFieldStep::LoadError(_) | EditFieldStep::FieldLoadError { .. } => theme.error,
         EditFieldStep::Form { form, .. } if form.error_count() > 0 => theme.error,
-        EditFieldStep::Form { .. } => theme.info,
+        EditFieldStep::Form { .. } | EditFieldStep::LoadingFieldValue { .. } => theme.info,
         _ => theme.muted,
     };
 
@@ -3026,7 +3442,26 @@ pub fn render_edit_field_overlay(
 
     match &overlay.step {
         EditFieldStep::Loading => {
-            let msg = format!("Loading editable fields for {}…", overlay.issue_key);
+            let msg = format!(
+                "{spinner} Loading editable fields for {}…",
+                overlay.issue_key
+            );
+            let lines = vec![
+                Line::raw(""),
+                Line::from(Span::styled(
+                    truncate_to_width(&msg, usize::from(padded.width)),
+                    theme.info,
+                )),
+                Line::raw(""),
+                Line::from(Span::styled("Press Esc to cancel", theme.muted)),
+            ];
+            frame.render_widget(Paragraph::new(lines), padded);
+        }
+        EditFieldStep::LoadingFieldValue { field_meta, .. } => {
+            let msg = format!(
+                "{spinner} Loading current value of {} for {}…",
+                field_meta.name, overlay.issue_key
+            );
             let lines = vec![
                 Line::raw(""),
                 Line::from(Span::styled(
@@ -3054,6 +3489,41 @@ pub fn render_edit_field_overlay(
                 ]),
             ];
             frame.render_widget(Paragraph::new(lines), padded);
+        }
+        EditFieldStep::FieldLoadError {
+            error, retryable, ..
+        } => {
+            let note = if *retryable {
+                "Could not load the current value — saving is disabled to avoid overwriting existing data."
+            } else {
+                "This field cannot be edited safely in jtui — open the issue in your browser instead."
+            };
+            let mut hint_spans = Vec::new();
+            if *retryable {
+                hint_spans.push(Span::styled("r", theme.keycap));
+                hint_spans.push(Span::styled(" retry   ", theme.muted));
+            }
+            hint_spans.push(Span::styled("o", theme.keycap));
+            hint_spans.push(Span::styled(" open in browser   ", theme.muted));
+            hint_spans.push(Span::styled("Esc", theme.keycap));
+            hint_spans.push(Span::styled(
+                if overlay.allow_back_to_picker {
+                    " back"
+                } else {
+                    " close"
+                },
+                theme.muted,
+            ));
+
+            let lines = vec![
+                Line::raw(""),
+                Line::from(Span::styled(format!("✗ {error}"), theme.error)),
+                Line::raw(""),
+                Line::from(Span::styled(note, theme.muted)),
+                Line::raw(""),
+                Line::from(hint_spans),
+            ];
+            frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), padded);
         }
         EditFieldStep::PickField(picker) => {
             render_field_picker(frame, padded, overlay, picker, issue, theme);
@@ -4162,10 +4632,7 @@ mod tests {
             form.fields[5].control,
             FieldControl::MultiSelect(ref m) if m.free_entry
         ));
-        assert!(matches!(
-            form.fields[6].control,
-            FieldControl::Textarea { .. }
-        ));
+        assert!(matches!(form.fields[6].control, FieldControl::Textarea(_)));
         assert!(form.fields[7].is_comment);
 
         // Initial validation fails on all 5 required fields and focuses the first one.

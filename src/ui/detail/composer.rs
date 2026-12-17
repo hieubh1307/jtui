@@ -9,7 +9,8 @@ use ratatui_textarea::DataCursor;
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::{
-    ComposerMode, ComposerOverlay, ComposerTarget, ConfirmOverlay, MentionPopupState,
+    ComposerMode, ComposerOverlay, ComposerTarget, ConfirmOverlay, DeleteConfirmState,
+    MentionPopupState,
 };
 use crate::doc::compose::preview_doc;
 use crate::doc::render::{flatten_blocks, render_doc};
@@ -59,7 +60,7 @@ pub fn render_composer_overlay(
         return;
     }
 
-    let panel_area = if anchored_on_detail_comments {
+    let panel_area = if anchored_on_detail_comments && !composer.is_edit_description() {
         // Detail screen uses 3 top rows (breadcrumb + tab strip + divider) when composer is open.
         let body = Rect {
             x: area.x,
@@ -69,6 +70,14 @@ pub fn render_composer_overlay(
         };
         let (_, bottom) = composer_split_rect(body);
         bottom
+    } else if composer.is_edit_description() {
+        let panel_h = area.height.saturating_sub(2).max(12).min(area.height);
+        Rect {
+            x: area.x,
+            y: area.y.saturating_add(area.height.saturating_sub(panel_h)),
+            width: area.width,
+            height: panel_h,
+        }
     } else {
         let panel_h = ((u32::from(area.height) * 62) / 100)
             .max(14)
@@ -86,6 +95,7 @@ pub fn render_composer_overlay(
     let title_left = match &composer.target {
         ComposerTarget::Edit { .. } => format!(" Edit Comment · {} ", composer.issue_key),
         ComposerTarget::New => format!(" Compose Comment · {} ", composer.issue_key),
+        ComposerTarget::EditDescription => format!(" Edit Description · {} ", composer.issue_key),
         ComposerTarget::IssueDescription {
             project,
             issue_type,
@@ -118,18 +128,28 @@ pub fn render_composer_overlay(
     render_mode_bar(frame, rows[0], composer, show_cmd_p_hint, theme);
     render_rule(frame, rows[1], theme);
 
-    match composer.mode {
-        ComposerMode::Write => render_write_body(frame, rows[2], composer, theme),
-        ComposerMode::Preview => {
-            render_preview_body(frame, rows[2], composer, show_cmd_p_hint, theme);
+    if composer.loading_source {
+        render_loading_source_body(frame, rows[2], composer, theme);
+    } else if let Some(err) = &composer.load_error {
+        render_load_error_body(frame, rows[2], err, theme);
+    } else {
+        match composer.mode {
+            ComposerMode::Write => render_write_body(frame, rows[2], composer, theme),
+            ComposerMode::Preview => {
+                render_preview_body(frame, rows[2], composer, show_cmd_p_hint, theme);
+            }
         }
     }
 
     render_rule(frame, rows[3], theme);
     render_status_bar(frame, rows[4], composer, theme);
 
-    if composer.confirm_discard {
-        render_discard_confirm_modal(frame, area, composer.is_issue_description(), theme);
+    if let Some(reason) = &composer.unpreservable_error {
+        render_unpreservable_modal(frame, area, reason, composer.lossless.is_some(), theme);
+    } else if let Some(confirm) = &composer.confirm_delete {
+        render_delete_confirm_modal(frame, area, confirm, theme);
+    } else if composer.confirm_discard {
+        render_discard_confirm_modal(frame, area, composer.is_description(), theme);
     }
 }
 
@@ -189,22 +209,33 @@ fn render_mode_bar(
     let preview_label = format!("Preview ({fmt})");
     let preview_key = if show_cmd_p_hint { "Cmd+P" } else { "Ctrl+P" };
 
+    let write_label = if composer.is_raw_wiki() {
+        "Write (Jira Wiki)"
+    } else {
+        "Write (Markdown)"
+    };
     let mut spans = vec![Span::raw("  ")];
     if composer.mode == ComposerMode::Write {
-        spans.push(Span::styled("● Write (Markdown)", theme.accent));
+        spans.push(Span::styled(format!("● {write_label}"), theme.accent));
         spans.push(Span::raw("   "));
         spans.push(Span::styled(preview_label, theme.muted));
     } else {
-        spans.push(Span::styled("Write (Markdown)", theme.muted));
+        spans.push(Span::styled(write_label, theme.muted));
         spans.push(Span::raw("   "));
         spans.push(Span::styled(format!("● {preview_label}"), theme.accent));
     }
-    spans.push(Span::raw("   "));
-    spans.push(Span::styled("Ctrl+E", theme.keycap));
-    spans.push(Span::styled(" Launch $EDITOR", theme.muted));
-    spans.push(Span::raw("   "));
-    spans.push(Span::styled(preview_key, theme.keycap));
-    spans.push(Span::styled(" Toggle Preview", theme.muted));
+    if area.width >= 90 {
+        spans.push(Span::raw("   "));
+        spans.push(Span::styled("Ctrl+E", theme.keycap));
+        spans.push(Span::styled(" Launch $EDITOR", theme.muted));
+        spans.push(Span::raw("   "));
+        spans.push(Span::styled(preview_key, theme.keycap));
+        spans.push(Span::styled(" Toggle Preview", theme.muted));
+    } else if area.width >= 60 {
+        spans.push(Span::raw("   "));
+        spans.push(Span::styled(preview_key, theme.keycap));
+        spans.push(Span::styled(" Preview", theme.muted));
+    }
 
     let right_text = format!("Target: Jira {fmt} ");
     let left_w: usize = spans
@@ -259,6 +290,9 @@ fn render_write_body(frame: &mut Frame<'_>, area: Rect, composer: &ComposerOverl
         placeholder_view.set_placeholder_style(theme.muted);
         frame.render_widget(&placeholder_view, editor_area);
     } else {
+        // Paint editor area with theme text style and render the live TextArea directly so
+        // its viewport scroll tracks the cursor across frames.
+        frame.render_widget(Block::default().style(theme.text), editor_area);
         frame.render_widget(&composer.textarea, editor_area);
     }
 
@@ -297,7 +331,7 @@ fn render_editor_workflow_card(
     }
 
     let w = usize::from(inner.width.saturating_sub(1));
-    let heading = if composer.is_issue_description() {
+    let heading = if composer.is_description() {
         " Prefer Vim/Helix for long descriptions?"
     } else {
         " Prefer Vim/Helix for long comments?"
@@ -515,7 +549,11 @@ fn render_preview_body(
         return;
     }
 
-    let doc = preview_doc(&draft, composer.deployment);
+    let doc = if let Some(session) = &composer.lossless {
+        session.preview_doc(&draft)
+    } else {
+        preview_doc(&draft, composer.deployment)
+    };
     let blocks = render_doc(&doc, padded.width, theme);
     let lines = flatten_blocks(&blocks);
 
@@ -537,6 +575,7 @@ fn render_status_bar(frame: &mut Frame<'_>, area: Rect, composer: &ComposerOverl
     let submit_label = match &composer.target {
         ComposerTarget::Edit { .. } => "Save Comment",
         ComposerTarget::New => "Post Comment",
+        ComposerTarget::EditDescription => "Save Description",
         ComposerTarget::IssueDescription { .. } => "Apply Description",
     };
 
@@ -552,13 +591,22 @@ fn render_status_bar(frame: &mut Frame<'_>, area: Rect, composer: &ComposerOverl
         .sum();
     let max_left = usize::from(area.width).saturating_sub(right_w + 3);
 
-    let (left_text, left_style) = if composer.submitting {
-        let verb = if composer.is_edit() {
-            "Saving"
+    let (left_text, left_style) = if composer.loading_source {
+        let noun = if composer.is_edit_description() {
+            "description"
         } else {
-            "Posting"
+            "comment"
         };
-        (format!("  {verb} comment to Jira…"), theme.info)
+        (format!("  Loading latest {noun} from Jira…"), theme.info)
+    } else if composer.submitting {
+        let msg = if composer.is_edit_description() {
+            "  Saving description to Jira…".to_string()
+        } else if composer.is_edit() {
+            "  Saving comment to Jira…".to_string()
+        } else {
+            "  Posting comment to Jira…".to_string()
+        };
+        (msg, theme.info)
     } else if composer.uploading_image {
         (
             "  Uploading clipboard image as attachment…".to_string(),
@@ -573,8 +621,13 @@ fn render_status_bar(frame: &mut Frame<'_>, area: Rect, composer: &ComposerOverl
         } else {
             ""
         };
+        let pipeline = if composer.is_raw_wiki() {
+            "Jira Wiki".to_string()
+        } else {
+            format!("Markdown -> Jira {fmt}")
+        };
         (
-            format!("  Draft: {chars} chars · Markdown -> Jira {fmt}{dirty}"),
+            format!("  Draft: {chars} chars · {pipeline}{dirty}"),
             theme.muted,
         )
     };
@@ -634,6 +687,159 @@ fn render_discard_confirm_modal(
         Span::raw(" "),
         Span::styled("y / Enter", theme.error),
         Span::styled(" Discard    ", theme.text),
+        Span::styled("n / Esc", theme.keycap),
+        Span::styled(" Keep editing", theme.muted),
+    ]);
+    frame.render_widget(Paragraph::new(actions), chunks[1]);
+}
+
+fn render_loading_source_body(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    composer: &ComposerOverlay,
+    theme: &Theme,
+) {
+    let noun = if composer.is_edit_description() {
+        "description"
+    } else {
+        "comment"
+    };
+    let lines = vec![
+        Line::raw(""),
+        Line::from(Span::styled(
+            format!("  ⟳ Loading latest {noun} for {}…", composer.issue_key),
+            theme.info,
+        )),
+        Line::raw(""),
+        Line::from(Span::styled("  Press Esc to cancel", theme.muted)),
+    ];
+    frame.render_widget(Paragraph::new(lines), area);
+}
+
+fn render_load_error_body(frame: &mut Frame<'_>, area: Rect, err: &str, theme: &Theme) {
+    let lines = vec![
+        Line::raw(""),
+        Line::from(Span::styled(
+            format!("  ✗ Failed to load: {err}"),
+            theme.error,
+        )),
+        Line::raw(""),
+        Line::from(Span::styled(
+            "  Editing is disabled until the latest server content is loaded.",
+            theme.muted,
+        )),
+        Line::raw(""),
+        Line::from(vec![
+            Span::raw("  "),
+            Span::styled("r", theme.keycap),
+            Span::styled(" retry   ", theme.muted),
+            Span::styled("o", theme.keycap),
+            Span::styled(" open in browser   ", theme.muted),
+            Span::styled("Esc", theme.keycap),
+            Span::styled(" close", theme.muted),
+        ]),
+    ];
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
+}
+
+fn render_unpreservable_modal(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    reason: &str,
+    has_draft: bool,
+    theme: &Theme,
+) {
+    let modal_w = area.width.min(68).max(38.min(area.width));
+    let modal_h = area.height.min(10).max(7.min(area.height));
+    let modal = centered_rect(area, modal_w, modal_h);
+    clear_modal_area(frame, modal, theme);
+
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(theme.error)
+        .title_top(Line::from(Span::styled(
+            " Cannot Save Losslessly ",
+            theme.error,
+        )));
+    let inner = block.inner(modal);
+    frame.render_widget(block, modal);
+
+    if inner.height == 0 || inner.width < 10 {
+        return;
+    }
+
+    let chunks = Layout::vertical([Constraint::Min(2), Constraint::Length(1)]).split(inner);
+    let body = Paragraph::new(vec![
+        Line::from(Span::styled(format!(" ✗ {reason}"), theme.error)),
+        Line::raw(""),
+        Line::from(Span::styled(
+            " Saving is blocked so existing Jira content is not destroyed.",
+            theme.muted,
+        )),
+    ])
+    .wrap(Wrap { trim: false });
+    frame.render_widget(body, chunks[0]);
+
+    let esc_label = if has_draft {
+        " Back to draft"
+    } else {
+        " Close"
+    };
+    let actions = Line::from(vec![
+        Span::raw(" "),
+        Span::styled("o", theme.keycap),
+        Span::styled(" Open in browser    ", theme.text),
+        Span::styled("Esc", theme.keycap),
+        Span::styled(esc_label, theme.muted),
+    ]);
+    frame.render_widget(Paragraph::new(actions), chunks[1]);
+}
+
+fn render_delete_confirm_modal(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    confirm: &DeleteConfirmState,
+    theme: &Theme,
+) {
+    let modal_w = area.width.min(64).max(36.min(area.width));
+    let modal_h = area.height.min(9).max(6.min(area.height));
+    let modal = centered_rect(area, modal_w, modal_h);
+    clear_modal_area(frame, modal, theme);
+
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(theme.error)
+        .title_top(Line::from(Span::styled(
+            " Confirm Content Removal ",
+            theme.error,
+        )));
+    let inner = block.inner(modal);
+    frame.render_widget(block, modal);
+
+    if inner.height == 0 || inner.width < 10 {
+        return;
+    }
+
+    let chunks = Layout::vertical([Constraint::Min(2), Constraint::Length(1)]).split(inner);
+    let body = Paragraph::new(vec![
+        Line::from(Span::styled(
+            format!(" This save {}.", confirm.summary),
+            theme.text,
+        )),
+        Line::from(Span::styled(
+            " Removed embedded Jira blocks/inline items cannot be undone here.",
+            theme.muted,
+        )),
+    ])
+    .wrap(Wrap { trim: false });
+    frame.render_widget(body, chunks[0]);
+
+    let actions = Line::from(vec![
+        Span::raw(" "),
+        Span::styled("y / Enter", theme.error),
+        Span::styled(" Save anyway    ", theme.text),
         Span::styled("n / Esc", theme.keycap),
         Span::styled(" Keep editing", theme.muted),
     ]);

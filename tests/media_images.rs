@@ -82,6 +82,7 @@ fn build_rich_cloud_issue() -> Issue {
                 id: raw["id"].as_str().unwrap_or_default().to_string(),
                 author: Some(author),
                 body: parse_adf(&raw["body"]),
+                raw_body: Some(raw["body"].clone()),
                 created: raw["created"].as_str().map(ToString::to_string),
                 updated: None,
             }

@@ -76,6 +76,7 @@ fn build_rich_app(depth: ColorDepth) -> App {
         id: "c-1".to_string(),
         author: Some(bob.clone()),
         body: parse_wiki("Looks good to me, ready for review."),
+        raw_body: None,
         created: Some("2026-12-17T10:15:00.000+0700".to_string()),
         updated: None,
     };

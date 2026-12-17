@@ -1,0 +1,28 @@
+---
+source: tests/lossless_edit.rs
+expression: snap_80x24
+---
+  JIRA   ▸ PROJ ▸ Current sprint ▸ PROJ-1042
+  ● 1 Overview    2 Comments (3)    3 Attachments (0)    4 Links & Subtasks (0)
+╭ Edit Description · PROJ-1042 ──────────────────── Ctrl+E open $EDITOR (nvim) ╮
+│  ● Write (Markdown)   Preview (ADF)   Ctrl+P Preview        Target: Jira ADF │
+│──────────────────────────────────────────────────────────────────────────────│
+│ ```                                                                          │
+│                                                                              │
+│ {{table#4: 3x4}}                                                             │
+│                                                                              │
+│ {{panel#5: warning}}                                                         │
+│                                                                              │
+│ > Every table cell must honour min-width: 0 inside flex rows.                │
+│                                                                              │
+│ ---                                                                          │
+│                                                                              │
+│ {{image#6: screenshot.png}}                                                  │
+│                                                                              │
+│ {{node#7: customEmbeddedDiagram}}                                            │
+│                                                                              │
+│ Kiểm tra cuối: 日本語テスト & emoji 🚀 — typing visible at end!              │
+│──────────────────────────────────────────────────────────────────────────────│
+│  Draft: 912 chars · Markdown -> Jira …   Ctrl+S  Save Description   Esc Back │
+╰──────────────────────────────────────────────────────────────────────────────╯
+ @ mention  Ctrl+V paste img  Ctrl+E $EDITOR   [MODAL: DESCRIPTION · PROJ-1042]

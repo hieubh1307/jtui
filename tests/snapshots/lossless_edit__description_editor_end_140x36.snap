@@ -1,0 +1,40 @@
+---
+source: tests/lossless_edit.rs
+expression: snap_140x36
+---
+  JIRA   ▸ PROJ ▸ Current sprint ▸ PROJ-1042                                                      :cmd  Ctrl+P palette  │  @minh  │  ? help
+  ● 1 Overview    2 Comments (3)    3 Attachments (0)    4 Links & Subtasks (0)                          Tab / [ ] switch tabs  ·  Esc back
+╭ Edit Description · PROJ-1042 ──────────────────────────────────────────────────────────────────────────────── Ctrl+E open $EDITOR (nvim) ╮
+│  ● Write (Markdown)   Preview (ADF)   Ctrl+E Launch $EDITOR   Ctrl+P Toggle Preview                                     Target: Jira ADF │
+│──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
+│ break `flex-shrink: 0` column bounds. Target milestone: {{date#2: 2025-12-18}}  ┌ $EDITOR Workflow (Ctrl+E) ───────────────────────────┐ │
+│ {{status#3: BLOCKER}}                                                           │ Prefer Vim/Helix for long descriptions?              │ │
+│                                                                                 │ 1. Ctrl+E suspends TUI & opens temp .md in $EDITOR   │ │
+│ - Confirmed on Chrome 131 (1280x720) & Mobile Safari 18 (390px)                 │ 2. Write Markdown with @mentions & code fences       │ │
+│   1. Open booking table with *Tiếng Việt có dấu*                                │ 3. Save & quit (:wq) -> returns with ADF preview     │ │
+│   2. Resize viewport to 390px — action buttons clip off-screen                  │                                                      │ │
+│ - Spec: [UI Table Grid Guidelines](https://docs.example.internal/ui/table-grid) │ Detected editor: $EDITOR=nvim                        │ │
+│ — cc @[alice](5b10a2844c20165700ede21g) @[lan](5b10ac8d82e05b22cc7d4ef9)        │ Inline draft syncs automatically — zero lost edits.  │ │
+│                                                                                 │                                                      │ │
+│ ```css                                                                          │                                                      │ │
+│ .cell-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; }        │                                                      │ │
+│ .cell-meta  { flex-shrink: 0; white-space: nowrap; }                            │                                                      │ │
+│ ```                                                                             │                                                      │ │
+│                                                                                 │                                                      │ │
+│ {{table#4: 3x4}}                                                                │                                                      │ │
+│                                                                                 │                                                      │ │
+│ {{panel#5: warning}}                                                            │                                                      │ │
+│                                                                                 │                                                      │ │
+│ > Every table cell must honour min-width: 0 inside flex rows.                   │                                                      │ │
+│                                                                                 │                                                      │ │
+│ ---                                                                             │                                                      │ │
+│                                                                                 │                                                      │ │
+│ {{image#6: screenshot.png}}                                                     │                                                      │ │
+│                                                                                 │                                                      │ │
+│ {{node#7: customEmbeddedDiagram}}                                               │                                                      │ │
+│                                                                                 │                                                      │ │
+│ Kiểm tra cuối: 日本語テスト & emoji 🚀 — typing visible at end!                 └──────────────────────────────────────────────────────┘ │
+│──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
+│  Draft: 912 chars · Markdown -> Jira ADF · unsaved                                                   Ctrl+S  Save Description   Esc Back │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ @ mention  Ctrl+V paste img  Ctrl+E $EDITOR  Ctrl+P preview  Ctrl+S post  Esc cancel                      [MODAL: DESCRIPTION · PROJ-1042]

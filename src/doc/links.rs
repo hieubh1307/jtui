@@ -654,6 +654,7 @@ mod tests {
             body: parse_wiki(
                 "Duplicate https://docs.example.internal/ui and [Alert|javascript:alert(1)] plus [Report|^report.pdf].",
             ),
+            raw_body: None,
             created: None,
             updated: None,
         }];

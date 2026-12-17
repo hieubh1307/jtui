@@ -90,7 +90,9 @@ fn page_badge(app: &App) -> String {
                 ),
             },
             Overlay::Composer(c) => {
-                if c.is_edit() {
+                if c.is_edit_description() {
+                    format!("[MODAL: DESCRIPTION · {}]", c.issue_key)
+                } else if c.is_edit() {
                     "[PAGE: COMMENTS · EDIT]".to_string()
                 } else {
                     "[PAGE: COMMENTS · COMPOSE]".to_string()

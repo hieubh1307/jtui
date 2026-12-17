@@ -178,6 +178,20 @@ pub trait JiraBackend: Send + Sync {
         Err(BackendError::NotYet("issue"))
     }
 
+    /// Fetches raw JSON values for specific fields on an issue (`GET .../issue/{key}?fields=...`).
+    async fn issue_fields(
+        &self,
+        _key: &str,
+        _fields: &[&str],
+    ) -> Result<serde_json::Map<String, serde_json::Value>, BackendError> {
+        Err(BackendError::NotYet("issue_fields"))
+    }
+
+    /// Fetches a single comment by ID (`GET .../issue/{key}/comment/{comment_id}`).
+    async fn comment(&self, _key: &str, _comment_id: &str) -> Result<Comment, BackendError> {
+        Err(BackendError::NotYet("comment"))
+    }
+
     /// Fetches a page of comments for an issue (implemented in M2).
     async fn comments(
         &self,
@@ -594,10 +608,12 @@ pub(crate) struct RawComment {
 
 impl RawComment {
     pub(crate) fn into_domain(self, cloud: bool) -> Comment {
+        let body = parse_rich_text(&self.body, cloud);
         Comment {
             id: self.id,
             author: self.author.map(|u| u.into_domain(cloud)),
-            body: parse_rich_text(&self.body, cloud),
+            body,
+            raw_body: Some(self.body),
             created: self.created,
             updated: self.updated,
         }
@@ -786,6 +802,11 @@ impl RawIssue {
             .filter(|s| !s.is_empty());
 
         let description = parse_rich_text(&self.fields.description, cloud);
+        let raw_description = if self.fields.description.is_null() {
+            None
+        } else {
+            Some(self.fields.description)
+        };
         let subtasks: Vec<IssueStub> = self
             .fields
             .subtasks
@@ -838,6 +859,7 @@ impl RawIssue {
             image_count,
             attachment_count,
             description,
+            raw_description,
             comments,
             attachments,
             subtasks,
@@ -1045,6 +1067,34 @@ impl RawEditMetaResponse {
         });
         fields
     }
+}
+
+/// Fetches raw JSON field values for `fields` from `GET {api_prefix}/issue/{key}?fields=...`.
+pub(crate) async fn fetch_issue_fields(
+    http: &HttpClient,
+    api_prefix: &str,
+    key: &str,
+    fields: &[&str],
+) -> Result<serde_json::Map<String, Value>, BackendError> {
+    let clean_key = key.trim();
+    if clean_key.is_empty() {
+        return Err(BackendError::InvalidConfig(
+            "issue key cannot be empty when fetching fields".to_string(),
+        ));
+    }
+    let path = format!("{api_prefix}/issue/{clean_key}");
+    let query: Vec<(&str, String)> = if fields.is_empty() {
+        Vec::new()
+    } else {
+        vec![("fields", fields.join(","))]
+    };
+    let raw: Value = http.send_json(Method::GET, &path, &query, None).await?;
+    let Some(fields_obj) = raw.get("fields").and_then(Value::as_object) else {
+        return Err(BackendError::InvalidConfig(format!(
+            "Jira response for `{path}` did not include a `fields` object"
+        )));
+    };
+    Ok(fields_obj.clone())
 }
 
 /// Builds the JSON payload for `PUT /rest/api/{2|3}/issue/{key}`.
@@ -1353,7 +1403,7 @@ fn resolve_comment_body(composed: &ComposedBody, cloud: bool) -> Option<Value> {
                 return Some(if cloud {
                     compose::markdown_to_adf(s.trim())
                 } else {
-                    Value::String(s.trim().to_string())
+                    Value::String(s.to_string())
                 });
             }
         } else {

@@ -354,6 +354,24 @@ pub enum EditFieldStep {
     LoadError(String),
     /// Choosing an editable field via fuzzy search (`e` on Detail / `:edit`).
     PickField(FieldPickerState),
+    /// Fetching the current raw value of the chosen field from Jira before opening its form or composer.
+    LoadingFieldValue {
+        /// Selected field metadata.
+        field_meta: Box<FieldMeta>,
+        /// Optional preset filter/value carried from a palette command.
+        preset_value: Option<String>,
+    },
+    /// Current value failed to load or the field type is unsupported (never saves a blank over existing data).
+    FieldLoadError {
+        /// Selected field metadata.
+        field_meta: Box<FieldMeta>,
+        /// Optional preset filter/value carried for retry.
+        preset_value: Option<String>,
+        /// Clear human-readable failure or unsupported-type message.
+        error: String,
+        /// `true` when retrying the fetch can succeed (`false` for unsupported field types).
+        retryable: bool,
+    },
     /// Editing a single chosen field using the reusable [`FormState`].
     Form {
         /// Selected field metadata.
@@ -435,11 +453,13 @@ impl EditFieldOverlay {
         }
     }
 
-    /// Returns the display name of the field currently being edited, if in the `Form` step.
+    /// Returns the display name of the field currently being loaded or edited, if any.
     #[must_use]
     pub fn active_field_name(&self) -> Option<&str> {
         match &self.step {
-            EditFieldStep::Form { field_meta, .. } => Some(field_meta.name.as_str()),
+            EditFieldStep::Form { field_meta, .. }
+            | EditFieldStep::LoadingFieldValue { field_meta, .. }
+            | EditFieldStep::FieldLoadError { field_meta, .. } => Some(field_meta.name.as_str()),
             _ => None,
         }
     }

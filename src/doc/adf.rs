@@ -752,7 +752,7 @@ fn json_kind_name(val: &Value) -> &'static str {
 }
 
 /// Formats an ADF `date.attrs.timestamp` (usually epoch milliseconds) into `YYYY-MM-DD`.
-fn format_adf_date(raw: &str) -> String {
+pub(crate) fn format_adf_date(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return String::new();

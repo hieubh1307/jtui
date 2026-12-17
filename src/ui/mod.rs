@@ -73,16 +73,24 @@ pub fn view(frame: &mut Frame<'_>, app: &App) {
             Overlay::Transition(tr) => render_transition_overlay(frame, main_area, tr, &theme),
             Overlay::EditField(ef) => {
                 let issue_snapshot = app.active_issue_snapshot(&ef.issue_key);
-                render_edit_field_overlay(frame, main_area, ef, issue_snapshot.as_ref(), &theme);
+                render_edit_field_overlay(
+                    frame,
+                    main_area,
+                    ef,
+                    issue_snapshot.as_ref(),
+                    app.spinner_frame(),
+                    &theme,
+                );
             }
             Overlay::CreateIssue(ci) => {
                 render_create_issue_overlay(frame, main_area, ci, app.show_cmd_p_hint, &theme);
             }
             Overlay::Composer(composer) => {
-                let anchored_on_detail_comments = matches!(
-                    app.active_screen(),
-                    Screen::Detail(d) if d.tab == DetailTab::Comments
-                );
+                let anchored_on_detail_comments = !composer.is_edit_description()
+                    && matches!(
+                        app.active_screen(),
+                        Screen::Detail(d) if d.tab == DetailTab::Comments
+                    );
                 render_composer_overlay(
                     frame,
                     main_area,

@@ -651,6 +651,9 @@ pub fn merge_summary_into_full(existing: &Issue, summary: &Issue) -> Issue {
     if merged.description.is_empty() && !existing.description.is_empty() {
         merged.description = existing.description.clone();
     }
+    if merged.raw_description.is_none() && existing.raw_description.is_some() {
+        merged.raw_description = existing.raw_description.clone();
+    }
     if merged.comments.is_empty() && !existing.comments.is_empty() {
         merged.comments = existing.comments.clone();
     }

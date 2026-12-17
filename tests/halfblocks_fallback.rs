@@ -185,6 +185,7 @@ fn build_app_with_image(
             id: "c-10".to_string(),
             author: Some(alice),
             body: parse_wiki("Comment screenshot:\n\n!gradient.png!"),
+            raw_body: None,
             created: Some("2026-12-17T10:00:00.000+0700".to_string()),
             updated: None,
         }],

@@ -90,6 +90,7 @@ fn build_detail_app(deployment: DeploymentType) -> App {
                 id: raw["id"].as_str().unwrap_or_default().to_string(),
                 author: Some(author),
                 body: parse_adf(&raw["body"]),
+                raw_body: Some(raw["body"].clone()),
                 created: raw["created"].as_str().map(ToString::to_string),
                 updated: None,
             }
@@ -311,6 +312,7 @@ fn composer_b4_write_mention_preview_dirty_confirm_and_submit() {
         id: "c-999".to_string(),
         author: app.current_user.clone(),
         body: parse_adf(&markdown_to_adf(&body.markdown)),
+        raw_body: Some(markdown_to_adf(&body.markdown)),
         created: Some("2026-12-17T10:19:30.000+0700".to_string()),
         updated: None,
     };
@@ -347,14 +349,46 @@ fn own_comment_edit_and_delete_flows() {
         Msg::Key(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE)),
     );
 
-    // Press `e` to edit Minh's latest comment (`c-3` in cloud/issue_detail.json).
-    update(
+    // Press `e` to edit Minh's latest comment (`c-203` in cloud/issue_detail.json) -> fetches fresh comment.
+    let fetch_effects = update(
         &mut app,
         Msg::Key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE)),
     );
+    let (edit_seq, edit_cid) = match fetch_effects.as_slice() {
+        [
+            Effect::FetchComment {
+                seq,
+                key,
+                comment_id,
+            },
+        ] => {
+            assert_eq!(key, "PROJ-1042");
+            (*seq, comment_id.clone())
+        }
+        other => panic!("expected FetchComment effect, got {other:?}"),
+    };
+    let root: Value = serde_json::from_str(CLOUD_ISSUE_JSON).expect("valid cloud fixture");
+    let raw_body = root["fields"]["comment"]["comments"][2]["body"].clone();
+    let author = app.current_user.clone();
+    update(
+        &mut app,
+        Msg::CommentLoaded {
+            seq: edit_seq,
+            key: "PROJ-1042".to_string(),
+            comment_id: edit_cid.clone(),
+            result: Ok(Comment {
+                id: edit_cid,
+                author,
+                body: parse_adf(&raw_body),
+                raw_body: Some(raw_body),
+                created: Some("2026-12-17T10:08:00.000+0700".to_string()),
+                updated: None,
+            }),
+        },
+    );
     assert!(matches!(
         app.overlay.as_ref(),
-        Some(Overlay::Composer(c)) if c.is_edit() && !c.markdown_text().is_empty()
+        Some(Overlay::Composer(c)) if c.is_edit() && !c.loading_source && !c.markdown_text().is_empty()
     ));
 
     // Close without changes (`Esc` closes immediately when clean).
