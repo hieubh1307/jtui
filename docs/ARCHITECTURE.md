@@ -67,9 +67,9 @@ crossterm EventStream ──Event──▶ update(&mut App, Msg) ──Vec<Effec
 
 The root screen is always `Screen::List`. Pushing onto the stack updates the top breadcrumb; `Esc` pops the topmost screen (or clears active fuzzy filter on `List`); `q` quits from `List` and pops on child screens.
 
-- **`Screen::List`**: Numbered saved JQL filter pills (`1`–`9`) with cached/live counts, built-in `m` (`:mine`) toggle for `"Mine · all statuses"` (every issue assigned to the current user regardless of status, restoring the prior saved filter or custom JQL on toggle-off), session-only server-side workflow status filtering (`s` / `:status`) combined cleanly with the active base query (`(<query without ORDER BY>) AND status in (...) <ORDER BY ...>`) with an active status chip bar beneath the JQL bar while keeping `J` bound to the base query and preserving unfiltered saved-filter / Mine pill counts, inline JQL bar (`J`) backed by the shared grapheme-aware `TextInput` (starting with cursor at end, horizontal scrolling, bracketed paste, and rejected-JQL draft recovery with a persistent inline error banner), local fuzzy filter (`/`, `nucleo-matcher`), lazy scroll-to-end pagination, status category badges, "changed since last seen" `●` indicators, and a responsive live Preview pane when terminal width ≥ `config.ui.preview_min_width` (default `160`).
+- **`Screen::List`**: Numbered saved JQL filter pills (`1`–`9`) with cached/live counts, built-in `m` (`:mine`) toggle for `"Mine · all statuses"` (every issue assigned to the current user regardless of status, restoring the prior saved filter or custom JQL on toggle-off), session-only server-side workflow status filtering (`s` / `:status`) combined cleanly with the active base query (`(<query without ORDER BY>) AND status in (...) <ORDER BY ...>`) with an active status chip bar beneath the JQL bar while keeping `J` bound to the base query and preserving unfiltered saved-filter / Mine pill counts, inline JQL bar (`J`) backed by the shared grapheme-aware `TextInput` (starting with cursor at end, horizontal scrolling, bracketed paste, and rejected-JQL draft recovery with a persistent inline error banner), local fuzzy filter (`/`, `nucleo-matcher`), lazy scroll-to-end pagination, status category badges, "changed since last seen" `●` indicators, and a resizable live Preview pane (`<`/`>`/`=`/`z` or `:panels`, defaulting to `58/42` when width ≥ `config.ui.preview_min_width` and toggleable below it whenever both panels fit ≥ 28 cols).
 - **`Screen::Detail(Box<DetailState>)`**: Stacked issue detail view with four tabs:
-  1. `Overview` — metadata header card (with status-change / new-comment badges), scrollable rich-text description + recent comments, plus Attachments and Subtasks/Links sidebars when wide (≥ 115 cols).
+  1. `Overview` — metadata header card (with status-change / new-comment badges), scrollable rich-text description + recent comments, plus resizable Attachments and Subtasks/Links sidebars (`<`/`>`/`=`/`z` or `:panels`, defaulting to `65/35` when width ≥ `115` cols and toggleable down to `56` cols) with content-anchored scroll preservation and inline image re-fitting/clearing on resize.
   2. `Comments` — paginated comments timeline with `NEW` unread badges, lazy inline images, and own-comment edit/delete (`e`/`d`).
   3. `Attachments` — selectable metadata table, side thumbnail preview pane, upload (`u`), OS open (`o`), and Save to Downloads (`s`).
   4. `Links` — parent, subtasks, and issue links; pressing `Enter` pushes the target issue onto `App::screens`.
@@ -100,7 +100,7 @@ Overlays render above the topmost screen and capture input until dismissed or su
   - User overrides under `[keys]` in `config.toml` may be unscoped (`"ctrl+k" = "palette"`) or scope-prefixed (`global.`, `list.`, `detail.`, `board.`, `image_viewer.`), and accept `cmd+`, `command+`, and `super+` modifiers (displayed as `Cmd+` on macOS and `Super+` elsewhere; `meta+` remains an alias of `Alt+`).
   - `normalize_key_event` maps `Cmd+P` (`KeyModifiers::SUPER` + `p`) to `Ctrl+P` in one place (`handle_key`, after checking explicit `[keys]` overrides for `SUPER` bindings) so `Cmd+P` works identically across screens, composer preview, and pickers. `has_non_text_modifier` guards all text inputs (including `ratatui-textarea`) so unbound `Cmd+<letter>` chords are ignored and never insert characters. `KeyChord::from_event` strips `SHIFT` from `BackTab` and printable chars so disambiguated keys (`Shift+Tab`, `?`, `:`, `G`, `J`, `+`) match identically.
   - User overrides are inserted ahead of defaults so footer hints (`Keymap::hints_for_with_cmd`) and `?` help sections (`Keymap::help_sections_with_cmd`) reflect active user bindings automatically; `App::show_cmd_p_hint` controls `Cmd+P` vs `Ctrl+P` hint labels as explicit state (set at runtime on macOS only when keyboard enhancement is active, defaulting to `false` for platform-deterministic tests and snapshots).
-  - Invalid scopes, chords, or action names (and unknown `[ui].theme` names) produce structured startup warnings written to `stderr`, surfaced in a startup error toast, logged via `tracing::warn!`, and listed in the `?` Help overlay.
+  - Invalid scopes, chords, or action names (and invalid `[ui].theme`, `[ui].list_split`, or `[ui].detail_split` values) produce structured startup warnings written to `stderr`, surfaced in a startup error toast, logged via `tracing::warn!`, and listed in the `?` Help overlay.
 - **Shared Single-Line Input (`src/app/input.rs`, `src/ui/layout.rs`)**:
   - `TextInput` provides one grapheme-aware (`unicode-segmentation` + `unicode-width`) single-line text + cursor model shared across every single-line input (JQL bar, list/board fuzzy filters, command palette, transition/field/type/board/link pickers, project prompt, upload path, and dynamic form text/number/date/filter/user-picker fields).
   - Supports `Left`/`Right`, `Home`/`End`, `Ctrl+A`/`Ctrl+E`, `Cmd+Left`/`Cmd+Right`, `Alt+Left`/`Alt+Right` & `Alt+B`/`Alt+F` word motion, `Backspace`/`Delete`, `Ctrl+W`/`Alt+Backspace` previous-word delete, `Ctrl+U` delete-to-start, `Ctrl+K` delete-to-end, and single-line bracketed paste (`\r\n`/`\n`/`\r`/`\t` normalized to spaces). Context-specific bindings always take precedence: `Ctrl+K` (previous item in palette, pickers, and upload modal), `Ctrl+E` (description composer in Create Issue form), `Home`/`End` (first/last link in Link Picker), and `Ctrl+W` (path-segment deletion before cursor in Upload Attachment).
@@ -108,7 +108,7 @@ Overlays render above the topmost screen and capture input until dismissed or su
 - **Command Palette (`src/app/palette.rs`, `src/ui/palette.rs`)**:
   - Accessible from all screens via `:` or `Ctrl+P`.
   - Fuzzy-searches both context-aware commands (`MATCHING ACTIONS`) and up to 20 recently viewed/loaded issues (`RECENT ISSUES`) via `nucleo-matcher`, with `Tab` prefix autocomplete.
-  - Parses explicit commands (leading `:` optional): `open <KEY>` (or bare `PROJ-123`), `move <status>` / `transition`, `edit [field]`, `assign [me|none|<user>]`, `priority [value]`, `label [tag]`, `new [type|template]`, `subtask [template]`, `comment`, `upload [path]`, `jql [query]`, `filter <name|number>`, `mine`, `status [<name>|clear]`, `browser`, `link`, `copy key`, `copy url`, `image`, `board [id|pick|query]` / `boards`, `theme dark|light|toggle`, `refresh`, `help`, `quit`.
+  - Parses explicit commands (leading `:` optional): `open <KEY>` (or bare `PROJ-123`), `move <status>` / `transition`, `edit [field]`, `assign [me|none|<user>]`, `priority [value]`, `label [tag]`, `new [type|template]`, `subtask [template]`, `comment`, `upload [path]`, `jql [query]`, `filter <name|number>`, `mine`, `status [<name>|clear]`, `browser`, `link`, `copy key`, `copy url`, `image`, `board [id|pick|query]` / `boards`, `theme dark|light|toggle`, `panels <left %>|reset|toggle`, `refresh`, `help`, `quit`.
 
 ---
 
@@ -145,7 +145,7 @@ src/
 │  └─ clipboard.rs               # Clipboard image extraction via arboard, temporary PNG encoding, and cleanup after upload
 ├─ cache/
 │  ├─ mod.rs                     # Per-profile bundled SQLite CacheStore (WAL mode, startup hydration, summary-over-full merge)
-│  ├─ migrations.rs              # PRAGMA user_version forward migrations (v0 -> v1 -> v2) and future-version rejection
+│  ├─ migrations.rs              # PRAGMA user_version forward migrations (v0 -> v1 -> v2 -> v3) and future-version rejection
 │  └─ changes.rs                 # Pure "changed since last seen" diff logic (timezone-aware timestamps, status, comment IDs)
 ├─ app/
 │  ├─ mod.rs                     # App state, Screen, ListState, Msg, Effect, pure update(), and action/overlay dispatch
@@ -160,6 +160,7 @@ src/
 │  ├─ overlay.rs                 # Overlay enum and picker/step state models (Transition, EditField, CreateIssue, BoardPicker, Help, Confirm)
 │  ├─ composer.rs                # ComposerOverlay state (ratatui-textarea, @ mention popup, preview toggle, dirty check, $EDITOR cmd)
 │  ├─ palette.rs                 # PaletteOverlay state, command parser, issue-key detector, and fuzzy action/recent matcher
+│  ├─ panels.rs                  # Resizable split-panel state (List & Detail Overview), ratio/min-width clamping, visibility toggles, and scroll remapping
 │  ├─ status_filter.rs           # StatusPickerOverlay state, quote-aware JQL status combination/escaping, and base-query restriction check
 │  └─ upload.rs                  # UploadAttachmentOverlay state and live filesystem Tab path completion
 └─ ui/
@@ -246,7 +247,7 @@ Both backends implement `#[async_trait] pub trait JiraBackend: Send + Sync` (`sr
   - Cloud ADF `media.attrs.id` is an internal Media-Services UUID rather than the REST attachment ID, while DC wiki uses `!filename.png|...!`. `AttachmentIndex` unifies both by resolving references in order: exact filename → case-insensitive filename → URL/path basename → attachment ID → image appearance-order fallback.
 - **Lazy loading, colour-depth quantization & off-thread encoding (`src/app/media_state.rs`, `src/ui/detail/inline_media.rs`, `src/media/mod.rs`, `src/media/halfblocks.rs`)**:
   - `plan_visible_media_effects` inspects the active viewport (plus `LAZY_LOOKAHEAD_ROWS` prefetch) during `update()` so only visible inline images, thumbnails, or viewer images trigger downloads and `spawn_blocking` decode/encode jobs.
-  - Native graphics protocols (`Kitty`, `iTerm2`, `Sixel`) and truecolor half-blocks use `ratatui-image` directly (`InlineImageProtocol::Native` / `FixedImageProtocol::Native`, using `SlicedProtocol` for inline scroll clipping).
+  - Native graphics protocols (`Kitty`, `iTerm2`, `Sixel`) and truecolor half-blocks use `ratatui-image` directly (`InlineImageProtocol::Native` / `FixedImageProtocol::Native`, using `SlicedProtocol` for inline scroll clipping). On Detail Overview panel or terminal resize, encoded protocols are evicted and re-planned for the new canvas dimensions, and native graphics emit a Kitty delete-all (`a=d,d=A`, tmux-wrapped when inside tmux) plus `terminal.clear()` before redraw so no stale Kitty/Sixel images linger.
   - For half-blocks, transparent PNGs are alpha-composited onto the active theme's `canvas_bg_rgb()` (and live `:theme` switches re-encode visible half-block images). On non-truecolor terminals (`ColorDepth::Indexed256` or `ColorDepth::Ansi16`), every half-block cell is pre-quantized at encode time into a cached `QuantizedHalfblocks` cell grid via `quantize_color_for_depth` so inline, comment, thumbnail, and viewer renders emit zero 24-bit RGB escapes while keeping scrolling smooth. Half-block captions and the viewer footer surface short `o` open hints for viewing the full-resolution image in the OS app.
 - **On-disk LRU cache (`src/media/cache.rs`)**:
   - Stored at `<platform cache dir>/jtui/attachments/{site-hash}/{id}` (16-hex FNV-1a site hash, sanitized attachment ID, atomic temp-file write, mtime touch on hit).
@@ -288,6 +289,8 @@ description = "## Steps to reproduce\n..."
 image_protocol = "auto"                        # auto | kitty | iterm2 | sixel | halfblocks | off
 image_cache_max_mb = 500                       # LRU disk cache cap in MB
 preview_min_width = 160                        # min columns for List | Preview split
+list_split = 58                                # default List left-panel width % (30..=85)
+detail_split = 65                              # default Detail Overview left-panel width % (30..=85)
 theme = "dark"                                 # dark | light
 
 [keys]
@@ -300,13 +303,14 @@ theme = "dark"                                 # dark | light
 ## 10. Local SQLite Cache & Change Highlights
 
 - **Storage (`src/cache/mod.rs`)**: One bundled SQLite database per profile/site at `<platform cache dir>/jtui/cache/<profile>-<site-hash>.sqlite` configured with WAL mode and `busy_timeout`, wrapped in `Mutex<Connection>` and persisted off the UI thread via `spawn_blocking`.
-- **Schema (`src/cache/migrations.rs`, `SCHEMA_VERSION = 2`)**:
+- **Schema (`src/cache/migrations.rs`, `SCHEMA_VERSION = 3`)**:
   - `profile_meta`: `deployment_type`, `current_user`, `last_synced_at`.
   - `issues`: serialized `Issue` JSON, `updated`, `is_full`, `cached_at`. `merge_summary_into_full` guarantees list search summaries never overwrite cached full descriptions, attachments, subtasks, or links.
   - `search_results`: ordered issue key lists per normalized JQL query (`normalize_jql_key`), plus `total` and `is_last`.
   - `comments` + `comment_meta`: ordered per-issue comments and total counts.
   - `last_seen`: per-issue `seen_at`, `last_updated`, `last_status`, `last_comment_count`, `seen_comment_ids_json`.
-  - Forward migrations run automatically via `PRAGMA user_version` (`v0 → v1 → v2`); opening a database with a newer schema version returns `CacheError::UnsupportedSchemaVersion`.
+  - `panel_layout`: single-row per-profile persisted split ratios (`list_split`, `detail_split`) and right-panel visibility overrides (`list_visible`, `detail_visible`), hydrated at startup without touching `config.toml`.
+  - Forward migrations run automatically via `PRAGMA user_version` (`v0 → v1 → v2 → v3`); opening a database with a newer schema version returns `CacheError::UnsupportedSchemaVersion`.
 - **Offline-first startup & refresh**: `main.rs` hydrates `App` synchronously from SQLite before drawing frame 1 (active filter rows, saved filter counts plus the built-in `"Mine · all statuses"` query, `current_user`, up to 500 cached full issues, comments, and `last_seen`), then refreshes in the background. On connectivity errors (`BackendError::is_network_error()`), `ui::view` displays a top `OFFLINE` banner while allowing cached browsing and filter switching.
 - **Change highlights (`src/cache/changes.rs`)**: Compares current issue timestamps (timezone-aware), status, and comment IDs against `last_seen`. Unread changes show `●` dots on List and status-transition banners + `NEW` comment badges on Detail; opening an issue snapshots `previous_seen` for the session while updating `last_seen` so returning to List clears the dot.
 

@@ -1,0 +1,36 @@
+---
+source: tests/resizable_panels.rs
+expression: "render_to_string(&detail_default, width, 32)"
+---
+  JIRA   ▸ PROJ ▸ Current sprint ▸ PROJ-1042              :cmd  Ctrl+P palette  │  @minh  │  ? help
+  ● 1 Overview    2 Comments (3)    3 Attachments (3)    4 Links & Subtasks (4)
+────────────────────────────────────────────────────────────────────────────────────────────────────
+╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ ● PROJ-1042  Sửa lỗi hiển thị danh sách khi tên dài có dấu                           In Progress │
+│ Type: Bug    Priority: ▲ High    Assignee: Minh Pham (@minh)    Reporter: Alice Nguyen (@alice) …│
+│ Components: frontend, ui-table   │   Epic/Parent: ◈ PROJ-980 · UX Polish Q4   │   Updated: 12m a…│
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ Description & Activity ──────────────────────────────────────────── j/k scroll (1/39) · i images ╮
+│ ## Root Cause & Repro 🐛                                                                          │
+│                                                                                                  │
+│ Long Vietnamese titles like Khách sạn Sài Gòn — Đà Nẵng with diacritics break `flex-shrink: 0`   │
+│ column bounds. Target milestone: 2025-12-18 [BLOCKER]                                            │
+│                                                                                                  │
+│ • Confirmed on Chrome 131 (1280x720) & Mobile Safari 18 (390px)                                  │
+│   1. Open booking table with Tiếng Việt có dấu                                                   │
+│   2. Resize viewport to 390px — action buttons clip off-screen                                   │
+│ • Spec: UI Table Grid Guidelines (https://docs.example.internal/ui/table-grid) — cc @alice @lan  │
+│                                                                                                  │
+│ │ css                                                                                            │
+│ │ .cell-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; }                       │
+│ │ .cell-meta  { flex-shrink: 0; white-space: nowrap; }                                           │
+│                                                                                                  │
+│ Browser    │ Viewport │ Result  │ Notes                                                          │
+│ ───────────┼──────────┼─────────┼──────────────────────────────────────────────                  │
+│ Chrome 131 │ 1280x720 │ Overlap │ Khách sạn Hương Sen pushes Guest col +42px 🚀                   │
+│ Safari 18  │ 390x844  │ Clipped │ cc @lan verify staging build                                   │
+│                                                                                                  │
+│ ╭─ WARNING ────────────────────────────────────────────────────────────────────────────────────╮ │
+│ │ Verify both NFC and NFD Vietnamese diacritics before merging.                                │ │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+ 1-4/Tab tabs  j/k scroll  i images  t transition  c comment  e edit      [PAGE: DETAIL · OVERVIEW]

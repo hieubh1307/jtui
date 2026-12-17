@@ -202,6 +202,14 @@ pub enum Action {
     MoveCardRight,
     /// Cycle the quick `Who:` assignee filter on the Kanban board (`w`).
     CycleAssigneeFilter,
+    /// Widen the left panel by 5 percentage points on List or Detail Overview (`>`).
+    PanelWider,
+    /// Narrow the left panel by 5 percentage points on List or Detail Overview (`<`).
+    PanelNarrower,
+    /// Reset the split panel ratio to the configured default on List or Detail Overview (`=`).
+    PanelReset,
+    /// Hide or show the right panel on List (preview) or Detail Overview (sidebar) (`z`).
+    PanelToggle,
 }
 
 /// Returns `true` when `modifiers` includes a command/shortcut modifier (`Ctrl`, `Alt`, `Super`,
@@ -618,6 +626,26 @@ impl Default for Keymap {
             },
             KeyBinding {
                 context: Some(KeyContext::List),
+                chord: KeyChord::plain(KeyCode::Char('>')),
+                action: Action::PanelWider,
+            },
+            KeyBinding {
+                context: Some(KeyContext::List),
+                chord: KeyChord::plain(KeyCode::Char('<')),
+                action: Action::PanelNarrower,
+            },
+            KeyBinding {
+                context: Some(KeyContext::List),
+                chord: KeyChord::plain(KeyCode::Char('=')),
+                action: Action::PanelReset,
+            },
+            KeyBinding {
+                context: Some(KeyContext::List),
+                chord: KeyChord::plain(KeyCode::Char('z')),
+                action: Action::PanelToggle,
+            },
+            KeyBinding {
+                context: Some(KeyContext::List),
                 chord: KeyChord::plain(KeyCode::Char(':')),
                 action: Action::OpenPalette,
             },
@@ -816,6 +844,26 @@ impl Default for Keymap {
                 context: Some(KeyContext::Detail),
                 chord: KeyChord::plain(KeyCode::Char('B')),
                 action: Action::OpenBoard,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Detail),
+                chord: KeyChord::plain(KeyCode::Char('>')),
+                action: Action::PanelWider,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Detail),
+                chord: KeyChord::plain(KeyCode::Char('<')),
+                action: Action::PanelNarrower,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Detail),
+                chord: KeyChord::plain(KeyCode::Char('=')),
+                action: Action::PanelReset,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Detail),
+                chord: KeyChord::plain(KeyCode::Char('z')),
+                action: Action::PanelToggle,
             },
             KeyBinding {
                 context: Some(KeyContext::Detail),
@@ -1453,6 +1501,12 @@ impl Keymap {
                         description: "Switch UI colour theme live".to_string(),
                     },
                     HelpRow {
+                        keys: "panels <left %>|reset|toggle".to_string(),
+                        description:
+                            "Resize split panels, reset default ratio, or hide/show right panel"
+                                .to_string(),
+                    },
+                    HelpRow {
                         keys: "board [pick|<id>]".to_string(),
                         description: "Open Kanban board view (or pick/switch board)".to_string(),
                     },
@@ -1660,6 +1714,14 @@ impl Keymap {
                 let quit = self
                     .key_for_with_cmd(context, Action::Quit, show_cmd_p)
                     .unwrap_or_else(|| "q".to_string());
+                let panels = match (
+                    self.key_for_with_cmd(context, Action::PanelNarrower, show_cmd_p),
+                    self.key_for_with_cmd(context, Action::PanelWider, show_cmd_p),
+                    self.key_for_with_cmd(context, Action::PanelToggle, show_cmd_p),
+                ) {
+                    (Some(n), Some(w), Some(t)) => format!("{n}/{w}/{t}"),
+                    _ => "</>/z".to_string(),
+                };
 
                 let mut hints = vec![
                     KeyHint {
@@ -1714,6 +1776,10 @@ impl Keymap {
                     KeyHint {
                         keys: status,
                         label: "status",
+                    },
+                    KeyHint {
+                        keys: panels,
+                        label: "panels",
                     },
                 ]);
                 hints
@@ -1817,6 +1883,14 @@ impl Keymap {
                 let links = self
                     .key_for_with_cmd(context, Action::OpenLink, show_cmd_p)
                     .unwrap_or_else(|| "f".to_string());
+                let panels = match (
+                    self.key_for_with_cmd(context, Action::PanelNarrower, show_cmd_p),
+                    self.key_for_with_cmd(context, Action::PanelWider, show_cmd_p),
+                    self.key_for_with_cmd(context, Action::PanelToggle, show_cmd_p),
+                ) {
+                    (Some(n), Some(w), Some(t)) => format!("{n}/{w}/{t}"),
+                    _ => "</>/z".to_string(),
+                };
 
                 vec![
                     KeyHint {
@@ -1862,6 +1936,10 @@ impl Keymap {
                     KeyHint {
                         keys: links,
                         label: "links",
+                    },
+                    KeyHint {
+                        keys: panels,
+                        label: "panels",
                     },
                 ]
             }
@@ -2412,7 +2490,14 @@ fn default_scopes_for_action(action: Action) -> Vec<Option<KeyContext>> {
             Some(KeyContext::Detail),
             Some(KeyContext::Board),
         ],
-        Action::PageDown | Action::PageUp | Action::EditLabels | Action::OpenBoard => {
+        Action::PageDown
+        | Action::PageUp
+        | Action::EditLabels
+        | Action::OpenBoard
+        | Action::PanelWider
+        | Action::PanelNarrower
+        | Action::PanelReset
+        | Action::PanelToggle => {
             vec![Some(KeyContext::List), Some(KeyContext::Detail)]
         }
         Action::SelectFilter(_)
@@ -2514,6 +2599,12 @@ fn action_description(action: Action, context: Option<KeyContext>) -> &'static s
         (Action::MoveCardLeft, _) => "Move card left (transition to previous column)",
         (Action::MoveCardRight, _) => "Move card right (transition to next column)",
         (Action::CycleAssigneeFilter, _) => "Cycle quick assignee filter (Who:)",
+        (Action::PanelWider, _) => "Widen left panel (+5%)",
+        (Action::PanelNarrower, _) => "Narrow left panel (-5%)",
+        (Action::PanelReset, _) => "Reset panel split ratio to default",
+        (Action::PanelToggle, Some(KeyContext::List)) => "Hide/show preview panel",
+        (Action::PanelToggle, Some(KeyContext::Detail)) => "Hide/show right sidebar (Overview)",
+        (Action::PanelToggle, _) => "Hide/show right panel",
     }
 }
 
@@ -2576,6 +2667,14 @@ fn parse_action_name(raw: &str) -> Option<Action> {
         "move_card_left" | "move-card-left" => Some(Action::MoveCardLeft),
         "move_card_right" | "move-card-right" => Some(Action::MoveCardRight),
         "cycle_assignee" | "who" => Some(Action::CycleAssigneeFilter),
+        "panel_wider" | "panel-wider" | "panels_wider" | "panels-wider" | "widen_panel"
+        | "widen-panel" => Some(Action::PanelWider),
+        "panel_narrower" | "panel-narrower" | "panels_narrower" | "panels-narrower"
+        | "narrow_panel" | "narrow-panel" => Some(Action::PanelNarrower),
+        "panel_reset" | "panel-reset" | "panels_reset" | "panels-reset" | "reset_panels"
+        | "reset-panels" => Some(Action::PanelReset),
+        "panel_toggle" | "panel-toggle" | "panels_toggle" | "panels-toggle" | "toggle_panel"
+        | "toggle-panel" | "toggle_panels" | "toggle-panels" => Some(Action::PanelToggle),
         _ => None,
     }
 }
@@ -2966,6 +3065,89 @@ mod tests {
                 .iter()
                 .find(|s| s.title == "Modals & Editing")
                 .is_some_and(|s| s.rows.iter().any(|r| r.keys == "Cmd+P"))
+        );
+    }
+
+    #[test]
+    fn panel_resize_bindings_resolve_override_and_preserve_image_viewer_keys() {
+        let km = Keymap::default();
+        for ctx in [KeyContext::List, KeyContext::Detail] {
+            assert_eq!(
+                km.resolve(ctx, KeyEvent::new(KeyCode::Char('>'), KeyModifiers::SHIFT)),
+                Some(Action::PanelWider)
+            );
+            assert_eq!(
+                km.resolve(ctx, KeyEvent::new(KeyCode::Char('<'), KeyModifiers::SHIFT)),
+                Some(Action::PanelNarrower)
+            );
+            assert_eq!(
+                km.resolve(ctx, KeyEvent::new(KeyCode::Char('='), KeyModifiers::NONE)),
+                Some(Action::PanelReset)
+            );
+            assert_eq!(
+                km.resolve(ctx, KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE)),
+                Some(Action::PanelToggle)
+            );
+        }
+
+        // ImageViewer retains `=` -> ZoomIn and `z` -> ZoomFit.
+        assert_eq!(
+            km.resolve(
+                KeyContext::ImageViewer,
+                KeyEvent::new(KeyCode::Char('='), KeyModifiers::NONE)
+            ),
+            Some(Action::ZoomIn)
+        );
+        assert_eq!(
+            km.resolve(
+                KeyContext::ImageViewer,
+                KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE)
+            ),
+            Some(Action::ZoomFit)
+        );
+
+        let mut overrides = BTreeMap::new();
+        overrides.insert("list.]".to_string(), "panel_wider".to_string());
+        overrides.insert("list.[".to_string(), "panel_narrower".to_string());
+        overrides.insert("detail.0".to_string(), "panel_reset".to_string());
+        overrides.insert("Z".to_string(), "panel_toggle".to_string());
+
+        let (custom, errors) = Keymap::from_config_overrides_checked(&overrides);
+        assert!(errors.is_empty());
+        assert_eq!(
+            custom.resolve(
+                KeyContext::List,
+                KeyEvent::new(KeyCode::Char(']'), KeyModifiers::NONE)
+            ),
+            Some(Action::PanelWider)
+        );
+        assert_eq!(
+            custom.resolve(
+                KeyContext::List,
+                KeyEvent::new(KeyCode::Char('['), KeyModifiers::NONE)
+            ),
+            Some(Action::PanelNarrower)
+        );
+        assert_eq!(
+            custom.resolve(
+                KeyContext::Detail,
+                KeyEvent::new(KeyCode::Char('0'), KeyModifiers::NONE)
+            ),
+            Some(Action::PanelReset)
+        );
+        assert_eq!(
+            custom.resolve(
+                KeyContext::Detail,
+                KeyEvent::new(KeyCode::Char('Z'), KeyModifiers::SHIFT)
+            ),
+            Some(Action::PanelToggle)
+        );
+
+        let list_hints = custom.hints_for(KeyContext::List, 3);
+        assert!(
+            list_hints
+                .iter()
+                .any(|h| h.keys == "[/]/Z" && h.label == "panels")
         );
     }
 }

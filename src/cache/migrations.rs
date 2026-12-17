@@ -5,7 +5,7 @@ use rusqlite::Connection;
 use crate::cache::CacheError;
 
 /// Latest supported SQLite cache schema version stored in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 /// Reads the current SQLite schema version from `PRAGMA user_version`.
 pub fn current_schema_version(conn: &Connection) -> Result<u32, CacheError> {
@@ -39,6 +39,11 @@ pub fn run_migrations_up_to(conn: &mut Connection, target_version: u32) -> Resul
     if version < 2 && capped_target >= 2 {
         migrate_v1_to_v2(conn)?;
         version = 2;
+    }
+
+    if version < 3 && capped_target >= 3 {
+        migrate_v2_to_v3(conn)?;
+        version = 3;
     }
 
     Ok(version)
@@ -128,6 +133,26 @@ fn migrate_v1_to_v2(conn: &mut Connection) -> Result<(), CacheError> {
             ON issues (is_full, cached_at DESC);
 
         PRAGMA user_version = 2;
+        "#,
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn migrate_v2_to_v3(conn: &mut Connection) -> Result<(), CacheError> {
+    let tx = conn.transaction()?;
+    tx.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS panel_layout (
+            id             INTEGER PRIMARY KEY CHECK (id = 1),
+            list_split     INTEGER,
+            detail_split   INTEGER,
+            list_visible   INTEGER,
+            detail_visible INTEGER,
+            updated_at     INTEGER NOT NULL
+        );
+
+        PRAGMA user_version = 3;
         "#,
     )?;
     tx.commit()?;

@@ -139,6 +139,18 @@ pub struct ProfileConfig {
 /// Default disk cache limit for downloaded attachments in megabytes.
 pub const DEFAULT_IMAGE_CACHE_MAX_MB: u64 = 500;
 
+/// Default left-panel width percentage for the List | Preview split.
+pub const DEFAULT_LIST_SPLIT: u16 = 58;
+
+/// Default left-panel width percentage for the Detail Overview split.
+pub const DEFAULT_DETAIL_SPLIT: u16 = 65;
+
+/// Minimum allowed left-panel split percentage (`30%`).
+pub const MIN_PANEL_SPLIT: u16 = 30;
+
+/// Maximum allowed left-panel split percentage (`85%`).
+pub const MAX_PANEL_SPLIT: u16 = 85;
+
 /// UI presentation and terminal behaviour settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -151,6 +163,12 @@ pub struct UiConfig {
     pub preview_min_width: u16,
     /// Theme name (`dark` or `light`).
     pub theme: String,
+    /// Default left-panel width percentage for List | Preview (`30..=85`, default `58`).
+    #[serde(deserialize_with = "deserialize_split_pct")]
+    pub list_split: u16,
+    /// Default left-panel width percentage for Detail Overview (`30..=85`, default `65`).
+    #[serde(deserialize_with = "deserialize_split_pct")]
+    pub detail_split: u16,
 }
 
 impl Default for UiConfig {
@@ -160,7 +178,45 @@ impl Default for UiConfig {
             image_cache_max_mb: DEFAULT_IMAGE_CACHE_MAX_MB,
             preview_min_width: 160,
             theme: "dark".to_string(),
+            list_split: DEFAULT_LIST_SPLIT,
+            detail_split: DEFAULT_DETAIL_SPLIT,
         }
+    }
+}
+
+impl UiConfig {
+    /// Validates and clamps [`Self::list_split`] and [`Self::detail_split`] to `30..=85`,
+    /// returning `(list_split, detail_split, warnings)`.
+    #[must_use]
+    pub fn resolved_panel_splits(&self) -> (u16, u16, Vec<String>) {
+        let mut warnings = Vec::new();
+        let list_split = clamp_config_split("list_split", self.list_split, &mut warnings);
+        let detail_split = clamp_config_split("detail_split", self.detail_split, &mut warnings);
+        (list_split, detail_split, warnings)
+    }
+}
+
+fn clamp_config_split(field: &str, raw: u16, warnings: &mut Vec<String>) -> u16 {
+    let clamped = raw.clamp(MIN_PANEL_SPLIT, MAX_PANEL_SPLIT);
+    if clamped != raw {
+        warnings.push(format!(
+            "{field} = {raw} is out of range ({MIN_PANEL_SPLIT}..={MAX_PANEL_SPLIT}); clamped to {clamped}"
+        ));
+    }
+    clamped
+}
+
+fn deserialize_split_pct<'de, D>(deserializer: D) -> std::result::Result<u16, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = i64::deserialize(deserializer)?;
+    if raw <= 0 {
+        Ok(0)
+    } else if raw >= i64::from(u16::MAX) {
+        Ok(u16::MAX)
+    } else {
+        Ok(raw as u16)
     }
 }
 
@@ -740,5 +796,52 @@ PROJ
         assert_eq!(profile.default_project.as_deref(), Some("PROJ"));
 
         let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn parses_and_clamps_ui_panel_splits_with_warnings_for_bad_values() {
+        let valid = r#"
+[profiles.work]
+base_url = "https://example-site.atlassian.net"
+token_env = "EXAMPLE_TOKEN_VAR"
+
+[ui]
+list_split = 62
+detail_split = 70
+"#;
+        let cfg = Config::from_toml_str(valid).expect("valid splits parse");
+        let (list, detail, warnings) = cfg.ui.resolved_panel_splits();
+        assert_eq!((list, detail), (62, 70));
+        assert!(warnings.is_empty());
+
+        let out_of_range = r#"
+[profiles.work]
+base_url = "https://example-site.atlassian.net"
+token_env = "EXAMPLE_TOKEN_VAR"
+
+[ui]
+list_split = 15
+detail_split = 95
+"#;
+        let bad = Config::from_toml_str(out_of_range).expect("out-of-range splits parse");
+        let (list, detail, warnings) = bad.ui.resolved_panel_splits();
+        assert_eq!((list, detail), (MIN_PANEL_SPLIT, MAX_PANEL_SPLIT));
+        assert_eq!(warnings.len(), 2);
+        assert!(warnings[0].contains("list_split"));
+        assert!(warnings[1].contains("detail_split"));
+
+        let negative = r#"
+[profiles.work]
+base_url = "https://example-site.atlassian.net"
+token_env = "EXAMPLE_TOKEN_VAR"
+
+[ui]
+list_split = -10
+detail_split = 999999
+"#;
+        let neg = Config::from_toml_str(negative).expect("negative/huge splits parse");
+        let (list, detail, warnings) = neg.ui.resolved_panel_splits();
+        assert_eq!((list, detail), (MIN_PANEL_SPLIT, MAX_PANEL_SPLIT));
+        assert_eq!(warnings.len(), 2);
     }
 }

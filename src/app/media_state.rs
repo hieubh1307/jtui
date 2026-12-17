@@ -216,6 +216,17 @@ impl MediaState {
         self.is_enabled() && self.resolved_protocol == Some(ProtocolType::Halfblocks)
     }
 
+    /// Returns `true` when images are enabled and use a native terminal graphics protocol
+    /// (`Kitty`, `Sixel`, or `iTerm2`) that paints outside regular text cells.
+    #[must_use]
+    pub fn uses_native_graphics(&self) -> bool {
+        self.is_enabled()
+            && matches!(
+                self.resolved_protocol,
+                Some(ProtocolType::Kitty | ProtocolType::Sixel | ProtocolType::Iterm2)
+            )
+    }
+
     /// Returns a human-readable protocol label (`Kitty`, `iTerm2`, `Sixel`, `Halfblocks`, `Off`).
     #[must_use]
     pub fn protocol_label(&self) -> &'static str {
@@ -313,11 +324,55 @@ impl MediaState {
             .retain(|t| t.attachment_id() != attachment_id);
     }
 
+    /// Clears all encoded inline image protocols (e.g. after resizing Overview panels).
+    pub fn clear_inline_protocols(&mut self) {
+        self.inline_protocols.clear();
+        self.in_flight_encodes
+            .retain(|t| !matches!(t, EncodeTarget::Inline(_)));
+    }
+
     /// Clears all encoded protocol caches across every attachment (e.g. after switching theme).
     pub fn clear_all_encoded(&mut self) {
         self.inline_protocols.clear();
         self.thumb_protocols.clear();
         self.viewer_protocols.clear();
         self.in_flight_encodes.clear();
+    }
+}
+
+/// Returns the Kitty Graphics Protocol escape sequence that deletes all visible placements and
+/// transmitted image data so resized/moved images never leave stale pixels behind.
+#[must_use]
+pub const fn kitty_clear_sequence(is_tmux: bool) -> &'static [u8] {
+    if is_tmux {
+        b"\x1bPtmux;\x1b\x1b_Ga=d,d=A\x1b\x1b\\\x1b\\"
+    } else {
+        b"\x1b_Ga=d,d=A\x1b\\"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_native_graphics_and_builds_kitty_clear_sequences() {
+        let kitty = MediaState::from_config_headless("kitty");
+        let sixel = MediaState::from_config_headless("sixel");
+        let iterm = MediaState::from_config_headless("iterm2");
+        let halfblocks = MediaState::from_config_headless("halfblocks");
+        let off = MediaState::from_config_headless("off");
+
+        assert!(kitty.uses_native_graphics());
+        assert!(sixel.uses_native_graphics());
+        assert!(iterm.uses_native_graphics());
+        assert!(!halfblocks.uses_native_graphics());
+        assert!(!off.uses_native_graphics());
+
+        assert_eq!(kitty_clear_sequence(false), b"\x1b_Ga=d,d=A\x1b\\");
+        assert_eq!(
+            kitty_clear_sequence(true),
+            b"\x1bPtmux;\x1b\x1b_Ga=d,d=A\x1b\x1b\\\x1b\\"
+        );
     }
 }

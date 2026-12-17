@@ -1,0 +1,30 @@
+---
+source: tests/resizable_panels.rs
+expression: "render_to_string(&list_hidden, width, 26)"
+---
+  JIRA   ▸ PROJ ▸ Issues ▸ Current sprint                                                                                                 :cmd  Ctrl+P palette  │  @minh  │  ? help
+  1 My issues    ● 2 Current sprint (2)
+  JQL: project = PROJ AND sprint in openSprints() ORDER BY updated DESC                                                                            Press 1-2 switch filter · J edit
+╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ / Quick fuzzy filter: press / to filter loaded issues…                                                                                         2/2 in Current sprint · Esc clear │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ Issues · Current sprint (2/2) ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── Enter open · : commands ╮
+│   KEY         TYPE     STATUS             PRI     SUMMARY                                                                                        ASSIGNEE   MEDIA        UPDATED │
+│                                                                                                                                                                                  │
+│ ▶ PROJ-1042   ● Bug    In Progress        ▲ High  Sửa lỗi hiển thị danh sách khi tên dài có dấu                                                  @minh      img:2 cmt:3    12m   │
+│   PROJ-1048   ■ Story  New                ▲ High  Add multi-currency rounding for VNĐ & USD                                                      @alice     img:1 cmt:2    28m   │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│                                                                                                                                                                                  │
+│  Row 1 of 2  │  Epic: PROJ-980 · UX Polish Q4  │  Components: frontend, ui-table  │  Press Enter for detail                                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ j/k navigate  Enter open detail  1-2 filters  m mine  / fuzzy  t transition  c comment  J JQL  r refresh  : palette  q quit  s status  </>/z panels              [PAGE: LIST]  1/2

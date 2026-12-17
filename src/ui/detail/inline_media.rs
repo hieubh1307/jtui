@@ -12,6 +12,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::app::DetailState;
 use crate::app::media_state::{ImageLoadState, MediaState};
+use crate::app::panels::PanelState;
 use crate::cache::DetailChangeHighlight;
 use crate::doc::render::{RenderedBlock, render_doc};
 use crate::domain::{Comment, Issue, format_relative_time};
@@ -109,12 +110,23 @@ pub fn detail_body_area(terminal_size: (u16, u16)) -> Rect {
     detail_chunks[4]
 }
 
-/// Computes the padded inner `(width, height)` of the Detail Overview description pane.
+/// Computes the padded inner `(width, height)` of the Detail Overview description pane
+/// using the default panel split state.
 #[must_use]
 pub fn overview_pane_inner_size(terminal_size: (u16, u16)) -> (u16, u16) {
+    overview_pane_inner_size_with_panels(terminal_size, &PanelState::default())
+}
+
+/// Computes the padded inner `(width, height)` of the Detail Overview description pane
+/// honouring the active resizable [`PanelState`].
+#[must_use]
+pub fn overview_pane_inner_size_with_panels(
+    terminal_size: (u16, u16),
+    panels: &PanelState,
+) -> (u16, u16) {
     let body = detail_body_area(terminal_size);
-    let desc_area = if body.width >= OVERVIEW_TWO_COL_MIN_WIDTH {
-        Layout::horizontal([Constraint::Percentage(65), Constraint::Percentage(35)]).split(body)[0]
+    let desc_area = if let Some((left_w, _)) = panels.detail_split_widths(body.width) {
+        Layout::horizontal([Constraint::Length(left_w), Constraint::Min(0)]).split(body)[0]
     } else {
         body
     };

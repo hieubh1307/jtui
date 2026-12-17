@@ -7,8 +7,8 @@ A fast, standalone terminal UI client for **Jira Cloud** and **Jira Data Center 
 ## Features
 
 - **Jira Cloud & Data Center / Server**: Automatic deployment detection via `/rest/api/2/serverInfo`, REST v3 + ADF on Cloud, REST v2 + Jira wiki markup on Data Center / Server, Basic (`email:token` / `user:pass`) and Bearer PAT authentication, and automatic `429 Retry-After` / `503` backoff.
-- **Issue List & Responsive Preview**: Numbered saved JQL filters (`1`–`9`), built-in `m` (`:mine`) quick toggle for all issues assigned to you across every status (including Done/resolved), session-only server-side status filtering (`s` / `:status`) with a multi-select category-grouped fuzzy picker, active status chips near the JQL bar, and unfiltered pill count preservation, inline JQL editing (`J`) with real cursor navigation, horizontal scrolling, bracketed paste, and rejected-query draft recovery, instant local fuzzy filtering (`/`, Unicode/diacritic-aware via `nucleo-matcher`), lazy scroll-to-end pagination, status category badges, and an automatic live preview split when terminal width ≥ `preview_min_width` (default `160` cols).
-- **Stacked Issue Detail Views**: Breadcrumb navigation stack (`Enter` pushes linked issues/subtasks, `Esc` pops back), tabs for **Overview**, **Comments**, **Attachments**, and **Links & Subtasks**, rich-text rendering (headings, lists, task lists, code blocks, callout panels, quotes, tables, mentions, links, status pills), rich-text link picker (`f` / `:link`) for opening or copying URLs from descriptions and comments, browser launch (`o`), and clipboard copy (`y` / `Y`).
+- **Issue List & Responsive Preview**: Numbered saved JQL filters (`1`–`9`), built-in `m` (`:mine`) quick toggle for all issues assigned to you across every status (including Done/resolved), session-only server-side status filtering (`s` / `:status`) with a multi-select category-grouped fuzzy picker, active status chips near the JQL bar, and unfiltered pill count preservation, inline JQL editing (`J`) with real cursor navigation, horizontal scrolling, bracketed paste, and rejected-query draft recovery, instant local fuzzy filtering (`/`, Unicode/diacritic-aware via `nucleo-matcher`), lazy scroll-to-end pagination, status category badges, and a resizable live preview split (`<`/`>`/`=`/`z` or `:panels`, defaulting to `58/42` when width ≥ `preview_min_width` and toggleable below it whenever both panels fit).
+- **Stacked Issue Detail Views**: Breadcrumb navigation stack (`Enter` pushes linked issues/subtasks, `Esc` pops back), tabs for **Overview** (with a resizable `65/35` description | attachments+links split via `<`/`>`/`=`/`z` that re-wraps rich text, keeps scroll near the same content, and re-fits inline images), **Comments**, **Attachments**, and **Links & Subtasks**, rich-text rendering (headings, lists, task lists, code blocks, callout panels, quotes, tables, mentions, links, status pills), rich-text link picker (`f` / `:link`) for opening or copying URLs from descriptions and comments, browser launch (`o`), and clipboard copy (`y` / `Y`).
 - **Inline Images, Uploads & Full-Screen Viewer**: Auto-detected terminal graphics protocols (Kitty, iTerm2, Sixel, or Unicode half-blocks fallback), lazy inline images in descriptions and comments, Attachments tab thumbnails, local file uploads (`u` / `:upload`) with path completion and progress toasts, full-screen gallery viewer with zoom (`+`/`-`/`z`), OS open (`o`), Save to Downloads (`s`), and an LRU disk cache.
 - **Workflow Transitions, Field Editing & Issue Creation**: Fuzzy transition picker (`t` or `:move <status>`) and `editmeta`/`createmeta`-driven forms for editing fields (`e`, `a` assign, `p` priority, `l` labels) and creating issues or sub-tasks (`n` / `N` with reusable `[[profiles.<name>.templates]]`), supporting single/multi-select, tags, text, scrolling multi-line `ratatui-textarea` fields, number, date/datetime, debounced assignable-user pickers, fresh current-value pre-fill for custom fields and `duedate` (refusing to save blank on load failure or unsupported types), and per-field server validation errors.
 - **Lossless Description & Comment Composer**: Full-screen multi-line editing for new comments (`c`), editing your own comment (`e` on Comments tab), and editing issue descriptions (`e` → Description or `:edit description` from List or Detail) with visible cursor, scrolling, arrows/Home/End/PageUp/PageDown, external `$VISUAL` / `$EDITOR` (`Ctrl+E` / `Ctrl+G`), clipboard image paste (`Ctrl+V`), `@` mention autocomplete, live rendered ADF/Wiki preview (`Ctrl+P`), and lossless preservation (raw wiki editing on Data Center; verbatim unchanged ADF blocks + short readable placeholder tokens for tables, panels, media, statuses, dates, emojis, embeds, and unknown nodes on Cloud, with removal confirmation, pre-save server-conflict checks, and draft preservation on PUT failure).
@@ -152,6 +152,8 @@ deployment = "datacenter"
 image_protocol = "auto"          # auto | kitty | iterm2 | sixel | halfblocks | off
 image_cache_max_mb = 500         # LRU disk cache cap in MB
 preview_min_width = 160          # min columns for List | Preview split
+list_split = 58                  # default List left-panel width % (30..=85)
+detail_split = 65                # default Detail Overview left-panel width % (30..=85)
 theme = "dark"                   # dark | light
 
 [keys]
@@ -161,7 +163,7 @@ theme = "dark"                   # dark | light
 "list.r" = "refresh"
 ```
 
-Invalid `[keys]` chords, scopes, or action names (and unknown `[ui].theme` values) are reported as startup validation warnings on stderr, in the startup footer toast, and inside the `?` help modal. The built-in **dark** theme automatically adapts to your terminal's advertised colour depth: 24-bit truecolor when `COLORTERM` contains `truecolor` or `24bit`, nearest fixed xterm-256 indices when `TERM` contains `256color` (e.g. older macOS Terminal.app), and an ANSI-16 fallback otherwise.
+Invalid `[keys]` chords, scopes, or action names (and invalid `[ui].theme`, `[ui].list_split`, or `[ui].detail_split` values) are reported as startup validation warnings on stderr, in the startup footer toast, and inside the `?` help modal. Panel proportions and hidden states adjusted with `<`/`>`/`=`/`z` or `:panels` persist per profile in the local SQLite store without rewriting `config.toml`. The built-in **dark** theme automatically adapts to your terminal's advertised colour depth: 24-bit truecolor when `COLORTERM` contains `truecolor` or `24bit`, nearest fixed xterm-256 indices when `TERM` contains `256color` (e.g. older macOS Terminal.app), and an ANSI-16 fallback otherwise.
 
 ## Keybindings
 
@@ -192,6 +194,7 @@ Footer hints and the `?` help overlay are generated directly from the active key
 | List | `o` | Open selected issue in web browser |
 | List | `y` / `Y` | Copy issue key / issue browse URL |
 | List | `r` | Refresh active JQL search |
+| List | `<` / `>` / `=` / `z` | Narrow/widen left panel (±5%), reset split to `list_split`, or hide/show preview (`panel_narrower` / `panel_wider` / `panel_reset` / `panel_toggle`) |
 | List | `q` | Quit application |
 | Detail | `1`–`4`, `Tab` / `Shift+Tab`, `[` / `]` | Switch Overview / Comments / Attachments / Links tabs |
 | Detail | `j` / `k`, `Ctrl+D` / `Ctrl+U`, `g` / `G` | Scroll content or move attachment/link selection |
@@ -209,6 +212,7 @@ Footer hints and the `?` help overlay are generated directly from the active key
 | Detail | `u` | Upload a local file attachment (path input with Tab completion) |
 | Detail | `y` / `Y` | Copy issue key / issue browse URL |
 | Detail | `r` | Reload issue from Jira |
+| Detail | `<` / `>` / `=` / `z` | Narrow/widen Overview left panel (±5%), reset split to `detail_split`, or hide/show right sidebar (`panel_narrower` / `panel_wider` / `panel_reset` / `panel_toggle`) |
 | Detail | `Esc` / `q` | Pop back to previous screen |
 | Board | `h` / `l`, `←` / `→` | Focus previous / next column |
 | Board | `j` / `k`, `↑` / `↓`, `g` / `G` | Move card selection within column |
@@ -281,6 +285,7 @@ Supported palette commands (leading `:` optional):
 - `image` — open full-screen Image Viewer
 - `upload [path]` / `attach [path]` — upload a local file attachment (opens path-completion modal or uploads immediately)
 - `theme dark|light|toggle` — switch colour theme live
+- `panels <left %>|reset|toggle` — set left-panel width percentage (`30`–`85`), reset to `[ui]` default, or hide/show the right panel on List or Detail Overview
 - `refresh` / `help` / `quit`
 
 ### macOS `Cmd+P` & Terminal Compatibility

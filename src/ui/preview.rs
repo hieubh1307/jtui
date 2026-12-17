@@ -47,16 +47,20 @@ pub fn render_preview(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Them
         format!(" {} loading… ", app.spinner_frame())
     } else if preview_err.is_some() {
         " preview error ".to_string()
-    } else {
+    } else if area.width >= 44 {
         " Enter full detail ".to_string()
+    } else {
+        String::new()
     };
 
-    let block = Block::default()
+    let mut block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(theme.border)
-        .title_top(Line::from(Span::styled(title, theme.accent)).left_aligned())
-        .title_top(Line::from(Span::styled(right_title, theme.muted)).right_aligned());
+        .title_top(Line::from(Span::styled(title, theme.accent)).left_aligned());
+    if !right_title.is_empty() {
+        block = block.title_top(Line::from(Span::styled(right_title, theme.muted)).right_aligned());
+    }
 
     let inner = block.inner(area);
     frame.render_widget(block, area);

@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -22,12 +22,13 @@ use futures::StreamExt;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::Size;
+use ratatui_image::picker::ProtocolType;
 use tokio::sync::mpsc;
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::EnvFilter;
 
 use crate::app::composer::{resolve_editor_command, split_editor_command};
-use crate::app::media_state::{EncodeTarget, EncodedImage, ImageLoadState};
+use crate::app::media_state::{EncodeTarget, EncodedImage, ImageLoadState, kitty_clear_sequence};
 use crate::app::terminal::{
     KEYBOARD_ENHANCEMENT_FLAGS, ResilientBackend, TerminalSuspendOps, detect_keyboard_enhancement,
     init_fullscreen_terminal, suspend_for_editor_with,
@@ -416,6 +417,20 @@ pub async fn run_tui_with_cache(
         }
 
         if needs_redraw {
+            if app.take_needs_terminal_clear() {
+                if app.media.resolved_protocol == Some(ProtocolType::Kitty) {
+                    let is_tmux = std::env::var_os("TMUX").is_some_and(|v| !v.is_empty())
+                        || app
+                            .media
+                            .picker
+                            .as_ref()
+                            .is_some_and(ratatui_image::picker::Picker::tmux_detected);
+                    let mut out = io::stdout();
+                    let _ = out.write_all(kitty_clear_sequence(is_tmux));
+                    let _ = out.flush();
+                }
+                let _ = terminal.clear();
+            }
             terminal.draw(|frame| ui::view(frame, &app))?;
         }
     }
@@ -1012,6 +1027,20 @@ fn spawn_effects(
                                     error = %err,
                                     key = %record.issue_key,
                                     "failed to persist last_seen record"
+                                );
+                            }
+                        })
+                        .await;
+                    }
+                }
+                Effect::PersistPanelLayout(layout) => {
+                    if let Some(store) = sqlite_cache {
+                        let now = current_unix_secs();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            if let Err(err) = store.save_panel_layout(&layout, now) {
+                                tracing::warn!(
+                                    error = %err,
+                                    "failed to persist panel_layout"
                                 );
                             }
                         })

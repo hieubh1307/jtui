@@ -11,9 +11,7 @@ use crate::app::{App, DetailState};
 use crate::doc::render::{flatten_blocks, render_doc};
 use crate::domain::{Comment, Issue, format_bytes, format_relative_time};
 use crate::ui::detail::clamp_scroll;
-use crate::ui::detail::inline_media::{
-    OVERVIEW_TWO_COL_MIN_WIDTH, build_scrollable_overview, render_scrollable_content,
-};
+use crate::ui::detail::inline_media::{build_scrollable_overview, render_scrollable_content};
 use crate::ui::layout::truncate_to_width;
 use crate::ui::theme::Theme;
 
@@ -25,9 +23,8 @@ pub fn render_overview(
     app: &App,
     theme: &Theme,
 ) {
-    if area.width >= OVERVIEW_TWO_COL_MIN_WIDTH {
-        let cols = Layout::horizontal([Constraint::Percentage(65), Constraint::Percentage(35)])
-            .split(area);
+    if let Some((left_w, _right_w)) = app.detail_split_widths(area.width) {
+        let cols = Layout::horizontal([Constraint::Length(left_w), Constraint::Min(0)]).split(area);
         render_description_pane(frame, cols[0], detail, app, theme);
         render_sidebar(frame, cols[1], detail, app, theme);
     } else {
@@ -302,17 +299,18 @@ fn render_attachments_summary(
 fn render_links_summary(frame: &mut Frame<'_>, area: Rect, detail: &DetailState, theme: &Theme) {
     let nav_links = detail.navigable_links();
     let count = nav_links.len();
+    let title = if area.width >= 40 {
+        format!(" Subtasks & Linked Issues ({count}) ")
+    } else if area.width >= 32 {
+        format!(" Links & Subtasks ({count}) ")
+    } else {
+        format!(" Links ({count}) ")
+    };
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(theme.border)
-        .title_top(
-            Line::from(Span::styled(
-                format!(" Subtasks & Linked Issues ({count}) "),
-                theme.accent,
-            ))
-            .left_aligned(),
-        )
+        .title_top(Line::from(Span::styled(title, theme.accent)).left_aligned())
         .title_top(Line::from(Span::styled(" 4 tab ", theme.muted)).right_aligned());
 
     let inner = block.inner(area);
@@ -337,8 +335,9 @@ fn render_links_summary(frame: &mut Frame<'_>, area: Rect, detail: &DetailState,
                     theme.border,
                 )));
             }
-            let rel = truncate_to_width(&item.relation, 12);
-            let rel_pad = 12_usize.saturating_sub(UnicodeWidthStr::width(rel.as_str()));
+            let rel_width = if width >= 34 { 12 } else { 8 };
+            let rel = truncate_to_width(&item.relation, rel_width);
+            let rel_pad = rel_width.saturating_sub(UnicodeWidthStr::width(rel.as_str()));
             lines.push(Line::from(vec![
                 Span::raw(" "),
                 Span::styled(rel, theme.muted),

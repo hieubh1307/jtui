@@ -1,0 +1,30 @@
+---
+source: tests/resizable_panels.rs
+expression: "render_to_string(&list_wide, width, 26)"
+---
+  JIRA   ▸ PROJ ▸ Issues ▸ Current sprint                                                         :cmd  Ctrl+P palette  │  @minh  │  ? help
+  1 My issues    ● 2 Current sprint (2)
+  JQL: project = PROJ AND sprint in openSprints() ORDER BY updated DESC                                    Press 1-2 switch filter · J edit
+╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ / Quick fuzzy filter: press / to filter loaded issues…                                                 2/2 in Current sprint · Esc clear │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ Issues · Current sprint (2/2) ─────────────────────────────────────────────────── Enter open · : commands ╮╭ Preview · PROJ-1042 ────────╮
+│   KEY         TYPE     STATUS             PRI     SUMMARY                              ASSIGNEE   UPDATED ││ Sửa lỗi hiển thị danh sách… │
+│                                                                                                           ││ In Progress  ● Bug  ▲ High  │
+│ ▶ PROJ-1042   ● Bug    In Progress        ▲ High  Sửa lỗi hiển thị danh sách khi tên…  @minh        12m   ││ Assignee: @minh   Reporter… │
+│   PROJ-1048   ■ Story  New                ▲ High  Add multi-currency rounding for VN…  @alice       28m   ││ Components: frontend, ui-t… │
+│                                                                                                           ││ ─────────────────────────── │
+│                                                                                                           ││ ## Root Cause & Repro 🐛     │
+│                                                                                                           ││                             │
+│                                                                                                           ││ Long Vietnamese titles like │
+│                                                                                                           ││ Khách sạn Sài Gòn — Đà Nẵng │
+│                                                                                                           ││ with diacritics break       │
+│                                                                                                           ││ `flex-shrink: 0` column     │
+│                                                                                                           ││ bounds. Target milestone:   │
+│                                                                                                           ││ 2025-12-18 [BLOCKER]        │
+│                                                                                                           ││                             │
+│                                                                                                           ││ • Confirmed on Chrome 131   │
+│                                                                                                           ││   (1280x720) & Mobile       │
+│  Row 1 of 2  │  Epic: PROJ-980 · UX Polish Q4  │  Components: frontend, ui-table  │  Press Enter for deta…││   Safari 18 (390px)         │
+╰───────────────────────────────────────────────────────────────────────────────────────────────────────────╯╰─────────────────────────────╯
+ j/k navigate  Enter open detail  1-2 filters  m mine  / fuzzy  t transition  c comment  J JQL  r refresh  : palette      [PAGE: LIST]  1/2

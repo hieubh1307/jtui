@@ -1,0 +1,30 @@
+---
+source: tests/resizable_panels.rs
+expression: "render_to_string(&list_wide, width, 26)"
+---
+  JIRA   ▸ PROJ ▸ Issues ▸ Current sprint                 :cmd  Ctrl+P palette  │  @minh  │  ? help
+  1 My issues    ● 2 Current sprint (2)
+  JQL: project = PROJ AND sprint in openSprints() ORDER BY updat…  Press 1-2 switch filter · J edit
+╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ / Quick fuzzy filter: press / to filter loaded issues…         2/2 in Current sprint · Esc clear │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ Issues · Current sprint (2/2) ────────────── Enter open · : commands ╮╭ Preview · PROJ-1042 ─────╮
+│   KEY         STATUS       SUMMARY                           UPDATED ││ Sửa lỗi hiển thị danh s… │
+│                                                                      ││ In Progress  ● Bug  ▲ Hi │
+│ ▶ PROJ-1042   In Progress  Sửa lỗi hiển thị danh sách khi …    12m   ││ Assignee: @minh   Repor… │
+│   PROJ-1048   New          Add multi-currency rounding for…    28m   ││ Components: frontend, u… │
+│                                                                      ││ ──────────────────────── │
+│                                                                      ││ ## Root Cause & Repro 🐛  │
+│                                                                      ││                          │
+│                                                                      ││ Long Vietnamese titles   │
+│                                                                      ││ like Khách sạn Sài Gòn — │
+│                                                                      ││ Đà Nẵng with diacritics  │
+│                                                                      ││ break `flex-shrink: 0`   │
+│                                                                      ││ column bounds. Target    │
+│                                                                      ││ milestone: 2025-12-18    │
+│                                                                      ││ [BLOCKER]                │
+│                                                                      ││                          │
+│                                                                      ││ • Confirmed on Chrome    │
+│  Row 1 of 2  │  Epic: PROJ-980 · UX Polish Q4  │  Components: fronte…││   131 (1280x720) &       │
+╰──────────────────────────────────────────────────────────────────────╯╰──────────────────────────╯
+ j/k navigate  Enter open detail  1-2 filters  m mine  / fuzzy  t transition      [PAGE: LIST]  1/2

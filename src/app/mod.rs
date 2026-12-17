@@ -9,6 +9,7 @@ pub mod keymap;
 pub mod media_state;
 pub mod overlay;
 pub mod palette;
+pub mod panels;
 pub mod runtime;
 pub mod status_filter;
 pub mod terminal;
@@ -39,7 +40,7 @@ pub use crate::app::keymap::{
 };
 pub use crate::app::media_state::{
     EncodeTarget, EncodedImage, ImageLoadState, InlineProtoKey, MediaState, ThumbProtoKey,
-    ViewerProtoKey,
+    ViewerProtoKey, kitty_clear_sequence,
 };
 pub use crate::app::overlay::{
     BoardPickerOverlay, BoardPickerState, BoardPickerStep, ConfirmAction, ConfirmOverlay,
@@ -51,8 +52,14 @@ pub use crate::app::overlay::{
 };
 pub use crate::app::palette::{
     MAX_RECENT_ISSUES, PaletteCommand, PaletteEntry, PaletteEntryKind, PaletteOverlay,
-    PaletteSubmit, RecentIssue, StatusFilterCmd, ThemeChoice, is_likely_issue_key,
+    PaletteSubmit, PanelsCmd, RecentIssue, StatusFilterCmd, ThemeChoice, is_likely_issue_key,
     parse_palette_command,
+};
+pub use crate::app::panels::{
+    MIN_PANEL_WIDTH, MIN_TWO_COL_WIDTH, PANEL_SPLIT_STEP, PanelActionOutcome,
+    PanelLayoutResolution, PanelState, PanelTarget, PanelVisibility, SingleColumnReason,
+    clamp_pct_for_width, compute_split_widths, effective_pct_bounds, format_ratio_toast,
+    remap_scroll_for_resize, rounded_left_cols,
 };
 pub use crate::app::status_filter::{
     StatusPickerOverlay, StatusPickerState, StatusPickerStep,
@@ -65,7 +72,7 @@ pub use crate::app::upload::{
 };
 use crate::cache::{
     CacheHydration, CachedComments, CachedSearchResult, DetailChangeHighlight, LastSeenRecord,
-    detect_detail_changes, is_issue_changed_since_seen, is_timestamp_newer,
+    PersistedPanelLayout, detect_detail_changes, is_issue_changed_since_seen, is_timestamp_newer,
     merge_summary_into_full, normalize_jql_key,
 };
 use crate::config::{Config, IssueTemplate, ProfileConfig, SavedFilter, mine_all_statuses_jql};
@@ -84,7 +91,7 @@ use crate::media::{
 use crate::ui::detail::inline_media::{
     LAZY_LOOKAHEAD_ROWS, attachments_thumbnail_canvas_size, build_scrollable_comments,
     build_scrollable_overview, comments_pane_inner_size, image_viewer_canvas_size,
-    overview_pane_inner_size,
+    overview_pane_inner_size_with_panels,
 };
 use crate::ui::form::{
     FormKeyOutcome, FormState, FormSubmitError, check_field_edit_support, is_description_field,
@@ -167,6 +174,15 @@ pub struct PreviousFilterState {
     pub active_filter: Option<usize>,
     /// Previously active JQL query string.
     pub active_jql: String,
+}
+
+/// Internal panel layout operation dispatched from keymap actions and `:panels`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PanelOp {
+    Adjust(i16),
+    SetRatio(u16),
+    Reset,
+    Toggle,
 }
 
 /// Snapshot of the active list filter/JQL restored if a newly submitted custom JQL is rejected.
@@ -417,6 +433,10 @@ pub struct App {
     pub keymap: Keymap,
     /// Active UI theme (`Dark` or `Light`), switchable via `config.toml` or `:theme`.
     pub theme_kind: ThemeKind,
+    /// Resizable split-panel proportions and right-panel visibility for List and Detail Overview.
+    pub panels: PanelState,
+    /// Set when native terminal graphics (Kitty/Sixel/iTerm2) need a full clear before next draw.
+    pub needs_terminal_clear: bool,
     /// Detected terminal colour depth controlling RGB, xterm-256, or ANSI-16 theme rendering.
     ///
     /// Defaults to [`ColorDepth::Rgb`] in [`App::new`] for deterministic tests; initialized at
@@ -524,6 +544,12 @@ impl App {
             tracing::warn!(theme = %config.ui.theme, %warn, "invalid UI theme in config");
             startup_warnings.push(format!("[ui] {warn}"));
         }
+        let (list_split, detail_split, split_warnings) = config.ui.resolved_panel_splits();
+        for warn in split_warnings {
+            tracing::warn!(%warn, "invalid UI panel split in config");
+            startup_warnings.push(format!("[ui] {warn}"));
+        }
+        let panels = PanelState::from_defaults(list_split, detail_split);
 
         let media = MediaState::from_config_headless(&config.ui.image_protocol);
         let default_project = profile
@@ -552,6 +578,8 @@ impl App {
             board: BoardState::default(),
             keymap,
             theme_kind: theme.kind,
+            panels,
+            needs_terminal_clear: false,
             color_depth: ColorDepth::Rgb,
             startup_warnings,
             config,
@@ -618,6 +646,158 @@ impl App {
         }
     }
 
+    /// Returns `(left_width, right_width)` for List when the preview pane is visible at `area_width`.
+    #[must_use]
+    pub fn list_split_widths(&self, area_width: u16) -> Option<(u16, u16)> {
+        self.panels
+            .list_split_widths(area_width, self.config.ui.preview_min_width)
+    }
+
+    /// Returns `true` when the List preview pane is currently visible at `area_width`.
+    #[must_use]
+    pub fn is_list_preview_visible(&self, area_width: u16) -> bool {
+        self.list_split_widths(area_width).is_some()
+    }
+
+    /// Returns `(left_width, right_width)` for Detail Overview when two-column at `area_width`.
+    #[must_use]
+    pub fn detail_split_widths(&self, area_width: u16) -> Option<(u16, u16)> {
+        self.panels.detail_split_widths(area_width)
+    }
+
+    /// Consumes and returns whether the terminal needs a graphics clear before the next draw.
+    pub fn take_needs_terminal_clear(&mut self) -> bool {
+        std::mem::take(&mut self.needs_terminal_clear)
+    }
+
+    fn apply_panel_op(&mut self, op: PanelOp) -> Vec<Effect> {
+        let target = match self.active_screen() {
+            Screen::List => PanelTarget::List,
+            Screen::Detail(detail) if detail.tab == DetailTab::Overview => PanelTarget::Detail,
+            Screen::Detail(_) => {
+                self.set_toast(Toast {
+                    message: "Panel resizing applies on Detail Overview tab.".to_string(),
+                    level: ToastLevel::Info,
+                });
+                return Vec::new();
+            }
+            Screen::Board | Screen::ImageViewer(_) => {
+                self.set_toast(Toast {
+                    message: "Panel resizing is only available on List and Detail Overview."
+                        .to_string(),
+                    level: ToastLevel::Info,
+                });
+                return Vec::new();
+            }
+        };
+
+        let old_detail_size = (target == PanelTarget::Detail)
+            .then(|| overview_pane_inner_size_with_panels(self.terminal_size, &self.panels));
+        let area_width = self.terminal_size.0;
+        let preview_min_width = self.config.ui.preview_min_width;
+
+        let outcome = match op {
+            PanelOp::Adjust(delta) => {
+                self.panels
+                    .adjust_ratio(target, delta, area_width, preview_min_width)
+            }
+            PanelOp::SetRatio(pct) => {
+                self.panels
+                    .set_ratio(target, pct, area_width, preview_min_width)
+            }
+            PanelOp::Reset => self
+                .panels
+                .reset_ratio(target, area_width, preview_min_width),
+            PanelOp::Toggle => {
+                self.panels
+                    .toggle_right_panel(target, area_width, preview_min_width)
+            }
+        };
+
+        self.set_toast(Toast {
+            message: outcome.toast,
+            level: ToastLevel::Info,
+        });
+
+        let mut effects = Vec::new();
+        if outcome.mutated && self.cache_enabled {
+            effects.push(Effect::PersistPanelLayout(self.panels.persisted_snapshot()));
+        }
+        if outcome.layout_changed {
+            match target {
+                PanelTarget::List => {
+                    effects.extend(maybe_fetch_preview(self));
+                }
+                PanelTarget::Detail => {
+                    if let Some((old_w, old_h)) = old_detail_size {
+                        let (new_w, new_h) =
+                            overview_pane_inner_size_with_panels(self.terminal_size, &self.panels);
+                        if old_w != new_w || old_h != new_h {
+                            self.remap_detail_overview_scrolls(old_w, old_h, new_w, new_h);
+                        }
+                    }
+                    if self.media.uses_native_graphics() {
+                        self.media.clear_all_encoded();
+                        self.needs_terminal_clear = true;
+                    } else if self.media.is_enabled() {
+                        self.media.clear_inline_protocols();
+                    }
+                    effects.extend(plan_visible_media_effects(self));
+                }
+            }
+        }
+        effects
+    }
+
+    fn remap_detail_overview_scrolls(&mut self, old_w: u16, old_h: u16, new_w: u16, new_h: u16) {
+        if old_w == new_w && old_h == new_h {
+            return;
+        }
+        let theme = self.theme();
+        let now_unix_secs = self.now_unix_secs;
+        let media = &self.media;
+        for screen in &mut self.screens {
+            let Screen::Detail(detail) = screen else {
+                continue;
+            };
+            if detail.overview_scroll == 0 || detail.overview_scroll == usize::MAX {
+                continue;
+            }
+            let Some(issue) = &detail.issue else {
+                continue;
+            };
+            let highlight = detail.change_highlight();
+            let comments = detail.effective_comments();
+            let old_content = build_scrollable_overview(
+                issue,
+                comments,
+                old_w,
+                now_unix_secs,
+                media,
+                &theme,
+                3,
+                Some(&highlight),
+            );
+            let new_content = build_scrollable_overview(
+                issue,
+                comments,
+                new_w,
+                now_unix_secs,
+                media,
+                &theme,
+                3,
+                Some(&highlight),
+            );
+            detail.overview_scroll = remap_scroll_for_resize(
+                detail.overview_scroll,
+                &old_content.lines,
+                usize::from(old_h),
+                &new_content.lines,
+                usize::from(new_h),
+            );
+        }
+    }
+
     /// Hydrates list, filter counts, issue/comment caches, user metadata, and last-seen state from SQLite.
     ///
     /// Called synchronously on startup so the UI renders cached data immediately while background
@@ -631,6 +811,9 @@ impl App {
             self.current_user = hydration.current_user;
         }
         self.last_seen = hydration.last_seen;
+        if let Some(layout) = hydration.panel_layout {
+            self.panels.apply_persisted(layout);
+        }
 
         for (key, mut issue) in hydration.full_issues {
             if issue.comments.is_empty()
@@ -2110,6 +2293,11 @@ impl App {
                 }
                 Vec::new()
             }
+            PaletteCommand::Panels(cmd) => match cmd {
+                PanelsCmd::SetRatio(pct) => self.apply_panel_op(PanelOp::SetRatio(pct)),
+                PanelsCmd::Reset => self.apply_panel_op(PanelOp::Reset),
+                PanelsCmd::Toggle => self.apply_panel_op(PanelOp::Toggle),
+            },
             PaletteCommand::Board(arg) => self.open_board(arg),
             PaletteCommand::Refresh => match self.active_screen() {
                 Screen::List => vec![start_fresh_search(&mut self.list)],
@@ -2737,6 +2925,8 @@ pub enum Effect {
     },
     /// Persist an updated [`LastSeenRecord`] to the local per-profile SQLite cache.
     PersistLastSeen(LastSeenRecord),
+    /// Persist updated panel split ratios and right-panel visibility to the per-profile SQLite cache.
+    PersistPanelLayout(PersistedPanelLayout),
 }
 
 /// Pure TEA state transition: applies `msg` to `app` and returns async [`Effect`]s to run.
@@ -2747,8 +2937,27 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Effect> {
             Vec::new()
         }
         Msg::Resize(w, h) => {
+            let (old_w, old_h) =
+                overview_pane_inner_size_with_panels(app.terminal_size, &app.panels);
             app.terminal_size = (w, h);
             app.board.ensure_focused_column_visible(w);
+            let (new_w, new_h) =
+                overview_pane_inner_size_with_panels(app.terminal_size, &app.panels);
+            if old_w != new_w || old_h != new_h {
+                app.remap_detail_overview_scrolls(old_w, old_h, new_w, new_h);
+                if app.media.uses_native_graphics()
+                    && matches!(
+                        app.active_screen(),
+                        Screen::Detail(_) | Screen::ImageViewer(_)
+                    )
+                {
+                    app.media.clear_all_encoded();
+                    app.needs_terminal_clear = true;
+                } else if app.media.is_enabled() && matches!(app.active_screen(), Screen::Detail(_))
+                {
+                    app.media.clear_inline_protocols();
+                }
+            }
             let mut effects = maybe_fetch_preview(app);
             effects.extend(plan_visible_media_effects(app));
             effects
@@ -3653,6 +3862,18 @@ fn apply_action(app: &mut App, action: Action) -> Vec<Effect> {
         Action::FilterStatus => {
             return app.open_status_picker(None);
         }
+        Action::PanelWider => {
+            return app.apply_panel_op(PanelOp::Adjust(PANEL_SPLIT_STEP as i16));
+        }
+        Action::PanelNarrower => {
+            return app.apply_panel_op(PanelOp::Adjust(-(PANEL_SPLIT_STEP as i16)));
+        }
+        Action::PanelReset => {
+            return app.apply_panel_op(PanelOp::Reset);
+        }
+        Action::PanelToggle => {
+            return app.apply_panel_op(PanelOp::Toggle);
+        }
         _ => {}
     }
 
@@ -3968,7 +4189,8 @@ fn first_visible_inline_image_id(detail: &DetailState, app: &App) -> Option<Stri
     let theme = app.theme();
     match detail.tab {
         DetailTab::Overview => {
-            let (inner_w, inner_h) = overview_pane_inner_size(app.terminal_size);
+            let (inner_w, inner_h) =
+                overview_pane_inner_size_with_panels(app.terminal_size, &app.panels);
             let highlight = detail.change_highlight();
             let content = build_scrollable_overview(
                 issue,
@@ -4106,7 +4328,8 @@ pub fn plan_visible_media_effects(app: &mut App) -> Vec<Effect> {
         Screen::Detail(detail) => match detail.tab {
             DetailTab::Overview => {
                 if let Some(issue) = &detail.issue {
-                    let (inner_w, inner_h) = overview_pane_inner_size(app.terminal_size);
+                    let (inner_w, inner_h) =
+                        overview_pane_inner_size_with_panels(app.terminal_size, &app.panels);
                     let highlight = detail.change_highlight();
                     let content = build_scrollable_overview(
                         issue,
@@ -4364,7 +4587,7 @@ fn maybe_fetch_preview(app: &mut App) -> Vec<Effect> {
     if !matches!(app.active_screen(), Screen::List) {
         return Vec::new();
     }
-    if app.terminal_size.0 < app.config.ui.preview_min_width {
+    if !app.is_list_preview_visible(app.terminal_size.0) {
         return Vec::new();
     }
     let Some(key) = app.list.selected_issue().map(|i| i.key.clone()) else {

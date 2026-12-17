@@ -61,9 +61,9 @@ pub fn render_list(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) 
     }
     render_fuzzy_box(frame, chunks[5], app, theme);
 
-    if area.width >= app.config.ui.preview_min_width {
-        let panes = Layout::horizontal([Constraint::Percentage(58), Constraint::Percentage(42)])
-            .split(chunks[6]);
+    if let Some((left_w, _right_w)) = app.list_split_widths(chunks[6].width) {
+        let panes =
+            Layout::horizontal([Constraint::Length(left_w), Constraint::Min(0)]).split(chunks[6]);
         render_issue_table(frame, panes[0], app, theme);
         render_preview(frame, panes[1], app, theme);
     } else {
@@ -539,40 +539,65 @@ fn render_issue_table(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Them
     }
 
     let width = table_area.width as usize;
+    let show_type = width >= 72;
+    let show_pri = width >= 76;
+    let show_status = width >= 46;
+    let show_updated = width >= 54;
     let show_assignee = width >= 106;
     let show_media = width >= 124;
 
     // Column widths in cells.
     let sel_w = 2_usize;
     let key_w = 11_usize;
-    let type_w = 8_usize;
-    let status_w = 18_usize;
-    let pri_w = 7_usize;
+    let type_w = if show_type { 8_usize } else { 0 };
+    let status_w = if !show_status {
+        0
+    } else if width >= 76 {
+        18_usize
+    } else {
+        12_usize
+    };
+    let pri_w = if show_pri { 7_usize } else { 0 };
     let assignee_w = if show_assignee { 10_usize } else { 0 };
     let media_w = if show_media { 12_usize } else { 0 };
-    let updated_w = 8_usize;
+    let updated_w = if show_updated { 8_usize } else { 0 };
 
-    let col_count = 7 + usize::from(show_assignee) + usize::from(show_media);
+    let col_count = 3
+        + usize::from(show_type)
+        + usize::from(show_status)
+        + usize::from(show_pri)
+        + usize::from(show_assignee)
+        + usize::from(show_media)
+        + usize::from(show_updated);
     let fixed_sum =
         sel_w + key_w + type_w + status_w + pri_w + assignee_w + media_w + updated_w + col_count;
-    let summary_w = width.saturating_sub(fixed_sum).max(16);
+    let summary_w = width
+        .saturating_sub(fixed_sum)
+        .max(if width >= 76 { 16 } else { 8 });
 
     let mut header_cells = vec![
         Cell::from("  "),
         Cell::from(Span::styled("KEY", theme.table_header)),
-        Cell::from(Span::styled("TYPE", theme.table_header)),
-        Cell::from(Span::styled("STATUS", theme.table_header)),
-        Cell::from(Span::styled("PRI", theme.table_header)),
-        Cell::from(Span::styled("SUMMARY", theme.table_header)),
     ];
     let mut constraints = vec![
         Constraint::Length(sel_w as u16),
         Constraint::Length(key_w as u16),
-        Constraint::Length(type_w as u16),
-        Constraint::Length(status_w as u16),
-        Constraint::Length(pri_w as u16),
-        Constraint::Min(summary_w as u16),
     ];
+
+    if show_type {
+        header_cells.push(Cell::from(Span::styled("TYPE", theme.table_header)));
+        constraints.push(Constraint::Length(type_w as u16));
+    }
+    if show_status {
+        header_cells.push(Cell::from(Span::styled("STATUS", theme.table_header)));
+        constraints.push(Constraint::Length(status_w as u16));
+    }
+    if show_pri {
+        header_cells.push(Cell::from(Span::styled("PRI", theme.table_header)));
+        constraints.push(Constraint::Length(pri_w as u16));
+    }
+    header_cells.push(Cell::from(Span::styled("SUMMARY", theme.table_header)));
+    constraints.push(Constraint::Min(summary_w as u16));
 
     if show_assignee {
         header_cells.push(Cell::from(Span::styled("ASSIGNEE", theme.table_header)));
@@ -582,8 +607,10 @@ fn render_issue_table(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Them
         header_cells.push(Cell::from(Span::styled("MEDIA", theme.table_header)));
         constraints.push(Constraint::Length(media_w as u16));
     }
-    header_cells.push(Cell::from(Span::styled("UPDATED", theme.table_header)));
-    constraints.push(Constraint::Length(updated_w as u16));
+    if show_updated {
+        header_cells.push(Cell::from(Span::styled("UPDATED", theme.table_header)));
+        constraints.push(Constraint::Length(updated_w as u16));
+    }
 
     // Compute visible row slice keeping `app.list.selected` inside viewport.
     let available_rows = (table_area.height as usize).saturating_sub(2).max(1);
@@ -599,8 +626,13 @@ fn render_issue_table(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Them
 
     let cols = TableColumns {
         summary_w,
+        status_w,
+        show_type,
+        show_status,
+        show_pri,
         show_assignee,
         show_media,
+        show_updated,
     };
 
     let rows = (scroll_start..scroll_end).filter_map(|vis_idx| {
@@ -630,8 +662,13 @@ fn render_issue_table(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Them
 #[derive(Debug, Clone, Copy)]
 struct TableColumns {
     summary_w: usize,
+    status_w: usize,
+    show_type: bool,
+    show_status: bool,
+    show_pri: bool,
     show_assignee: bool,
     show_media: bool,
+    show_updated: bool,
 }
 
 fn build_issue_row<'a>(
@@ -651,12 +688,7 @@ fn build_issue_row<'a>(
         (false, true) => Cell::from(Span::styled(" ●", theme.changed)),
         (false, false) => Cell::from("  "),
     };
-    let type_glyph = issue_type_glyph(&issue.issue_type);
-    let type_label = fit_to_width(&format!("{type_glyph} {}", issue.issue_type), 8);
-    let status_label = fit_to_width(&issue.status, 18);
-    let pri_label = fit_to_width(&format_priority(issue.priority.as_deref()), 7);
     let summary_label = truncate_to_width(&issue.summary, cols.summary_w);
-    let updated_label = format_relative_time(issue.updated.as_deref(), now_unix_secs);
 
     let mut cells = vec![
         marker_cell,
@@ -668,27 +700,39 @@ fn build_issue_row<'a>(
                 theme.text.add_modifier(Modifier::BOLD)
             },
         )),
-        Cell::from(Span::styled(
+    ];
+
+    if cols.show_type {
+        let type_glyph = issue_type_glyph(&issue.issue_type);
+        let type_label = fit_to_width(&format!("{type_glyph} {}", issue.issue_type), 8);
+        cells.push(Cell::from(Span::styled(
             type_label,
             theme.issue_type_style(&issue.issue_type),
-        )),
-        Cell::from(Span::styled(
+        )));
+    }
+    if cols.show_status {
+        let status_label = fit_to_width(&issue.status, cols.status_w);
+        cells.push(Cell::from(Span::styled(
             status_label,
             theme.status_badge(issue.status_category),
-        )),
-        Cell::from(Span::styled(
+        )));
+    }
+    if cols.show_pri {
+        let pri_label = fit_to_width(&format_priority(issue.priority.as_deref()), 7);
+        cells.push(Cell::from(Span::styled(
             pri_label,
             theme.priority_style(issue.priority.as_deref()),
-        )),
-        Cell::from(Span::styled(
-            summary_label,
-            if selected {
-                theme.selected_row
-            } else {
-                theme.text
-            },
-        )),
-    ];
+        )));
+    }
+
+    cells.push(Cell::from(Span::styled(
+        summary_label,
+        if selected {
+            theme.selected_row
+        } else {
+            theme.text
+        },
+    )));
 
     if cols.show_assignee {
         let assignee = issue
@@ -710,10 +754,13 @@ fn build_issue_row<'a>(
         )));
     }
 
-    cells.push(Cell::from(Span::styled(
-        format!("{updated_label:>5}"),
-        if changed { theme.changed } else { theme.muted },
-    )));
+    if cols.show_updated {
+        let updated_label = format_relative_time(issue.updated.as_deref(), now_unix_secs);
+        cells.push(Cell::from(Span::styled(
+            format!("{updated_label:>5}"),
+            if changed { theme.changed } else { theme.muted },
+        )));
+    }
 
     let row = Row::new(cells).height(1);
     if selected {

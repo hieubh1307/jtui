@@ -20,7 +20,7 @@ pub use crate::cache::changes::{
 pub use crate::cache::migrations::{
     SCHEMA_VERSION, current_schema_version, run_migrations, run_migrations_up_to,
 };
-use crate::config::SavedFilter;
+use crate::config::{MAX_PANEL_SPLIT, MIN_PANEL_SPLIT, SavedFilter};
 use crate::domain::{Comment, DeploymentType, Issue, User};
 use crate::media::site_hash;
 
@@ -102,6 +102,19 @@ pub struct CachedComments {
     pub cached_at: i64,
 }
 
+/// Persisted per-profile panel split ratios and visibility overrides stored in SQLite (`panel_layout`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PersistedPanelLayout {
+    /// Persisted List left-panel percentage (`30..=85`), or `None` to use `[ui].list_split`.
+    pub list_split: Option<u16>,
+    /// Persisted Detail Overview left-panel percentage (`30..=85`), or `None` to use `[ui].detail_split`.
+    pub detail_split: Option<u16>,
+    /// Persisted List preview visibility override (`None` = auto, `Some(true)` = shown, `Some(false)` = hidden).
+    pub list_visible: Option<bool>,
+    /// Persisted Detail Overview right-sidebar visibility override (`None` = auto, `Some(true)` = shown, `Some(false)` = hidden).
+    pub detail_visible: Option<bool>,
+}
+
 /// Bundle of cached profile data hydrated synchronously on startup for instant UI rendering.
 #[derive(Debug, Clone, Default)]
 pub struct CacheHydration {
@@ -121,6 +134,8 @@ pub struct CacheHydration {
     pub comments_by_issue: HashMap<String, CachedComments>,
     /// Per-issue last-seen records for change-since-last-seen dots and highlights.
     pub last_seen: HashMap<String, LastSeenRecord>,
+    /// Persisted panel split ratios and right-panel visibility overrides, if previously saved.
+    pub panel_layout: Option<PersistedPanelLayout>,
 }
 
 /// Thread-safe per-profile SQLite cache backed by `rusqlite` (bundled SQLite).
@@ -530,6 +545,46 @@ impl CacheStore {
         list_all_last_seen_conn(&conn)
     }
 
+    /// Persists panel split ratios and visibility overrides for this profile.
+    pub fn save_panel_layout(
+        &self,
+        layout: &PersistedPanelLayout,
+        now_unix_secs: i64,
+    ) -> Result<(), CacheError> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            r#"
+            INSERT INTO panel_layout (
+                id, list_split, detail_split, list_visible, detail_visible, updated_at
+            ) VALUES (1, ?1, ?2, ?3, ?4, ?5)
+            ON CONFLICT(id) DO UPDATE SET
+                list_split = excluded.list_split,
+                detail_split = excluded.detail_split,
+                list_visible = excluded.list_visible,
+                detail_visible = excluded.detail_visible,
+                updated_at = excluded.updated_at
+            "#,
+            params![
+                layout
+                    .list_split
+                    .map(|v| i64::from(v.clamp(MIN_PANEL_SPLIT, MAX_PANEL_SPLIT))),
+                layout
+                    .detail_split
+                    .map(|v| i64::from(v.clamp(MIN_PANEL_SPLIT, MAX_PANEL_SPLIT))),
+                layout.list_visible.map(i64::from),
+                layout.detail_visible.map(i64::from),
+                now_unix_secs,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Loads previously persisted panel split ratios and visibility overrides, if any.
+    pub fn load_panel_layout(&self) -> Result<Option<PersistedPanelLayout>, CacheError> {
+        let conn = self.lock_conn()?;
+        load_panel_layout_conn(&conn)
+    }
+
     /// Loads all startup hydration data for `filters` and `active_jql` in a single pass.
     pub fn load_hydration(
         &self,
@@ -545,6 +600,7 @@ impl CacheStore {
         let last_synced_at =
             get_meta_conn(&conn, META_LAST_SYNCED_AT)?.and_then(|raw| raw.parse::<i64>().ok());
         let last_seen = list_all_last_seen_conn(&conn)?;
+        let panel_layout = load_panel_layout_conn(&conn)?;
 
         let mut filter_searches = HashMap::new();
         for filter in filters {
@@ -607,6 +663,7 @@ impl CacheStore {
             full_issues,
             comments_by_issue,
             last_seen,
+            panel_layout,
         })
     }
 
@@ -987,6 +1044,45 @@ fn get_comments_conn(
         comments,
         total,
         cached_at,
+    }))
+}
+
+fn load_panel_layout_conn(conn: &Connection) -> Result<Option<PersistedPanelLayout>, CacheError> {
+    let row = conn
+        .query_row(
+            r#"
+            SELECT list_split, detail_split, list_visible, detail_visible
+            FROM panel_layout
+            WHERE id = 1
+            "#,
+            [],
+            |row| {
+                Ok((
+                    row.get::<_, Option<i64>>(0)?,
+                    row.get::<_, Option<i64>>(1)?,
+                    row.get::<_, Option<i64>>(2)?,
+                    row.get::<_, Option<i64>>(3)?,
+                ))
+            },
+        )
+        .optional()?;
+
+    let Some((list_split, detail_split, list_visible, detail_visible)) = row else {
+        return Ok(None);
+    };
+
+    let clamp_opt_split = |raw: Option<i64>| -> Option<u16> {
+        raw.map(|v| {
+            let clamped = v.clamp(i64::from(MIN_PANEL_SPLIT), i64::from(MAX_PANEL_SPLIT));
+            clamped as u16
+        })
+    };
+
+    Ok(Some(PersistedPanelLayout {
+        list_split: clamp_opt_split(list_split),
+        detail_split: clamp_opt_split(detail_split),
+        list_visible: list_visible.map(|v| v != 0),
+        detail_visible: detail_visible.map(|v| v != 0),
     }))
 }
 

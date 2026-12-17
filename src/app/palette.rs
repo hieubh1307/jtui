@@ -46,6 +46,17 @@ pub enum StatusFilterCmd {
     Clear,
 }
 
+/// Subcommand parsed from `:panels <left %>|reset|toggle`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PanelsCmd {
+    /// Set the left panel width percentage (clamped to valid bounds).
+    SetRatio(u16),
+    /// Reset the active screen's panel ratio to the configured default.
+    Reset,
+    /// Hide or show the right panel on the active screen.
+    Toggle,
+}
+
 /// Parsed command executed by the command palette.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PaletteCommand {
@@ -89,6 +100,8 @@ pub enum PaletteCommand {
     Upload(Option<String>),
     /// Switch UI theme (`theme dark|light|toggle`).
     SetTheme(ThemeChoice),
+    /// Resize, reset, or toggle split panels (`panels <left %>|reset|toggle`).
+    Panels(PanelsCmd),
     /// Open Kanban board view (`board`, `board pick`, or `board <id|query>`).
     Board(Option<String>),
     /// Refresh the active screen (`refresh`).
@@ -504,6 +517,29 @@ impl PaletteOverlay {
             },
             PaletteEntry {
                 kind: PaletteEntryKind::Action,
+                label: ":panels".to_string(),
+                description: "Resize or toggle split panels (:panels <left %> | reset | toggle)"
+                    .to_string(),
+                shortcut: format!(
+                    "{}/{}/{}",
+                    app.keymap
+                        .key_for(KeyContext::List, Action::PanelNarrower)
+                        .unwrap_or_else(|| "<".to_string()),
+                    app.keymap
+                        .key_for(KeyContext::List, Action::PanelWider)
+                        .unwrap_or_else(|| ">".to_string()),
+                    app.keymap
+                        .key_for(KeyContext::List, Action::PanelToggle)
+                        .unwrap_or_else(|| "z".to_string()),
+                ),
+                status_category: None,
+                search_aliases: "panel split width resize preview sidebar hide show reset toggle"
+                    .to_string(),
+                autocomplete: "panels ".to_string(),
+                direct_command: Some(PaletteCommand::Panels(PanelsCmd::Toggle)),
+            },
+            PaletteEntry {
+                kind: PaletteEntryKind::Action,
                 label: ":refresh".to_string(),
                 description: "Reload active list or issue from Jira".to_string(),
                 shortcut: app
@@ -804,6 +840,7 @@ pub fn parse_palette_command(raw: &str) -> Result<Option<PaletteCommand>, String
                 "Unknown theme \"{other}\" (expected `theme dark`, `theme light`, or `theme toggle`)"
             )),
         },
+        "panels" | "panel" | "split" => parse_panels_command(rest).map(Some),
         "board" | "kanban" => Ok(Some(PaletteCommand::Board(non_empty_rest))),
         "boards" => Ok(Some(PaletteCommand::Board(Some("pick".to_string())))),
         "refresh" | "reload" | "r" => Ok(Some(PaletteCommand::Refresh)),
@@ -815,6 +852,26 @@ pub fn parse_palette_command(raw: &str) -> Result<Option<PaletteCommand>, String
         _ => Err(format!(
             "Unknown command \"{cleaned}\". Try: open <KEY>, move <status>, edit <field>, assign me, priority, label, jql <query>"
         )),
+    }
+}
+
+fn parse_panels_command(rest: &str) -> Result<PaletteCommand, String> {
+    let trimmed = rest.trim();
+    match trimmed.to_ascii_lowercase().as_str() {
+        "" | "toggle" => Ok(PaletteCommand::Panels(PanelsCmd::Toggle)),
+        "reset" | "default" => Ok(PaletteCommand::Panels(PanelsCmd::Reset)),
+        _ => {
+            let numeric = trimmed.trim_end_matches('%').trim();
+            if let Ok(pct) = numeric.parse::<u16>()
+                && pct <= 100
+            {
+                Ok(PaletteCommand::Panels(PanelsCmd::SetRatio(pct)))
+            } else {
+                Err(format!(
+                    "Invalid panels argument \"{trimmed}\" (expected `panels <30-85>`, `panels reset`, or `panels toggle`)"
+                ))
+            }
+        }
     }
 }
 
@@ -924,6 +981,33 @@ mod tests {
             parse_palette_command("theme light"),
             Ok(Some(PaletteCommand::SetTheme(ThemeChoice::Light)))
         );
+        assert_eq!(
+            parse_palette_command("panels 70"),
+            Ok(Some(PaletteCommand::Panels(PanelsCmd::SetRatio(70))))
+        );
+        assert_eq!(
+            parse_palette_command(":panels 65%"),
+            Ok(Some(PaletteCommand::Panels(PanelsCmd::SetRatio(65))))
+        );
+        assert_eq!(
+            parse_palette_command("panels reset"),
+            Ok(Some(PaletteCommand::Panels(PanelsCmd::Reset)))
+        );
+        assert_eq!(
+            parse_palette_command("panels toggle"),
+            Ok(Some(PaletteCommand::Panels(PanelsCmd::Toggle)))
+        );
+        assert_eq!(
+            parse_palette_command("panels"),
+            Ok(Some(PaletteCommand::Panels(PanelsCmd::Toggle)))
+        );
+        assert_eq!(
+            parse_palette_command("split 45"),
+            Ok(Some(PaletteCommand::Panels(PanelsCmd::SetRatio(45))))
+        );
+        assert!(parse_palette_command("panels foo").is_err());
+        assert!(parse_palette_command("panels -5").is_err());
+        assert!(parse_palette_command("panels 150").is_err());
         assert_eq!(
             parse_palette_command("board"),
             Ok(Some(PaletteCommand::Board(None)))

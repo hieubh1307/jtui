@@ -1,0 +1,36 @@
+---
+source: tests/resizable_panels.rs
+expression: "render_to_string(&detail_wide, width, 32)"
+---
+  JIRA   ▸ PROJ ▸ Current sprint ▸ PROJ-1042              :cmd  Ctrl+P palette  │  @minh  │  ? help
+  ● 1 Overview    2 Comments (3)    3 Attachments (3)    4 Links & Subtasks (4)
+────────────────────────────────────────────────────────────────────────────────────────────────────
+╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ ● PROJ-1042  Sửa lỗi hiển thị danh sách khi tên dài có dấu                           In Progress │
+│ Type: Bug    Priority: ▲ High    Assignee: Minh Pham (@minh)    Reporter: Alice Nguyen (@alice) …│
+│ Components: frontend, ui-table   │   Epic/Parent: ◈ PROJ-980 · UX Polish Q4   │   Updated: 12m a…│
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ Description & Activity ──────────────── j/k scroll (1/46) · i images ╮╭ Attachments (3) ── 3 tab ╮
+│ ## Root Cause & Repro 🐛                                              ││ ▸ 1. screenshot.png      │
+│                                                                      ││     IMG · 248 KB · Ali…  │
+│ Long Vietnamese titles like Khách sạn Sài Gòn — Đà Nẵng with         ││   2. mobile-overflow.p…  │
+│ diacritics break `flex-shrink: 0` column bounds. Target milestone:   ││     IMG · 192 KB · Lan…  │
+│ 2025-12-18 [BLOCKER]                                                 ││   3. api-trace.har       │
+│                                                                      ││     application/json ·…  │
+│ • Confirmed on Chrome 131 (1280x720) & Mobile Safari 18 (390px)      ││                          │
+│   1. Open booking table with Tiếng Việt có dấu                       ││ Press i to open full-s…  │
+│   2. Resize viewport to 390px — action buttons clip off-screen       ││                          │
+│ • Spec: UI Table Grid Guidelines                                     │╰──────────────────────────╯
+│   (https://docs.example.internal/ui/table-grid) — cc @alice @lan     │╭ Links (4) ──────── 4 tab ╮
+│                                                                      ││ Parent   PROJ-980  In Pro│
+│ │ css                                                                ││   UX Polish Q4           │
+│ │ .cell-title { min-width: 0; overflow: hidden; text-overflow: ellip ││ ·······················  │
+│ │ sis; }                                                             ││ Subtask  PROJ-1043  Done │
+│ │ .cell-meta  { flex-shrink: 0; white-space: nowrap; }               ││   Thêm unit test cho U…  │
+│                                                                      ││ ·······················  │
+│ Browser   │ Viewpor │ Result │ Notes                                 ││ Subtask  PROJ-1044  In Pr│
+│           │ t       │        │                                       ││   Verify table layout …  │
+│ ──────────┼─────────┼────────┼────────────────────────────────────── ││ ·······················  │
+│ Chrome    │ 1280x72 │ Overla │ Khách sạn Hương Sen pushes Guest col  ││ Blocks   PROJ-1045  Ready│
+╰──────────────────────────────────────────────────────────────────────╯╰──────────────────────────╯
+ 1-4/Tab tabs  j/k scroll  i images  t transition  c comment  e edit      [PAGE: DETAIL · OVERVIEW]
