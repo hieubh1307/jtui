@@ -288,6 +288,18 @@ impl ProfileConfig {
     }
 }
 
+/// Builds the JQL query for issues assigned to the current user across every status.
+#[must_use]
+pub fn mine_all_statuses_jql(default_project: Option<&str>) -> String {
+    let project_prefix = default_project
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(|p| format!("project = {p} AND "))
+        .unwrap_or_default();
+
+    format!("{project_prefix}assignee = currentUser() ORDER BY updated DESC")
+}
+
 /// Builds default saved filters when a profile defines none.
 #[must_use]
 pub fn default_filters(default_project: Option<&str>) -> Vec<SavedFilter> {
@@ -318,6 +330,10 @@ pub fn default_filters(default_project: Option<&str>) -> Vec<SavedFilter> {
                     default_project.unwrap_or_default().trim()
                 )
             },
+        },
+        SavedFilter {
+            name: "All my issues".to_string(),
+            jql: mine_all_statuses_jql(default_project),
         },
     ]
 }
@@ -601,7 +617,50 @@ token_env = "TEST_PAT_VAR"
         assert_eq!(profile.auth, AuthMode::Auto);
         assert_eq!(profile.board_id, None);
         assert_eq!(profile.deployment, DeploymentMode::Auto);
-        assert_eq!(profile.effective_filters().len(), 3);
+        let filters = profile.effective_filters();
+        assert_eq!(filters.len(), 4);
+        assert_eq!(filters[0].name, "My issues");
+        assert_eq!(filters[1].name, "In progress");
+        assert_eq!(filters[2].name, "Recently updated");
+        assert_eq!(filters[3].name, "All my issues");
+        assert_eq!(
+            filters[3].jql,
+            "assignee = currentUser() ORDER BY updated DESC"
+        );
+    }
+
+    #[test]
+    fn builds_mine_all_statuses_jql_and_default_filters_with_and_without_project() {
+        assert_eq!(
+            mine_all_statuses_jql(None),
+            "assignee = currentUser() ORDER BY updated DESC"
+        );
+        assert_eq!(
+            mine_all_statuses_jql(Some("   ")),
+            "assignee = currentUser() ORDER BY updated DESC"
+        );
+        assert_eq!(
+            mine_all_statuses_jql(Some("PROJ")),
+            "project = PROJ AND assignee = currentUser() ORDER BY updated DESC"
+        );
+        assert_eq!(
+            mine_all_statuses_jql(Some("  PROJ  ")),
+            "project = PROJ AND assignee = currentUser() ORDER BY updated DESC"
+        );
+
+        let with_proj = default_filters(Some("PROJ"));
+        assert_eq!(with_proj.len(), 4);
+        assert_eq!(with_proj[0].name, "My issues");
+        assert_eq!(with_proj[1].name, "In progress");
+        assert_eq!(with_proj[2].name, "Recently updated");
+        assert_eq!(with_proj[3].name, "All my issues");
+        assert_eq!(
+            with_proj[3].jql,
+            "project = PROJ AND assignee = currentUser() ORDER BY updated DESC"
+        );
+        let lower = with_proj[3].jql.to_ascii_lowercase();
+        assert!(!lower.contains("resolution"));
+        assert!(!lower.contains("status"));
     }
 
     #[test]

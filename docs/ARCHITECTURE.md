@@ -58,7 +58,7 @@ crossterm EventStream ──Event──▶ update(&mut App, Msg) ──Vec<Effec
 
 The root screen is always `Screen::List`. Pushing onto the stack updates the top breadcrumb; `Esc` pops the topmost screen (or clears active fuzzy filter on `List`); `q` quits from `List` and pops on child screens.
 
-- **`Screen::List`**: Numbered saved JQL filter pills (`1`–`9`) with cached/live counts, inline JQL bar (`J`), local fuzzy filter (`/`, `nucleo-matcher`), lazy scroll-to-end pagination, status category badges, "changed since last seen" `●` indicators, and a responsive live Preview pane when terminal width ≥ `config.ui.preview_min_width` (default `160`).
+- **`Screen::List`**: Numbered saved JQL filter pills (`1`–`9`) with cached/live counts, built-in `m` (`:mine`) toggle for `"Mine · all statuses"` (every issue assigned to the current user regardless of status, restoring the prior saved filter or custom JQL on toggle-off), inline JQL bar (`J`), local fuzzy filter (`/`, `nucleo-matcher`), lazy scroll-to-end pagination, status category badges, "changed since last seen" `●` indicators, and a responsive live Preview pane when terminal width ≥ `config.ui.preview_min_width` (default `160`).
 - **`Screen::Detail(Box<DetailState>)`**: Stacked issue detail view with four tabs:
   1. `Overview` — metadata header card (with status-change / new-comment badges), scrollable rich-text description + recent comments, plus Attachments and Subtasks/Links sidebars when wide (≥ 115 cols).
   2. `Comments` — paginated comments timeline with `NEW` unread badges, lazy inline images, and own-comment edit/delete (`e`/`d`).
@@ -92,7 +92,7 @@ Overlays render above the topmost screen and capture input until dismissed or su
 - **Command Palette (`src/app/palette.rs`, `src/ui/palette.rs`)**:
   - Accessible from all screens via `:` or `Ctrl+P`.
   - Fuzzy-searches both context-aware commands (`MATCHING ACTIONS`) and up to 20 recently viewed/loaded issues (`RECENT ISSUES`) via `nucleo-matcher`, with `Tab` prefix autocomplete.
-  - Parses explicit commands (leading `:` optional): `open <KEY>` (or bare `PROJ-123`), `move <status>` / `transition`, `edit [field]`, `assign [me|none|<user>]`, `priority [value]`, `label [tag]`, `new [type|template]`, `subtask [template]`, `comment`, `upload [path]`, `jql [query]`, `filter <name|number>`, `browser`, `copy key`, `copy url`, `image`, `board [id|pick|query]` / `boards`, `theme dark|light|toggle`, `refresh`, `help`, `quit`.
+  - Parses explicit commands (leading `:` optional): `open <KEY>` (or bare `PROJ-123`), `move <status>` / `transition`, `edit [field]`, `assign [me|none|<user>]`, `priority [value]`, `label [tag]`, `new [type|template]`, `subtask [template]`, `comment`, `upload [path]`, `jql [query]`, `filter <name|number>`, `mine`, `browser`, `copy key`, `copy url`, `image`, `board [id|pick|query]` / `boards`, `theme dark|light|toggle`, `refresh`, `help`, `quit`.
 
 ---
 
@@ -281,7 +281,7 @@ theme = "dark"                                 # dark | light
   - `comments` + `comment_meta`: ordered per-issue comments and total counts.
   - `last_seen`: per-issue `seen_at`, `last_updated`, `last_status`, `last_comment_count`, `seen_comment_ids_json`.
   - Forward migrations run automatically via `PRAGMA user_version` (`v0 → v1 → v2`); opening a database with a newer schema version returns `CacheError::UnsupportedSchemaVersion`.
-- **Offline-first startup & refresh**: `main.rs` hydrates `App` synchronously from SQLite before drawing frame 1 (active filter rows, saved filter counts, `current_user`, up to 500 cached full issues, comments, and `last_seen`), then refreshes in the background. On connectivity errors (`BackendError::is_network_error()`), `ui::view` displays a top `OFFLINE` banner while allowing cached browsing and filter switching.
+- **Offline-first startup & refresh**: `main.rs` hydrates `App` synchronously from SQLite before drawing frame 1 (active filter rows, saved filter counts plus the built-in `"Mine · all statuses"` query, `current_user`, up to 500 cached full issues, comments, and `last_seen`), then refreshes in the background. On connectivity errors (`BackendError::is_network_error()`), `ui::view` displays a top `OFFLINE` banner while allowing cached browsing and filter switching.
 - **Change highlights (`src/cache/changes.rs`)**: Compares current issue timestamps (timezone-aware), status, and comment IDs against `last_seen`. Unread changes show `●` dots on List and status-transition banners + `NEW` comment badges on Detail; opening an issue snapshots `previous_seen` for the session while updating `last_seen` so returning to List clears the dot.
 
 ---

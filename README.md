@@ -7,7 +7,7 @@ A fast, standalone terminal UI client for **Jira Cloud** and **Jira Data Center 
 ## Features
 
 - **Jira Cloud & Data Center / Server**: Automatic deployment detection via `/rest/api/2/serverInfo`, REST v3 + ADF on Cloud, REST v2 + Jira wiki markup on Data Center / Server, Basic (`email:token` / `user:pass`) and Bearer PAT authentication, and automatic `429 Retry-After` / `503` backoff.
-- **Issue List & Responsive Preview**: Numbered saved JQL filters (`1`–`9`), inline JQL editing (`J`), instant local fuzzy filtering (`/`, Unicode/diacritic-aware via `nucleo-matcher`), lazy scroll-to-end pagination, status category badges, and an automatic live preview split when terminal width ≥ `preview_min_width` (default `160` cols).
+- **Issue List & Responsive Preview**: Numbered saved JQL filters (`1`–`9`), built-in `m` (`:mine`) quick toggle for all issues assigned to you across every status (including Done/resolved), inline JQL editing (`J`), instant local fuzzy filtering (`/`, Unicode/diacritic-aware via `nucleo-matcher`), lazy scroll-to-end pagination, status category badges, and an automatic live preview split when terminal width ≥ `preview_min_width` (default `160` cols).
 - **Stacked Issue Detail Views**: Breadcrumb navigation stack (`Enter` pushes linked issues/subtasks, `Esc` pops back), tabs for **Overview**, **Comments**, **Attachments**, and **Links & Subtasks**, rich-text rendering (headings, lists, task lists, code blocks, callout panels, quotes, tables, mentions, links, status pills), browser launch (`o`), and clipboard copy (`y` / `Y`).
 - **Inline Images, Uploads & Full-Screen Viewer**: Auto-detected terminal graphics protocols (Kitty, iTerm2, Sixel, or Unicode half-blocks fallback), lazy inline images in descriptions and comments, Attachments tab thumbnails, local file uploads (`u` / `:upload`) with path completion and progress toasts, full-screen gallery viewer with zoom (`+`/`-`/`z`), OS open (`o`), Save to Downloads (`s`), and an LRU disk cache.
 - **Workflow Transitions, Field Editing & Issue Creation**: Fuzzy transition picker (`t` or `:move <status>`) and `editmeta`/`createmeta`-driven forms for editing fields (`e`, `a` assign, `p` priority, `l` labels) and creating issues or sub-tasks (`n` / `N` with reusable `[[profiles.<name>.templates]]`), supporting single/multi-select, tags, text, textarea, number, date/datetime, debounced assignable-user pickers, and per-field server validation errors.
@@ -136,6 +136,10 @@ jql = "project = PROJ AND statusCategory = \"In Progress\" ORDER BY updated DESC
 name = "Recently updated"
 jql = "project = PROJ ORDER BY updated DESC"
 
+[[profiles.cloud.filters]]
+name = "All my issues"
+jql = "project = PROJ AND assignee = currentUser() ORDER BY updated DESC"
+
 # Jira Data Center / Server profile (REST v2 + wiki markup, Bearer PAT)
 [profiles.dc]
 base_url = "https://jira.example.internal"
@@ -175,6 +179,7 @@ Footer hints and the `?` help overlay are generated directly from the active key
 | List | `g` / `G`, `Home` / `End` | Jump to top / bottom |
 | List | `Enter` | Open selected issue Detail screen |
 | List | `1`–`9` | Switch saved JQL filter |
+| List | `m` | Toggle built-in "Mine · all statuses" quick filter (assigned to you, every status; press again to restore previous filter/JQL) |
 | List | `/` | Quick local fuzzy filter (`Enter` apply, `Esc` clear) |
 | List | `J` | Edit custom JQL bar (`Enter` run, `Ctrl+U` clear, `Esc` cancel) |
 | List | `t` | Open workflow transition modal |
@@ -242,6 +247,7 @@ Supported palette commands (leading `:` optional):
 - `comment` — open Markdown comment composer
 - `jql [query]` — run an arbitrary JQL query from any page (or `jql` to edit in List)
 - `filter <name|number>` — switch saved JQL filter
+- `mine` — toggle built-in "Mine · all statuses" quick filter from any screen (shows all issues assigned to you across every status, including Done/resolved)
 - `browser` — open active issue in web browser
 - `copy key` / `copy url` — copy issue key or browse URL to clipboard
 - `image` — open full-screen Image Viewer

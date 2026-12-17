@@ -29,4 +29,4 @@ expression: offline_list_rendered
 │                                                                                                                                          │
 │  Row 1 of 3  │  ● Status: In Progress → In Review · +1 new comment  │  Epic: PROJ-980 · UX Polish Q4  │  Components: frontend  │  Press …│
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
- j/k navigate  Enter open detail  1-2 filters  / fuzzy  t transition  c comment  J JQL  r refresh  : palette  q quit      [PAGE: LIST]  1/3
+ j/k navigate  Enter open detail  1-2 filters  m mine  / fuzzy  t transition  c comment  J JQL  r refresh  : palette      [PAGE: LIST]  1/3

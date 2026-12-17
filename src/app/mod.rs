@@ -56,7 +56,7 @@ use crate::cache::{
     detect_detail_changes, is_issue_changed_since_seen, is_timestamp_newer,
     merge_summary_into_full, normalize_jql_key,
 };
-use crate::config::{Config, IssueTemplate, ProfileConfig, SavedFilter};
+use crate::config::{Config, IssueTemplate, ProfileConfig, SavedFilter, mine_all_statuses_jql};
 use crate::doc::compose::{compose_body, doc_to_markdown};
 use crate::domain::{
     Attachment, Board, BoardConfig, BoardPage, Comment, CommentPage, ComposedBody, DeploymentType,
@@ -140,6 +140,18 @@ pub struct OfflineState {
     pub last_synced_at: Option<i64>,
 }
 
+/// Display name for the built-in "assigned to me, every status" quick filter (`m` / `:mine`).
+pub const MINE_FILTER_NAME: &str = "Mine · all statuses";
+
+/// Filter or custom JQL active prior to toggling the built-in "Mine · all statuses" quick filter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreviousFilterState {
+    /// Previously active saved filter index, or `None` when a custom JQL query was active.
+    pub active_filter: Option<usize>,
+    /// Previously active JQL query string.
+    pub active_jql: String,
+}
+
 /// State backing the issue list screen.
 #[derive(Debug, Clone)]
 pub struct ListState {
@@ -149,6 +161,14 @@ pub struct ListState {
     pub active_filter: Option<usize>,
     /// Last known result counts per saved filter for pill badges.
     pub filter_counts: Vec<Option<usize>>,
+    /// JQL query executed when the built-in "Mine · all statuses" quick filter (`m`) is toggled on.
+    pub mine_filter_jql: String,
+    /// `true` while the built-in "Mine · all statuses" quick filter toggle is active.
+    pub mine_filter_active: bool,
+    /// Last known result count for the built-in "Mine · all statuses" quick filter.
+    pub mine_filter_count: Option<usize>,
+    /// Saved filter or custom JQL restored when toggling "Mine · all statuses" back off.
+    pub previous_before_mine: Option<PreviousFilterState>,
     /// Currently executed JQL query string.
     pub active_jql: String,
     /// Editable draft JQL buffer used while `input_mode == ListInputMode::JqlEdit`.
@@ -185,17 +205,31 @@ impl ListState {
     /// Initializes list state from a profile's effective saved filters.
     #[must_use]
     pub fn from_filters(filters: Vec<SavedFilter>) -> Self {
+        Self::from_filters_with_project(filters, None)
+    }
+
+    /// Initializes list state from saved filters and an optional profile `default_project`.
+    #[must_use]
+    pub fn from_filters_with_project(
+        filters: Vec<SavedFilter>,
+        default_project: Option<&str>,
+    ) -> Self {
         let active_filter = (!filters.is_empty()).then_some(0);
         let active_jql = filters
             .first()
             .map(|f| f.jql.clone())
             .unwrap_or_else(|| "ORDER BY updated DESC".to_string());
         let filter_counts = vec![None; filters.len()];
+        let mine_filter_jql = mine_all_statuses_jql(default_project);
 
         Self {
             filters,
             active_filter,
             filter_counts,
+            mine_filter_jql,
+            mine_filter_active: false,
+            mine_filter_count: None,
+            previous_before_mine: None,
             active_jql,
             jql_draft: String::new(),
             fuzzy_query: String::new(),
@@ -214,12 +248,16 @@ impl ListState {
         }
     }
 
-    /// Returns the active filter display name (or `"Custom JQL"` for ad-hoc queries).
+    /// Returns the active filter display name (or `"Mine · all statuses"` / `"Custom JQL"`).
     #[must_use]
     pub fn active_filter_name(&self) -> &str {
-        self.active_filter
-            .and_then(|idx| self.filters.get(idx))
-            .map_or("Custom JQL", |f| f.name.as_str())
+        if let Some(filter) = self.active_filter.and_then(|idx| self.filters.get(idx)) {
+            return filter.name.as_str();
+        }
+        if self.mine_filter_active {
+            return MINE_FILTER_NAME;
+        }
+        "Custom JQL"
     }
 
     /// Returns the currently selected issue, if any.
@@ -432,7 +470,10 @@ impl App {
             .clone()
             .unwrap_or_else(|| profile_name.clone());
         let base_url = profile.base_url.trim().trim_end_matches('/').to_string();
-        let list = ListState::from_filters(profile.effective_filters());
+        let list = ListState::from_filters_with_project(
+            profile.effective_filters(),
+            profile.default_project.as_deref(),
+        );
         let now_unix_secs = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
@@ -532,6 +573,14 @@ impl App {
                 }
             }
         }
+        let mine_norm = normalize_jql_key(&self.list.mine_filter_jql);
+        if let Some(cached) = self.cached_searches.get(&mine_norm) {
+            let count = cached
+                .total
+                .map(|t| t as usize)
+                .unwrap_or(cached.issues.len());
+            self.list.mine_filter_count = Some(count);
+        }
 
         if let Some(active) = hydration.active_search {
             self.apply_cached_search_result(&active);
@@ -552,6 +601,41 @@ impl App {
         true
     }
 
+    /// Toggles the built-in "Mine · all statuses" quick filter on or off, restoring the prior filter or custom JQL.
+    pub fn toggle_mine_filter(&mut self) -> Vec<Effect> {
+        if self.list.mine_filter_active {
+            self.list.mine_filter_active = false;
+            if let Some(prev) = self.list.previous_before_mine.take() {
+                self.list.active_jql = prev.active_jql;
+                self.list.active_filter = prev
+                    .active_filter
+                    .filter(|&idx| idx < self.list.filters.len());
+            } else if let Some(first) = self.list.filters.first() {
+                self.list.active_filter = Some(0);
+                self.list.active_jql = first.jql.clone();
+            } else {
+                self.list.active_filter = None;
+                self.list.active_jql = "ORDER BY updated DESC".to_string();
+            }
+        } else {
+            self.list.previous_before_mine = Some(PreviousFilterState {
+                active_filter: self.list.active_filter,
+                active_jql: self.list.active_jql.clone(),
+            });
+            self.list.mine_filter_active = true;
+            self.list.active_jql = self.list.mine_filter_jql.clone();
+            let target_norm = normalize_jql_key(&self.list.active_jql);
+            self.list.active_filter = self
+                .list
+                .filters
+                .iter()
+                .position(|f| normalize_jql_key(&f.jql) == target_norm);
+        }
+        self.list.fuzzy_query.clear();
+        self.apply_cached_search_for_active_jql();
+        vec![start_fresh_search(&mut self.list)]
+    }
+
     fn apply_cached_search_result(&mut self, cached: &CachedSearchResult) {
         self.list.issues = cached.issues.clone();
         self.list.total = cached.total;
@@ -569,6 +653,10 @@ impl App {
             && let Some(slot) = self.list.filter_counts.get_mut(idx)
         {
             *slot = Some(count);
+        }
+        if normalize_jql_key(&self.list.active_jql) == normalize_jql_key(&self.list.mine_filter_jql)
+        {
+            self.list.mine_filter_count = Some(count);
         }
         self.list.recompute_fuzzy();
     }
@@ -1500,6 +1588,8 @@ impl App {
             PaletteCommand::Jql(Some(query)) => {
                 self.screens.truncate(1);
                 self.list.input_mode = ListInputMode::Normal;
+                self.list.mine_filter_active = false;
+                self.list.previous_before_mine = None;
                 self.list.active_jql = query;
                 self.list.active_filter = self
                     .list
@@ -1526,6 +1616,8 @@ impl App {
                 };
                 self.screens.truncate(1);
                 self.list.input_mode = ListInputMode::Normal;
+                self.list.mine_filter_active = false;
+                self.list.previous_before_mine = None;
                 self.list.active_filter = Some(idx);
                 self.list.active_jql = self.list.filters[idx].jql.clone();
                 self.list.fuzzy_query.clear();
@@ -1547,6 +1639,11 @@ impl App {
                     level: ToastLevel::Info,
                 });
                 Vec::new()
+            }
+            PaletteCommand::ToggleMine => {
+                self.screens.truncate(1);
+                self.list.input_mode = ListInputMode::Normal;
+                self.toggle_mine_filter()
             }
             PaletteCommand::OpenBrowser => {
                 if let Some(key) = self.active_issue_key().map(ToString::to_string) {
@@ -2260,6 +2357,11 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Effect> {
                     {
                         *slot = Some(observed_count);
                     }
+                    if normalize_jql_key(&app.list.active_jql)
+                        == normalize_jql_key(&app.list.mine_filter_jql)
+                    {
+                        app.list.mine_filter_count = Some(observed_count);
+                    }
 
                     let norm_jql = normalize_jql_key(&app.list.active_jql);
                     app.cached_searches.insert(
@@ -2269,7 +2371,12 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Effect> {
                                 .list
                                 .active_filter
                                 .and_then(|idx| app.list.filters.get(idx))
-                                .map(|f| f.name.clone()),
+                                .map(|f| f.name.clone())
+                                .or_else(|| {
+                                    app.list
+                                        .mine_filter_active
+                                        .then(|| MINE_FILTER_NAME.to_string())
+                                }),
                             jql: app.list.active_jql.clone(),
                             issues: app.list.issues.clone(),
                             total: app.list.total,
@@ -2705,6 +2812,8 @@ fn handle_jql_input(app: &mut App, key: KeyEvent) -> Vec<Effect> {
             if trimmed.is_empty() {
                 return Vec::new();
             }
+            app.list.mine_filter_active = false;
+            app.list.previous_before_mine = None;
             app.list.active_jql = trimmed;
             app.list.active_filter = app
                 .list
@@ -2843,6 +2952,11 @@ fn apply_action(app: &mut App, action: Action) -> Vec<Effect> {
         Action::OpenBoard => {
             return app.open_board(None);
         }
+        Action::ToggleMine => {
+            app.screens.truncate(1);
+            app.list.input_mode = ListInputMode::Normal;
+            return app.toggle_mine_filter();
+        }
         _ => {}
     }
 
@@ -2897,6 +3011,8 @@ fn apply_list_action(app: &mut App, action: Action) -> Vec<Effect> {
         }
         Action::SelectFilter(idx) => {
             if let Some(filter) = app.list.filters.get(idx) {
+                app.list.mine_filter_active = false;
+                app.list.previous_before_mine = None;
                 app.list.active_filter = Some(idx);
                 app.list.active_jql = filter.jql.clone();
                 app.list.fuzzy_query.clear();

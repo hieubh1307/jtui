@@ -8,11 +8,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use clap::Parser;
 use color_eyre::eyre::{Context, Result};
 
-use jtui::app::App;
 use jtui::app::runtime::{init_logging, run_tui_with_cache};
+use jtui::app::{App, MINE_FILTER_NAME};
 use jtui::backend::connect_profile_with_cache;
 use jtui::cache::CacheStore;
-use jtui::config::{Config, default_config_path, run_first_run_setup};
+use jtui::config::{Config, SavedFilter, default_config_path, run_first_run_setup};
 
 /// Terminal UI client for Jira Cloud and Jira Data Center / Server.
 #[derive(Debug, Parser)]
@@ -117,7 +117,12 @@ async fn main() -> Result<()> {
     );
 
     if let Some(store) = &cache {
-        match store.load_hydration(&app.list.filters, &app.list.active_jql) {
+        let mut hydration_filters = app.list.filters.clone();
+        hydration_filters.push(SavedFilter {
+            name: MINE_FILTER_NAME.to_string(),
+            jql: app.list.mine_filter_jql.clone(),
+        });
+        match store.load_hydration(&hydration_filters, &app.list.active_jql) {
             Ok(hydration) => {
                 app.hydrate_from_cache(hydration);
             }

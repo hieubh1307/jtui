@@ -116,6 +116,8 @@ pub enum Action {
     OpenSelected,
     /// Switch to the 0-based saved filter index.
     SelectFilter(usize),
+    /// Toggle the built-in "Mine · all statuses" quick filter on the issue list (`m`).
+    ToggleMine,
     /// Switch to the 0-based tab on the issue detail screen.
     SelectDetailTab(usize),
     /// Cycle to the next tab on the issue detail screen.
@@ -465,6 +467,11 @@ impl Default for Keymap {
                 context: Some(KeyContext::List),
                 chord: KeyChord::plain(KeyCode::Char('J')),
                 action: Action::StartJqlEdit,
+            },
+            KeyBinding {
+                context: Some(KeyContext::List),
+                chord: KeyChord::plain(KeyCode::Char('m')),
+                action: Action::ToggleMine,
             },
             KeyBinding {
                 context: Some(KeyContext::List),
@@ -1293,6 +1300,11 @@ impl Keymap {
                         description: "Switch to a saved JQL filter by name or number".to_string(),
                     },
                     HelpRow {
+                        keys: "mine".to_string(),
+                        description: "Toggle \"Mine · all statuses\" quick filter (every status)"
+                            .to_string(),
+                    },
+                    HelpRow {
                         keys: "browser".to_string(),
                         description: "Open active issue in the system web browser".to_string(),
                     },
@@ -1455,6 +1467,9 @@ impl Keymap {
                 let open = self
                     .key_for(context, Action::OpenSelected)
                     .unwrap_or_else(|| "Enter".to_string());
+                let mine = self
+                    .key_for(context, Action::ToggleMine)
+                    .unwrap_or_else(|| "m".to_string());
                 let fuzzy = self
                     .key_for(context, Action::StartFuzzyFilter)
                     .unwrap_or_else(|| "/".to_string());
@@ -1495,6 +1510,10 @@ impl Keymap {
                     });
                 }
                 hints.extend([
+                    KeyHint {
+                        keys: mine,
+                        label: "mine",
+                    },
                     KeyHint {
                         keys: fuzzy,
                         label: "fuzzy",
@@ -2124,7 +2143,9 @@ fn default_scopes_for_action(action: Action) -> Vec<Option<KeyContext>> {
         Action::PageDown | Action::PageUp | Action::EditLabels | Action::OpenBoard => {
             vec![Some(KeyContext::List), Some(KeyContext::Detail)]
         }
-        Action::SelectFilter(_) | Action::StartJqlEdit => vec![Some(KeyContext::List)],
+        Action::SelectFilter(_) | Action::ToggleMine | Action::StartJqlEdit => {
+            vec![Some(KeyContext::List)]
+        }
         Action::StartFuzzyFilter => vec![Some(KeyContext::List), Some(KeyContext::Board)],
         Action::SwitchToList
         | Action::PickBoard
@@ -2170,6 +2191,7 @@ fn action_description(action: Action, context: Option<KeyContext>) -> &'static s
         }
         (Action::OpenSelected, _) => "Open selected issue detail",
         (Action::SelectFilter(_), _) => "Switch saved JQL filter",
+        (Action::ToggleMine, _) => "Toggle \"Mine · all statuses\" quick filter",
         (Action::SelectDetailTab(_), _) => "Switch detail tab",
         (Action::NextTab, _) => "Next detail tab",
         (Action::PrevTab, _) => "Previous detail tab",
@@ -2231,6 +2253,7 @@ fn parse_action_name(raw: &str) -> Option<Action> {
         "next_tab" => Some(Action::NextTab),
         "prev_tab" => Some(Action::PrevTab),
         "fuzzy" | "filter" => Some(Action::StartFuzzyFilter),
+        "toggle_mine" | "toggle-mine" | "mine" => Some(Action::ToggleMine),
         "jql" => Some(Action::StartJqlEdit),
         "refresh" => Some(Action::Refresh),
         "browser" | "open_browser" => Some(Action::OpenBrowser),
@@ -2309,6 +2332,13 @@ mod tests {
                 KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL)
             ),
             Some(Action::OpenPalette)
+        );
+        assert_eq!(
+            km.resolve(
+                KeyContext::List,
+                KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE)
+            ),
+            Some(Action::ToggleMine)
         );
     }
 
@@ -2394,6 +2424,36 @@ mod tests {
                 .rows
                 .iter()
                 .any(|r| r.keys.contains("Ctrl+K") && r.description.contains("palette"))
+        );
+    }
+
+    #[test]
+    fn toggle_mine_override_updates_resolve_hints_and_help() {
+        let mut overrides = BTreeMap::new();
+        overrides.insert("list.M".to_string(), "toggle_mine".to_string());
+        let (km, errors) = Keymap::from_config_overrides_checked(&overrides);
+        assert!(errors.is_empty());
+
+        assert_eq!(
+            km.resolve(
+                KeyContext::List,
+                KeyEvent::new(KeyCode::Char('M'), KeyModifiers::SHIFT)
+            ),
+            Some(Action::ToggleMine)
+        );
+        assert_eq!(
+            km.key_for(KeyContext::List, Action::ToggleMine).as_deref(),
+            Some("M")
+        );
+
+        let hints = km.hints_for(KeyContext::List, 3);
+        assert!(hints.iter().any(|h| h.keys == "M" && h.label == "mine"));
+
+        let sections = km.help_sections(KeyContext::List, 3);
+        assert!(
+            sections[0].rows.iter().any(|r| {
+                r.keys.contains('M') && r.description.contains("Mine · all statuses")
+            })
         );
     }
 }

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **"Mine · all statuses" quick filter (`m` / `:mine`)**:
+  - Added a built-in `m` toggle on the Issue List screen (and `:mine` command palette action from any screen) that queries `assignee = currentUser() ORDER BY updated DESC` (prefixed with `project = <KEY> AND ` when `default_project` is set) without any resolution or status filter, so Done/resolved issues assigned to you are immediately reachable on existing configs without editing `config.toml`.
+  - Pressing `m` (or `:mine`) again restores whichever saved filter or custom JQL was active before; switching via `1`–`9`, `:filter`, `J`, or `:jql` leaves the mode cleanly.
+  - Configurable via `[keys]` under the `toggle_mine` action name, shown in `?` help, the command palette, and the List footer hints.
+  - Appended a fourth default saved filter `"All my issues"` (same JQL) to `default_filters` for newly generated configurations while keeping filters `1`–`3` in their existing order.
+
 ## [0.1.0] - 2026-12-17
 
 Initial release of `jtui`, a standalone terminal UI client for Jira Cloud and Jira Data Center / Server.

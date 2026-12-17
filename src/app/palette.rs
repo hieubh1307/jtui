@@ -59,6 +59,8 @@ pub enum PaletteCommand {
     Jql(Option<String>),
     /// Switch to a saved JQL filter by name or 1-based number (`filter <name>`).
     Filter(Option<String>),
+    /// Toggle the built-in "Mine · all statuses" quick filter (`mine`).
+    ToggleMine,
     /// Open the active issue in the system web browser (`browser`).
     OpenBrowser,
     /// Copy the active issue key to clipboard (`copy key`).
@@ -355,6 +357,23 @@ impl PaletteOverlay {
                 search_aliases: "saved filters preset".to_string(),
                 autocomplete: "filter ".to_string(),
                 direct_command: None,
+            },
+            PaletteEntry {
+                kind: PaletteEntryKind::Action,
+                label: ":mine".to_string(),
+                description: if app.list.mine_filter_active {
+                    "Leave \"Mine · all statuses\" and restore previous filter".to_string()
+                } else {
+                    "Show all issues assigned to me (every status, including Done)".to_string()
+                },
+                shortcut: app
+                    .keymap
+                    .key_for(KeyContext::List, Action::ToggleMine)
+                    .unwrap_or_else(|| "m".to_string()),
+                status_category: None,
+                search_aliases: "assigned me all statuses done resolved toggle_mine".to_string(),
+                autocomplete: "mine".to_string(),
+                direct_command: Some(PaletteCommand::ToggleMine),
             },
             PaletteEntry {
                 kind: PaletteEntryKind::Action,
@@ -701,6 +720,7 @@ pub fn parse_palette_command(raw: &str) -> Result<Option<PaletteCommand>, String
         "subtask" | "sub-task" => Ok(Some(PaletteCommand::NewSubtask(non_empty_rest))),
         "jql" => Ok(Some(PaletteCommand::Jql(non_empty_rest))),
         "filter" | "f" => Ok(Some(PaletteCommand::Filter(non_empty_rest))),
+        "mine" | "toggle_mine" | "toggle-mine" => Ok(Some(PaletteCommand::ToggleMine)),
         "browser" | "open-browser" | "open_browser" | "web" => {
             Ok(Some(PaletteCommand::OpenBrowser))
         }
@@ -808,6 +828,14 @@ mod tests {
             Ok(Some(PaletteCommand::Filter(Some(
                 "Current sprint".to_string()
             ))))
+        );
+        assert_eq!(
+            parse_palette_command("mine"),
+            Ok(Some(PaletteCommand::ToggleMine))
+        );
+        assert_eq!(
+            parse_palette_command(":mine"),
+            Ok(Some(PaletteCommand::ToggleMine))
         );
         assert_eq!(
             parse_palette_command("browser"),

@@ -145,7 +145,19 @@ fn render_filter_bar(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme
 
     if app.list.active_filter.is_none() {
         spans.push(Span::styled("● ", theme.accent));
-        spans.push(Span::styled("Custom JQL", theme.accent));
+        if app.list.mine_filter_active {
+            let count_suffix = app
+                .list
+                .mine_filter_count
+                .map(|n| format!(" ({n})"))
+                .unwrap_or_default();
+            spans.push(Span::styled(
+                format!("{}{count_suffix}", crate::app::MINE_FILTER_NAME),
+                theme.accent,
+            ));
+        } else {
+            spans.push(Span::styled("Custom JQL", theme.accent));
+        }
     }
 
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
