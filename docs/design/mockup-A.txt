@@ -1,0 +1,245 @@
+=== A1. Issue list (3-pane overview + saved filters + fuzzy filter) ===
+  JIRA-TUI  Concept A · PROJ · Current sprint · 12 issues                                             ● synced 12s ago  │  @minh  │  ? help 
+╭─ 1 Filters ────────────╮╭─ 2 Issues · Current sprint ─────────────────────── 12/12 ─╮╭─ 3 Preview · PROJ-1042 ────────────────── z zoom ─╮
+│                        ││ / fuzzy: sửa OR rounding█               Esc clear · J JQL ││ Sửa lỗi hiển thị danh sách khi tên dài có dấu     │
+│ SAVED FILTERS          ││                                                           ││  In Progress   ● Bug  ▲ High  Sprint 24           │
+│   My issues          6 ││ Key       T Status P Summary                      Upd     ││───────────────────────────────────────────────────│
+│                        ││───────────────────────────────────────────────────────────││ Assignee: @minh        Reporter: @alice           │
+│   In progress        4 ││▌PROJ-1042 ●  PROG  ▲ Sửa lỗi hiển thị danh sách khi…  12m ││ Comps:    frontend, ui-table                      │
+│                        ││    @minh    cmt:3  img:2        epic:PROJ-980 · frontend  ││ Epic:     PROJ-980 · UX Polish Q4                 │
+│ ▸ Current sprint    12 ││ PROJ-1048 ■  NEW   ▲ Add multi-currency rounding fo…  28m ││───────────────────────────────────────────────────│
+│                        ││    @alice   cmt:2  img:1        billing-api · triage      ││ ## Root Cause & Repro                             │
+│   Recently updated  18 ││ PROJ-1045 ◆  STAG  ═ Cập nhật bộ lọc tìm kiếm theo …   1h ││ • Long Vietnamese titles break flex column bounds │
+│                        ││    @lan     cmt:4                                         ││ • Repros on Chrome 131 & iOS Safari 18            │
+│   Custom JQL         5 ││ PROJ-1039 ●  PROG  ▲ Race condition on webhook retr…   2h ││  .cell-title { min-width: 0; overflow: hidden; }  │
+│                        ││    @bob     cmt:5  img:1                                  ││ cc @alice @lan — verify staging build             │
+│                        ││ PROJ-1041 ■  PROG  ═ Export monthly occupancy CSV w…   3h ││                                                   │
+│────────────────────────││    @minh    cmt:1                                         ││ ┌───────────────────────────────────────────────┐ │
+│ CUSTOM JQL             ││ PROJ-1051 ◆  NEW   ▼ Tối ưu truy vấn phân trang lịc…   4h ││ │ ● ● ●  app.proj.local/orders?page=2           │ │
+│                        ││    @lan     cmt:0                                         ││ │ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀  ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ │ │
+│ ◇ vi-i18n bugs       4 ││ PROJ-1036 ●  STAG  ═ Fix OAuth refresh token loop a…   5h ││ │ ▓ #1042  Khách sạn Sài G◀ OVERLAP! ▓▓▓        │ │
+│                        ││    @alice   cmt:3  img:1                                  ││ │ ▒ #1043  Đặt phòng Đà Nẵng   ░░░░░░░░░        │ │
+│ ◇ Unassigned P1      2 ││ PROJ-1033 ■  DONE  ═ Hiển thị cảnh báo hết phòng tr…   1d ││ │ [image 1/3: screenshot.png 1280x720] (i)      │ │
+│                        ││    @bob     cmt:6  img:2                                  ││ └───────────────────────────────────────────────┘ │
+│ ◇ Waiting QA         3 ││ PROJ-1029 ◆  DONE  ▼ Migrate CI cache key to Cargo.…   2d ││                                                   │
+│                        ││    @minh    cmt:2                                         ││───────────────────────────────────────────────────│
+│ ◇ My reviewed        5 ││ PROJ-1052 ●  NEW   ═ Lỗi không tải được ảnh đính kè…   2d ││ Attachments (3)       Subtasks/Links (3)          │
+│                        ││    @alice   cmt:1  img:1                                  ││ 1. screenshot.png     ✓ PROJ-1043 [Done]          │
+│                        ││ PROJ-1025 ■  DONE  ▲ Support keyboard shortcuts for…   3d ││ 2. mobile-overflow    ▸ PROJ-1044 [In Prog]       │
+│────────────────────────││    @lan     cmt:4                                         ││ 3. api-trace.har      ↗ PROJ-1045 [Staging]       │
+│ SPRINT 24 HEALTH       ││ PROJ-1049 ◆  PROG  ▼ Audit rate-limit headers for p…   3d ││───────────────────────────────────────────────────│
+│                        ││    @bob     cmt:1                                         ││ Latest Comments (3)                               │
+│ ● New / To Do        3 ││                                                           ││ @alice 2h: Confirmed missing flex-shrink w/ @bob  │
+│ ● In Progress        4 ││                                                           ││ @lan 45m: Clipped on iOS — [image 2/3 attached]   │
+│ ● Staging            2 ││                                                           ││ @minh 12m: Fix PR #418 is up. Ready for staging.  │
+│ ● Done               3 ││                                                           ││                                                   │
+│                        ││───────────────────────────────────────────────────────────││ Enter/z: full detail · i: image viewer            │
+│ █████▓▓▓▒▒░░ 5d left   ││ JQL: project = PROJ AND sprint in openSprints() ORDER BY… ││                                                   │
+│ Press J to edit JQL    ││ ● Bug ■ Story ◆ Task │ ▲ High ═ Med ▼ Low │ Sort: Upd     ││ J/K scroll preview · c comment · t status         │
+╰────────────────────────╯╰───────────────────────────────────────────────────────────╯╰───────────────────────────────────────────────────╯
+ h/l pane  j/k move  / fuzzy  J JQL  Enter/z detail  t transition  c comment  i images  ? help  q quit                 [PANE 2: LIST]  1/12 
+
+=== A2. Issue detail (zoomed rich detail + inline image + comments) ===
+  JIRA-TUI  Concept A · PROJ-1042 · Zoomed Detail (Esc back to 3-pane)                                ● synced 12s ago  │  @minh  │  ? help 
+╭─ PROJ-1042 · Sửa lỗi hiển thị danh sách khi tên dài có dấu ───────────────── 1/3 imgs ─╮╭─ Fields & Relations ───────────────────────────╮
+│ ## Root Cause & Repro                                                                  ││                                                │
+│ • Long Vietnamese titles with diacritics break fixed-flex table column bounds          ││ Type         ● Bug                             │
+│ • Reproducible on Chrome 131 (1280x720) and Mobile Safari 18 (390px viewport)          ││ Status        In Progress                      │
+│                                                                                        ││ Assignee     Minh Pham (@minh)                 │
+│  css                                                                                   ││ Reporter     Alice Nguyen (@alice)             │
+│  .booking-row .cell-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; } ││ Priority     ▲ High                            │
+│  .booking-row .cell-meta  { flex-shrink: 0; white-space: nowrap; }                     ││ Sprint       Sprint 24 (5d left)               │
+│                                                                                        ││ Components   frontend, ui-table                │
+│ Browser      │ Viewport │ Status       │ Notes                                         ││ Epic/Parent  ◈ PROJ-980 UX Polish              │
+│ ─────────────┼──────────┼──────────────┼───────────────────────────────────────        ││ Updated      12m ago (2026-12-17)              │
+│ Chrome 131   │ 1280x720 │ Overlap      │ Diacritics push Guest col right +42px         ││                                                │
+│ Safari 18    │ 390x844  │ Clipped      │ Action buttons pushed off-screen              ││────────────────────────────────────────────────│
+│                                                                                        ││ ATTACHMENTS (3)                    [i] viewer  │
+│ Spec: https://docs.proj.internal/ui/table-grid  │  cc @alice @lan please verify staging││                                                │
+│                                                                                        ││ ▸ 1. screenshot.png                            │
+│ ┌──────────────────────────────────────────────────────────────────┐                   ││      1280x720 · 248 KB · Alice Nguyen (2h ago) │
+│ │ ● ● ●  app.proj.local/orders?page=2                              │                   ││   2. mobile-overflow.png                       │
+│ │ ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀  ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀                   │                   ││      750x1334 · 192 KB · Lan Tran (45m ago)    │
+│ │ ▓ #1042  Khách sạn Sài G◀ OVERLAP! ▓▓▓                           │                   ││   3. api-trace.har                             │
+│ │ ▒ #1043  Đặt phòng Đà Nẵng   ░░░░░░░░░                           │                   ││      HAR JSON · 84 KB · Bob Wilson (1h ago)    │
+│ │ [image 1/3: screenshot.png 1280x720]   (press i to zoom)         │                   ││                                                │
+│ └──────────────────────────────────────────────────────────────────┘                   ││────────────────────────────────────────────────│
+│                                                                                        ││ SUBTASKS & LINKED ISSUES (3)                   │
+│────────────────────────────────────────────────────────────────────────────────────────││                                                │
+│ COMMENTS TIMELINE (3)                                                                  ││ Subtask  PROJ-1043   DONE                      │
+│ ● @alice Alice Nguyen · 2h ago                                                         ││   Thêm unit test cho Unicode truncate helper   │
+│   Reproduced on staging. Confirmed with @bob that flex-shrink is missing on .cell-met… ││                                                │
+│                                                                                        ││ Subtask  PROJ-1044   PROG                      │
+│ ● @lan Lan Tran · 45m ago                                                              ││   Verify table layout at 1280px & 390px        │
+│   Also clipped on iPhone 15 Safari — attaching mobile capture:                         ││                                                │
+│   ┌────────────────────────────────────────────────────────┐                           ││ Blocks   PROJ-1045   STAG                      │
+│   │ 9:41 iOS 18 · ┌──────────┐ ◀ clipped (+18px)           │                           ││   Cập nhật bộ lọc tìm kiếm theo ngày nhận phò… │
+│   │ [image 2/3: mobile-overflow.png 750x1334]              │                           ││                                                │
+│   └────────────────────────────────────────────────────────┘                           ││────────────────────────────────────────────────│
+│ ● @minh Minh Pham · 12m ago — Fix PR #418 is up. Ready for staging verify.             ││ Quick: [t] status  [a] assign  [o] browser     │
+╰────────────────────────────────────────────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯
+ j/k scroll  Tab fields pane  i image viewer  t transition  c comment  e edit  z/Esc 3-pane  ? help                [DETAIL: PROJ-1042]  64% 
+
+=== A3. Transition modal (New -> Ready for staging with required fields) ===
+  JIRA-TUI  Concept A · PROJ · Current sprint · 12 issues                                             ● synced 12s ago  │  @minh  │  ? help 
+╭─ 1 Filters ────────────╮╭─ 2 Issues · Current sprint ─────────────────────── 12/12 ─╮╭─ 3 Preview · PROJ-1042 ────────────────── z zoom ─╮
+│                        ││ / fuzzy: sửa OR rounding█               Esc clear · J JQL ││ Sửa lỗi hiển thị danh sách khi tên dài có dấu     │
+│ SAVED FILTERS          ││                                                           ││  In Progress   ● Bug  ▲ High  Sprint 24           │
+│   My issues          6 ││ Key       T Status P Summary                      Upd     ││───────────────────────────────────────────────────│
+│                        ││───────────────────────────────────────────────────────────││ Assignee: @minh        Reporter: @alice           │
+│   In progress        4 ││▌PRO╭─ Transition Issue · PROJ-1048 ──────────────────────────────── 2 required ─╮ui-table                      │
+│                        ││    │                                                                            │ UX Polish Q4                 │
+│ ▸ Current sprint    12 ││ PRO│  Add multi-currency rounding for VNĐ & USD                                 │──────────────────────────────│
+│                        ││    │                                                                            │o                             │
+│   Recently updated  18 ││ PRO│   New     ──────▶   Ready for staging                                      │tles break flex column bounds │
+│                        ││    │                                                                            │31 & iOS Safari 18            │
+│   Custom JQL         5 ││ PRO│────────────────────────────────────────────────────────────────────────────│idth: 0; overflow: hidden; }  │
+│                        ││    │  * Components (required · multi-select · Space toggle)                     │ify staging build             │
+│                        ││ PRO│  ┌──────────────────────────────────────────────────────────────────────┐  │                              │
+│────────────────────────││    │  │   [x] frontend                                                       │  │────────────────────────────┐ │
+│ CUSTOM JQL             ││ PRO│  │ ▸ [x] billing-api                              Space: toggle         │  │cal/orders?page=2           │ │
+│                        ││    │  │   [ ] mobile-sdk                                                     │  │  ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀ │ │
+│ ◇ vi-i18n bugs       4 ││ PRO│  │   [ ] webhooks                                                       │  │ Sài G◀ OVERLAP! ▓▓▓        │ │
+│                        ││    │  └──────────────────────────────────────────────────────────────────────┘  │ Đà Nẵng   ░░░░░░░░░        │ │
+│ ◇ Unassigned P1      2 ││ PRO│  Selected:  frontend ×   billing-api ×                                     │shot.png 1280x720] (i)      │ │
+│                        ││    │                                                                            │────────────────────────────┘ │
+│ ◇ Waiting QA         3 ││ PRO│  * Fix version (required · Tab next field · h/l cycle)                     │                              │
+│                        ││    │    ▾  v2.14.0-rc1     │  other: v2.14.0 · v2.15.0-next                     │──────────────────────────────│
+│ ◇ My reviewed        5 ││ PRO│                                                                            │  Subtasks/Links (3)          │
+│                        ││    │  Comment (optional)                                                        │  ✓ PROJ-1043 [Done]          │
+│                        ││ PRO│    Staging rounding tests green, ready for QA sign-off.                    │  ▸ PROJ-1044 [In Prog]       │
+│────────────────────────││    │                                                                            │  ↗ PROJ-1045 [Staging]       │
+│ SPRINT 24 HEALTH       ││ PRO│────────────────────────────────────────────────────────────────────────────│──────────────────────────────│
+│                        ││    │  ✓ All required fields satisfied           Ctrl+S  Confirm    Esc Cancel   │                              │
+│ ● New / To Do        3 ││    │                                                                            │ missing flex-shrink w/ @bob  │
+│ ● In Progress        4 ││    ╰────────────────────────────────────────────────────────────────────────────╯ iOS — [image 2/3 attached]   │
+│ ● Staging            2 ││                                                           ││ @minh 12m: Fix PR #418 is up. Ready for staging.  │
+│ ● Done               3 ││                                                           ││                                                   │
+│                        ││───────────────────────────────────────────────────────────││ Enter/z: full detail · i: image viewer            │
+│ █████▓▓▓▒▒░░ 5d left   ││ JQL: project = PROJ AND sprint in openSprints() ORDER BY… ││                                                   │
+│ Press J to edit JQL    ││ ● Bug ■ Story ◆ Task │ ▲ High ═ Med ▼ Low │ Sort: Upd     ││ J/K scroll preview · c comment · t status         │
+╰────────────────────────╯╰───────────────────────────────────────────────────────────╯╰───────────────────────────────────────────────────╯
+ j/k option  Space toggle  Tab next field  Ctrl+S submit transition  Esc cancel                                         [MODAL: TRANSITION] 
+
+=== A4. Writing a comment (inline composer + @mention autocomplete) ===
+  JIRA-TUI  Concept A · PROJ-1042 · Zoomed Detail (Esc back to 3-pane)                                ● synced 12s ago  │  @minh  │  ? help 
+╭─ PROJ-1042 · Sửa lỗi hiển thị danh sách khi tên dài có dấu ───────────────── 1/3 imgs ─╮╭─ Fields & Relations ───────────────────────────╮
+│ ## Root Cause & Repro                                                                  ││                                                │
+│ • Long Vietnamese titles with diacritics break fixed-flex table column bounds          ││ Type         ● Bug                             │
+│ • Reproducible on Chrome 131 (1280x720) and Mobile Safari 18 (390px viewport)          ││ Status        In Progress                      │
+│                                                                                        ││ Assignee     Minh Pham (@minh)                 │
+│  css                                                                                   ││ Reporter     Alice Nguyen (@alice)             │
+│  .booking-row .cell-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; } ││ Priority     ▲ High                            │
+│  .booking-row .cell-meta  { flex-shrink: 0; white-space: nowrap; }                     ││ Sprint       Sprint 24 (5d left)               │
+│                                                                                        ││ Components   frontend, ui-table                │
+│ Browser      │ Viewport │ Status       │ Notes                                         ││ Epic/Parent  ◈ PROJ-980 UX Polish              │
+│ ─────────────┼──────────┼──────────────┼───────────────────────────────────────        ││ Updated      12m ago (2026-12-17)              │
+│ Chrome 131   │ 1280x720 │ Overlap      │ Diacritics push Guest col right +42px         ││                                                │
+│ Safari 18    │ 390x844  │ Clipped      │ Action buttons pushed off-screen              ││────────────────────────────────────────────────│
+│                                                                                        ││ ATTACHMENTS (3)                    [i] viewer  │
+│ Spec: https://docs.proj.internal/ui/table-grid  │  cc @alice @lan please verify staging││                                                │
+│                                                                                        ││ ▸ 1. screenshot.png                            │
+│                                                                                        ││      1280x720 · 248 KB · Alice Nguyen (2h ago) │
+│                                                                                        ││   2. mobile-overflow.png                       │
+│                                                                                        ││      750x1334 · 192 KB · Lan Tran (45m ago)    │
+│                                                                                        ││   3. api-trace.har                             │
+│                                                                                        ││      HAR JSON · 84 KB · Bob Wilson (1h ago)    │
+╰────────────────────────────────────────────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯
+╭─ New Comment on PROJ-1042 · Markdown (Inline) ────────────────────────────────────────────────────────────── Ctrl+E open $EDITOR (nvim) ─╮
+│                                                                                           │                                              │
+│ Verified fix on staging (`v2.14.0-rc1`) with Vietnamese property names:                   │ COMPOSER OPTIONS                             │
+│ - Checked 1280x720 Chrome and 390px iOS Safari — no column overflow                       │                                              │
+│ - Waiting final visual sign-off from @a█                                                  │ Visibility: All project members              │
+│                                     ┌─ @mention ──────────────── Tab/Enter insert ─┐      │ Format:     Jira ADF (from Markdown)         │
+│                                     │ ▸ @alice   Alice Nguyen    Frontend Lead     │      │                                              │
+│                                     │   @anh     Anh Vo          QA Engineer       │      │ Shortcuts:                                   │
+│                                     │   @bob     Bob Wilson      Backend Eng       │      │ Ctrl+E  Open in $EDITOR (nvim)               │
+│                                     │   @lan     Lan Tran        Product Design    │      │ Ctrl+P  Toggle preview                       │
+│                                     │ Filter: 'a' · 2 exact matches (↑/↓ select)   │      │ Ctrl+S  Post comment                         │
+│                                     └──────────────────────────────────────────────┘      │ Esc     Discard draft                        │
+│                                                                                           │                                              │
+│ Draft autosaved · 142 chars · Markdown supported (**bold**, `code`, @user)                │                                              │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ ↑/↓ pick @mention  Tab/Enter insert  Ctrl+E $EDITOR  Ctrl+P preview  Ctrl+S post  Esc cancel               [INSERT: COMMENT]  Ln 3, Col 40 
+
+=== A5. Image viewer (full-screen attachment preview) ===
+  IMAGE 1/3  screenshot.png  1280x720 · 248 KB · PNG · uploaded by Alice Nguyen (2h ago)                            Renderer: Kitty / Fit   
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                      ┌──────────────────────────────────────────────────────────────────────────────────────────────┐                      
+                      │  ● ● ●    https://staging.proj.internal/bookings/list?lang=vi                                │                      
+                      │  ▓▓ PROJ Admin    Dashboard   [ Bookings ]   Inventory   Reports                             │                      
+                      │  ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄  │                      
+                      │                                                                                              │                      
+                      │   CODE       PROPERTY NAME                GUEST             STATUS        TOTAL              │                      
+                      │                                                                                              │                      
+                      │   BK-9021    Khách sạn Hương Sen          Nguyen Minh       Confirmed     2,450,000 VND      │                      
+                      │                                                                                              │                      
+                      │   BK-9022    Khu nghỉ dưỡng Biển Xanh Đà NTran Lan  Pending  5,800,000 VND                   │                      
+ ╭─────╮              │              └─────── text overflows into Guest/Status column (missing truncate) ───────┘    │              ╭─────╮ 
+ │◀ h  │              │   BK-9023    Biệt thự Đồi Thông Đà Lạt    Bob Wilson        Confirmed     3,120,000 VND      │              │ l ▶ │ 
+ ╰─────╯              │                                                                                              │              ╰─────╯ 
+                      │   BK-9024    Căn hộ dịch vụ Hoàn Kiếm (PhòAlice Nguyen  Review  4,200,000 VND                │                      
+                      │              └─────── text overflows into Guest/Status column (missing truncate) ───────┘    │                      
+                      │   BK-9025    Khách sạn Phố Cổ Hội An      Le Tuan           Done          1,950,000 VND      │                      
+                      │                                                                                              │                      
+                      │                                                                                              │                      
+                      │                                                                                              │                      
+                      │                                                                                              │                      
+                      │     ▲ BUG REPRO: Long Vietnamese titles with diacritics break fixed-flex col width           │                      
+                      │       Viewport: 1280x720 · Chrome 131 · TableCell missing min-width: 0; overflow: hidden     │                      
+                      │                                                                                              │                      
+                      └──────────────────────────────────────────────────────────────────────────────────────────────┘                      
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Caption: [image 1/3: screenshot.png 1280x720] — Attached to PROJ-1042 Description                                                         
+   1  screenshot.png (1280x720)    2  mobile-overflow.png (750x1334)    3  api-trace.har (non-image)      Zoom: Fit (z: 100% / + / -)       
+ h/l or ←/→ prev/next  z fit/100%  +/- zoom  o open external  d download  Esc/q back to issue                          [IMAGE VIEWER · 1/3] 
+
+=== A6. Help overlay (?) ===
+  JIRA-TUI  Concept A · PROJ · Current sprint · 12 issues                                             ● synced 12s ago  │  @minh  │  ? help 
+╭─ 1 Filters ────────────╮╭─ 2 Issues · Current sprint ─────────────────────── 12/12 ─╮╭─ 3 Preview · PROJ-1042 ────────────────── z zoom ─╮
+│                        ││ / fuzzy: sửa OR rounding█               Esc clear · J JQL ││ Sửa lỗi hiển thị danh sách khi tên dài có dấu     │
+│ SAVED FILTERS          ││                                                           ││  In Progress   ● Bug  ▲ High  Sprint 24           │
+│   My iss╭─ Keybindings Help · Concept A (Classic 3-pane) ────────────────────────────────────────────────── Esc or ? to close ─╮─────────│
+│         │                                                                                                                      │         │
+│   In pro│  NAVIGATION & PANES                                      │  ISSUE ACTIONS                                            │         │
+│         │  h / l  or  ← / →   Focus previous / next pane           │  t                  Transition status (required fields)   │         │
+│ ▸ Curren│  1 / 2 / 3          Jump to Filters / List / Preview     │  c                  Write comment (inline + @mentions)    │─────────│
+│         │  j / k  or  ↓ / ↑   Move selection down / up             │  a                  Assign issue (quick user picker)      │         │
+│   Recent│  g / G              Jump to top / bottom of list         │  p                  Change priority                       │n bounds │
+│         │  Ctrl+d / Ctrl+u    Half-page down / up                  │  e                  Edit description in $EDITOR           │         │
+│   Custom│  Enter / z          Toggle zoomed detail ↔ 3-pane        │  o                  Open selected issue in browser        │dden; }  │
+│         │  Esc                Close modal / return / clear filter  │  y                  Yank issue key or URL to clipboard    │         │
+│         │                                                          │                                                           │         │
+│─────────│  FILTERS & SEARCH                                        │  MEDIA & COMPOSER                                         │───────┐ │
+│ CUSTOM J│  /                  Quick fuzzy filter in issue list     │  i                  Open full-screen image viewer         │       │ │
+│         │  J                  Edit raw JQL query for view          │  h / l (viewer)     Previous / next image attachment      │▀▀▀▀▀▀ │ │
+│ ◇ vi-i18│  Ctrl+l             Clear active fuzzy filter            │  Ctrl+E (comment)   Hand off draft to $EDITOR (nvim)      │       │ │
+│         │  r                  Force sync from Jira Cloud           │  @ (comment)        Trigger @mention autocomplete         │       │ │
+│ ◇ Unassi│                                                          │  ? / q              Toggle help overlay / Quit app        │)      │ │
+│         │                                                          │                                                           │───────┘ │
+│ ◇ Waitin│                                                          │                                                           │         │
+│         │                                                          │                                                           │─────────│
+│ ◇ My rev│                                                          │                                                           │         │
+│         │                                                          │                                                           │         │
+│         │                                                          │                                                           │g]       │
+│─────────│                                                          │                                                           │g]       │
+│ SPRINT 2│                                                          │                                                           │─────────│
+│         │                                                          │                                                           │         │
+│ ● New / │                                                          │                                                           │w/ @bob  │
+│ ● In Pro│──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│ached]   │
+│ ● Stagin│  Tip: All panes support vim motions (j/k/g/G) as well as standard arrow keys.                                        │taging.  │
+│ ● Done  ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯         │
+│                        ││───────────────────────────────────────────────────────────││ Enter/z: full detail · i: image viewer            │
+│ █████▓▓▓▒▒░░ 5d left   ││ JQL: project = PROJ AND sprint in openSprints() ORDER BY… ││                                                   │
+│ Press J to edit JQL    ││ ● Bug ■ Story ◆ Task │ ▲ High ═ Med ▼ Low │ Sort: Upd     ││ J/K scroll preview · c comment · t status         │
+╰────────────────────────╯╰───────────────────────────────────────────────────────────╯╰───────────────────────────────────────────────────╯
+ ? close help  Esc close  / search keybindings  q quit                                                                       [HELP OVERLAY] 
