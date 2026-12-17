@@ -1,0 +1,74 @@
+{
+  "maxResults": 50,
+  "startAt": 0,
+  "total": 8,
+  "isLast": true,
+  "values": [
+    {
+      "required": true,
+      "schema": { "type": "project", "system": "project" },
+      "name": "Project",
+      "fieldId": "project",
+      "operations": ["set"]
+    },
+    {
+      "required": true,
+      "schema": { "type": "issuetype", "system": "issuetype" },
+      "name": "Issue Type",
+      "fieldId": "issuetype",
+      "operations": ["set"]
+    },
+    {
+      "required": true,
+      "schema": { "type": "string", "system": "summary" },
+      "name": "Summary",
+      "fieldId": "summary",
+      "operations": ["set"]
+    },
+    {
+      "required": false,
+      "schema": { "type": "string", "system": "description" },
+      "name": "Description",
+      "fieldId": "description",
+      "operations": ["set"]
+    },
+    {
+      "required": true,
+      "schema": { "type": "array", "items": "component", "system": "components" },
+      "name": "Components",
+      "fieldId": "components",
+      "operations": ["add", "set", "remove"],
+      "allowedValues": [
+        { "id": "20100", "name": "core-queue" },
+        { "id": "20101", "name": "worker-pool" }
+      ]
+    },
+    {
+      "required": false,
+      "schema": { "type": "priority", "system": "priority" },
+      "name": "Priority",
+      "fieldId": "priority",
+      "operations": ["set"],
+      "allowedValues": [
+        { "id": "1", "name": "Blocker" },
+        { "id": "2", "name": "Critical" },
+        { "id": "3", "name": "Major" },
+        { "id": "4", "name": "Minor" }
+      ]
+    },
+    {
+      "required": false,
+      "schema": { "type": "user", "system": "assignee" },
+      "name": "Assignee",
+      "fieldId": "assignee",
+      "operations": ["set"]
+    },
+    {
+      "required": false,
+      "schema": { "type": "array", "items": "string", "system": "labels" },
+      "name": "Labels",
+      "fieldId": "labels",
+      "operations": ["add", "set", "remove"]
+    }
+  ]
+}

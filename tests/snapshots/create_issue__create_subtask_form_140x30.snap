@@ -1,0 +1,34 @@
+---
+source: tests/create_issue.rs
+expression: sub_snap
+---
+  JIRA   ▸ PROJ ▸ Current sprint ▸ PROJ-1042                                                      :cmd  Ctrl+P palette  │  @minh  │  ? help
+  ● 1 Overview    2 ╭ New Sub-task (Sub-task) · Parent PROJ-1042 ─────────────────────────────────────── Required: 0/1 ╮h tabs  ·  Esc back
+────────────────────│ Project: PROJ   Type: Sub-task   Parent: PROJ-1042                                               │────────────────────
+╭───────────────────│ Tab next field  ·  Ctrl+E open Description Composer ($EDITOR / @mentions / preview)              │───────────────────╮
+│ ● PROJ-1042  Sửa l│ ──────────────────────────────────────────────────────────────────────────────────────────────── │       In Progress │
+│ Type: Bug    Prior│ 1. * Summary (required)                         2. Description (Markdown · Ctrl+E composer)      │                   │
+│ Updated: 12m ago  │ ┌────────────────────────────────────────────┐  ┌──────────────────────────────────────────────┐ │                   │
+╰───────────────────│ │█                                           │  │Write Markdown or press Ctrl+E for Composer (…│ │───────────────────╯
+╭ Description & Acti│ └────────────────────────────────────────────┘  │                                              │ │──────────── 3 tab ╮
+│ (No description pr│                                                 │                                              │ │                   │
+│                   │                                                 └──────────────────────────────────────────────┘ │                   │
+│                   │                                                                                                  │                   │
+│                   │                                                                                                  │                   │
+│                   │                                                                                                  │                   │
+│                   │                                                                                                  │                   │
+│                   │                                                                                                  │                   │
+│                   │                                                                                                  │                   │
+│                   │                                                                                                  │───────────────────╯
+│                   │                                                                                                  │) ────────── 4 tab ╮
+│                   │                                                                                                  │                   │
+│                   │                                                                                                  │                   │
+│                   │                                                                                                  │                   │
+│                   │                                                                                                  │                   │
+│                   │ ──────────────────────────────────────────────────────────────────────────────────────────────── │                   │
+│                   │ API Payload Preview: POST /issue  project=PROJ  issuetype=Sub-task  parent=PROJ-1042             │                   │
+│                   │ ──────────────────────────────────────────────────────────────────────────────────────────────── │                   │
+│                   │ • 1 required field remaining (0/1)                             Ctrl+S Create Sub-task   Esc Back │                   │
+│                   ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯                   │
+╰─────────────────────────────────────────────────────────────────────────────────────────╯╰───────────────────────────────────────────────╯
+ Tab next field  Ctrl+E composer  Ctrl+S create  Esc back                                                     [MODAL: SUB-TASK · PROJ-1042]

@@ -327,3 +327,45 @@
 ### Notes for P1b
 - `FormState` in `src/ui/form.rs` now supports both transition forms (`from_fields`) and edit forms (`from_edit_fields`, `build_edit_fields_payload`, `UserPicker` `me`/`none` shortcuts) and is ready to be reused directly for `create_meta` / `create` in P1b.
 - `tests/backend_wiremock.rs` currently asserts `BackendError::NotYet("create_meta")` on `CloudBackend`; P1b should update that assertion once `create_meta` is implemented.
+
+
+## P1b — Create issue / sub-task
+
+### What was built
+- **Domain & template config (`src/domain/mod.rs`, `src/config.rs`)**:
+  - Added backend-neutral `IssueTypeMeta` (`id`, `name`, `description`, `subtask`) for project creatable issue types.
+  - Added optional `IssueTemplate` (`name`, `issuetype`, `summary_prefix`, `description`) parsed from `[[profiles.<name>.templates]]` on `ProfileConfig`.
+- **Cloud & Data Center createmeta and create backends (`src/backend/{mod,cloud,dc}.rs`)**:
+  - Added `JiraBackend::create_issue_types(project)` (`GET /rest/api/{3|2}/issue/createmeta/{project}/issuetypes`) and implemented `create_meta(project, issue_type)` (`GET /rest/api/{3|2}/issue/createmeta/{project}/issuetypes/{id}`) and `create(fields)` (`POST /rest/api/{3|2}/issue`) on both `CloudBackend` and `DcBackend`.
+  - Handled Cloud (`issueTypes` / `fields`) and Data Center (`values` / `isLast`) response shapes and multi-page pagination cleanly via shared tolerant helpers, returning `BackendError::JiraValidation` on HTTP 400 validation rejections.
+  - Extended `assignable_users(key, query)` on both backends to send `project=<KEY>` when `key` is a project key (no `-`) so user pickers and `@` mentions work during issue creation before an issue key exists.
+- **Create issue / sub-task TEA flow, templates & description composer (`src/app/{overlay,composer,keymap,palette,mod,runtime}.rs`, `src/ui/{form,mod,footer,detail/composer}.rs`)**:
+  - Added `Overlay::CreateIssue(Box<CreateIssueOverlay>)`, `CreateIssueStep` (`EnterProject`, `LoadingIssueTypes`, `LoadIssueTypesError`, `PickIssueType`, `LoadingFields`, `LoadFieldsError`, `Form`, `ComposeDescription`), `CreatePickerItem`, and `CreateIssueTypePickerState` with fuzzy filtering over configured templates and project issue types.
+  - Wired `n` (`Action::NewIssue` on List & Detail) using `default_project` (or inferred issue key prefix, falling back to a project-key prompt), `N` (`Action::NewSubtask` on Detail) creating a sub-task parented to the current issue (auto-selecting when a project has a single sub-task type and no sub-task templates), plus palette commands `:new [type|template]` and `:subtask [template]`.
+  - Extended `FormState` with `from_create_fields` (filtering out `project`/`issuetype`/`attachment` and fixed `parent`, ordering `summary` then `description` then required fields, applying template `summary_prefix` & `description`, serializing manual `parent` keys as `{ "key": ... }`, and converting Markdown descriptions to Cloud ADF or DC wiki markup).
+  - Integrated `ComposerTarget::IssueDescription` (`Ctrl+E` from the create form) so issue descriptions can be authored with the full M5 Markdown composer (`ratatui-textarea`, project-scoped `@` mention autocomplete, live ADF/Wiki preview, and `$VISUAL`/`$EDITOR` round-trip) and applied back via `Ctrl+S`.
+  - On successful creation, closes the overlay, pushes `Screen::Detail` for the newly created issue (fetching full details immediately), refreshes any open parent Detail screen (for sub-tasks) and the List screen, and displays a confirmation toast.
+- **Fixtures & tests**:
+  - Handcrafted anonymised fixtures under `tests/fixtures/cloud/{createmeta_issuetypes,createmeta_fields_bug,createmeta_fields_subtask,issue_created}.json` and `tests/fixtures/dc/{createmeta_issuetypes,createmeta_fields_bug,issue_created}.json`.
+  - Added wiremock integration tests for both Cloud and Data Center (`createmeta` issue types, multi-page pagination, `createmeta` fields, project-scoped `assignable_users`, issue & sub-task `POST /issue`, and HTTP 400 `JiraValidation` errors) in `tests/backend_wiremock.rs`.
+  - Added TEA integration & `TestBackend` `insta` snapshot tests in `tests/create_issue.rs` (`create_issue_type_picker_140x32`, `create_issue_form_template_140x34`, `create_issue_description_composer_140x34`, `create_subtask_form_140x30`) plus unit tests in `src/config.rs`, `src/app/palette.rs`, and `src/ui/form.rs`.
+
+### Files touched
+- `src/domain/mod.rs`, `src/config.rs`
+- `src/backend/{mod,cloud,dc}.rs`
+- `src/app/{overlay,composer,keymap,palette,mod,runtime}.rs`
+- `src/ui/{form,mod,footer}.rs`, `src/ui/detail/composer.rs`
+- `tests/fixtures/cloud/{createmeta_issuetypes,createmeta_fields_bug,createmeta_fields_subtask,issue_created}.json`
+- `tests/fixtures/dc/{createmeta_issuetypes,createmeta_fields_bug,issue_created}.json`
+- `tests/backend_wiremock.rs`, `tests/create_issue.rs`
+- `tests/snapshots/create_issue__*.snap`
+- `tests/snapshots/palette_help_snapshot__*.snap` (updated Palette/Help entries for `:new` / `:subtask` / `n` / `N`)
+- `docs/PROGRESS.md`
+
+### Known gaps / TODOs
+- Issue templates currently pre-fill `issuetype`, `summary_prefix`, and `description`; pre-filling arbitrary custom fields from templates is optional polish if needed later.
+- Attachment upload (`upload`) and clipboard image paste into the composer are scheduled for P1c; Kanban board for P1d.
+
+### Notes for P1c
+- `tests/backend_wiremock.rs` now asserts `BackendError::NotYet("upload")` on `CloudBackend`; P1c should update that assertion once `upload` is implemented.
+- `ComposerOverlay` now supports `ComposerTarget::{New, Edit, IssueDescription}` so clipboard image paste in P1c will naturally work for both comments and issue descriptions.

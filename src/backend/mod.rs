@@ -23,8 +23,8 @@ use crate::config::{DeploymentMode, ProfileConfig, SecretString};
 use crate::doc::{adf, compose, wiki};
 use crate::domain::{
     AllowedValue, Attachment, Comment, CommentPage, ComposedBody, DeploymentType, Doc, FieldMeta,
-    Issue, IssueLink, IssueStub, PageCursor, SearchPage, ServerInfo, StatusCategory, Transition,
-    User,
+    Issue, IssueLink, IssueStub, IssueTypeMeta, PageCursor, SearchPage, ServerInfo, StatusCategory,
+    Transition, User,
 };
 
 /// Default Jira fields requested when loading the issue list screen.
@@ -215,6 +215,11 @@ pub trait JiraBackend: Send + Sync {
     /// Applies field edits to an issue (implemented in P1a).
     async fn edit(&self, _key: &str, _fields: &serde_json::Value) -> Result<(), BackendError> {
         Err(BackendError::NotYet("edit"))
+    }
+
+    /// Lists creatable issue types for a project (`createmeta/{project}/issuetypes`) (implemented in P1b).
+    async fn create_issue_types(&self, _project: &str) -> Result<Vec<IssueTypeMeta>, BackendError> {
+        Err(BackendError::NotYet("create_issue_types"))
     }
 
     /// Retrieves creation metadata for a project and issue type (implemented in P1b).
@@ -930,6 +935,244 @@ pub(crate) fn build_edit_payload(fields: &Value) -> Result<Value, BackendError> 
         ));
     }
     Ok(json!({ "fields": Value::Object(obj.clone()) }))
+}
+
+/// Builds the JSON payload for `POST /rest/api/{2|3}/issue`.
+pub(crate) fn build_create_payload(fields: &Value) -> Result<Value, BackendError> {
+    let Some(obj) = fields.as_object() else {
+        return Err(BackendError::InvalidConfig(
+            "create payload must be a JSON object of issue fields".to_string(),
+        ));
+    };
+    if obj.is_empty() {
+        return Err(BackendError::InvalidConfig(
+            "create payload must include at least one issue field".to_string(),
+        ));
+    }
+    Ok(json!({ "fields": Value::Object(obj.clone()) }))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct RawIssueTypeMeta {
+    pub id: Option<Value>,
+    pub name: String,
+    pub description: Option<String>,
+    pub subtask: bool,
+}
+
+impl RawIssueTypeMeta {
+    fn into_domain(self) -> Option<IssueTypeMeta> {
+        let id = match self.id {
+            Some(Value::String(s)) => s,
+            Some(Value::Number(n)) => n.to_string(),
+            _ => String::new(),
+        };
+        let name = self.name.trim().to_string();
+        if id.trim().is_empty() && name.is_empty() {
+            return None;
+        }
+        Some(IssueTypeMeta {
+            id: id.trim().to_string(),
+            name: if name.is_empty() { id } else { name },
+            description: self.description.filter(|d| !d.trim().is_empty()),
+            subtask: self.subtask,
+        })
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawCreateMetaIssueTypesResponse {
+    issue_types: Vec<RawIssueTypeMeta>,
+    values: Vec<RawIssueTypeMeta>,
+    start_at: u32,
+    max_results: u32,
+    total: u32,
+    is_last: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum RawFieldCollection {
+    List(Vec<RawFieldMeta>),
+    Map(BTreeMap<String, RawFieldMeta>),
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct RawCreateMetaFieldsResponse {
+    fields: Option<RawFieldCollection>,
+    values: Vec<RawFieldMeta>,
+    start_at: u32,
+    max_results: u32,
+    total: u32,
+    is_last: Option<bool>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct RawCreatedIssue {
+    pub id: String,
+    pub key: String,
+    pub fields: Option<RawIssueFields>,
+}
+
+impl RawCreatedIssue {
+    pub(crate) fn into_domain(self, cloud: bool) -> Issue {
+        if let Some(fields) = self.fields {
+            RawIssue {
+                id: self.id,
+                key: self.key,
+                fields,
+            }
+            .into_domain(cloud)
+        } else {
+            Issue {
+                id: self.id,
+                key: self.key,
+                ..Issue::default()
+            }
+        }
+    }
+}
+
+/// Fetches creatable issue types for `project` from `{api_prefix}/issue/createmeta/{project}/issuetypes`.
+pub(crate) async fn fetch_createmeta_issue_types(
+    http: &HttpClient,
+    api_prefix: &str,
+    project: &str,
+) -> Result<Vec<IssueTypeMeta>, BackendError> {
+    let project = project.trim();
+    if project.is_empty() {
+        return Err(BackendError::InvalidConfig(
+            "project key cannot be empty for create_issue_types".to_string(),
+        ));
+    }
+
+    let path = format!("{api_prefix}/issue/createmeta/{project}/issuetypes");
+    let mut all = Vec::new();
+    let mut start_at: u32 = 0;
+    let mut page_size: u32 = 50;
+
+    for page_idx in 0..10_u32 {
+        let query: Vec<(&str, String)> = if page_idx == 0 {
+            Vec::new()
+        } else {
+            vec![
+                ("startAt", start_at.to_string()),
+                ("maxResults", page_size.to_string()),
+            ]
+        };
+        let resp: RawCreateMetaIssueTypesResponse =
+            http.send_json(Method::GET, &path, &query, None).await?;
+        let raw_items = if !resp.issue_types.is_empty() {
+            resp.issue_types
+        } else {
+            resp.values
+        };
+        let batch_len = raw_items.len() as u32;
+        for item in raw_items
+            .into_iter()
+            .filter_map(RawIssueTypeMeta::into_domain)
+        {
+            if !all.iter().any(|existing: &IssueTypeMeta| {
+                existing.id == item.id && existing.name == item.name
+            }) {
+                all.push(item);
+            }
+        }
+        let next_start = resp.start_at.saturating_add(batch_len);
+        if resp.max_results > 0 {
+            page_size = resp.max_results;
+        }
+        let reached_end = batch_len == 0
+            || resp.is_last == Some(true)
+            || (resp.total == 0 && resp.is_last.is_none())
+            || (resp.total > 0 && next_start >= resp.total);
+        if reached_end {
+            break;
+        }
+        start_at = next_start;
+    }
+
+    Ok(all)
+}
+
+/// Fetches create field metadata for `project` + `issue_type_id` from `{api_prefix}/issue/createmeta/{project}/issuetypes/{issue_type_id}`.
+pub(crate) async fn fetch_createmeta_fields(
+    http: &HttpClient,
+    api_prefix: &str,
+    project: &str,
+    issue_type_id: &str,
+) -> Result<Vec<FieldMeta>, BackendError> {
+    let project = project.trim();
+    let issue_type_id = issue_type_id.trim();
+    if project.is_empty() || issue_type_id.is_empty() {
+        return Err(BackendError::InvalidConfig(
+            "project and issue_type cannot be empty for create_meta".to_string(),
+        ));
+    }
+
+    let path = format!("{api_prefix}/issue/createmeta/{project}/issuetypes/{issue_type_id}");
+    let mut all = Vec::new();
+    let mut start_at: u32 = 0;
+    let mut page_size: u32 = 50;
+
+    for page_idx in 0..10_u32 {
+        let query: Vec<(&str, String)> = if page_idx == 0 {
+            Vec::new()
+        } else {
+            vec![
+                ("startAt", start_at.to_string()),
+                ("maxResults", page_size.to_string()),
+            ]
+        };
+        let resp: RawCreateMetaFieldsResponse =
+            http.send_json(Method::GET, &path, &query, None).await?;
+        let batch: Vec<FieldMeta> = match resp.fields {
+            Some(RawFieldCollection::List(list)) => list
+                .into_iter()
+                .map(|m| m.into_domain(String::new()))
+                .filter(|f| !f.key.trim().is_empty())
+                .collect(),
+            Some(RawFieldCollection::Map(map)) => map
+                .into_iter()
+                .map(|(k, m)| m.into_domain(k))
+                .filter(|f| !f.key.trim().is_empty())
+                .collect(),
+            None => resp
+                .values
+                .into_iter()
+                .map(|m| m.into_domain(String::new()))
+                .filter(|f| !f.key.trim().is_empty())
+                .collect(),
+        };
+        let batch_len = batch.len() as u32;
+        for field in batch {
+            if !all
+                .iter()
+                .any(|existing: &FieldMeta| existing.key == field.key)
+            {
+                all.push(field);
+            }
+        }
+        let next_start = resp.start_at.saturating_add(batch_len);
+        if resp.max_results > 0 {
+            page_size = resp.max_results;
+        }
+        let reached_end = batch_len == 0
+            || resp.is_last == Some(true)
+            || (resp.total == 0 && resp.is_last.is_none())
+            || (resp.total > 0 && next_start >= resp.total);
+        if reached_end {
+            break;
+        }
+        start_at = next_start;
+    }
+
+    all.sort_by(|a, b| b.required.cmp(&a.required).then_with(|| a.key.cmp(&b.key)));
+    Ok(all)
 }
 
 /// Builds the JSON payload for `POST /rest/api/{2|3}/issue/{key}/transitions`.

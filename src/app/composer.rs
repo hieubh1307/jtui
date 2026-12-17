@@ -29,6 +29,13 @@ pub enum ComposerTarget {
         /// Jira comment ID being updated.
         comment_id: String,
     },
+    /// Edit the Markdown description of a new issue or sub-task being created (P1b).
+    IssueDescription {
+        /// Target Jira project key (e.g. `"PROJ"`).
+        project: String,
+        /// Target issue type display name (e.g. `"Bug"`, `"Sub-task"`).
+        issue_type: String,
+    },
 }
 
 /// Floating `@` mention autocomplete popup state.
@@ -171,6 +178,28 @@ impl ComposerOverlay {
         )
     }
 
+    /// Creates a composer overlay for editing the Markdown description of a new issue/sub-task.
+    #[must_use]
+    pub fn issue_description(
+        seq: u64,
+        project: String,
+        issue_type: String,
+        deployment: DeploymentType,
+        initial_markdown: String,
+    ) -> Self {
+        Self::with_initial_text(
+            seq,
+            project.clone(),
+            deployment,
+            ComposerTarget::IssueDescription {
+                project,
+                issue_type,
+            },
+            initial_markdown,
+            detect_editor_display_name(),
+        )
+    }
+
     /// Creates a composer overlay with explicit initial text and editor display name (deterministic for tests).
     #[must_use]
     pub fn with_initial_text(
@@ -181,7 +210,15 @@ impl ComposerOverlay {
         initial_text: String,
         detected_editor: String,
     ) -> Self {
-        let textarea = build_textarea(&initial_text);
+        let placeholder = match &target {
+            ComposerTarget::IssueDescription { .. } => {
+                "Write description in Markdown… (@ to mention, Ctrl+E for $EDITOR)"
+            }
+            ComposerTarget::New | ComposerTarget::Edit { .. } => {
+                "Write comment in Markdown… (@ to mention, Ctrl+E for $EDITOR)"
+            }
+        };
+        let textarea = build_textarea(&initial_text, placeholder);
         Self {
             seq,
             issue_key,
@@ -208,7 +245,12 @@ impl ComposerOverlay {
 
     /// Replaces the entire editor contents (e.g. after returning from `$EDITOR`) and positions cursor at end.
     pub fn replace_text(&mut self, new_text: String) {
-        self.textarea = build_textarea(&new_text);
+        let placeholder = if self.is_issue_description() {
+            "Write description in Markdown… (@ to mention, Ctrl+E for $EDITOR)"
+        } else {
+            "Write comment in Markdown… (@ to mention, Ctrl+E for $EDITOR)"
+        };
+        self.textarea = build_textarea(&new_text, placeholder);
         self.textarea.move_cursor(CursorMove::Bottom);
         self.textarea.move_cursor(CursorMove::End);
         self.mention = None;
@@ -237,6 +279,12 @@ impl ComposerOverlay {
     #[must_use]
     pub fn is_edit(&self) -> bool {
         matches!(self.target, ComposerTarget::Edit { .. })
+    }
+
+    /// Returns `true` when composing an issue description during issue/sub-task creation.
+    #[must_use]
+    pub fn is_issue_description(&self) -> bool {
+        matches!(self.target, ComposerTarget::IssueDescription { .. })
     }
 
     /// Returns the human-readable target format label (`"ADF"` for Cloud, `"Wiki"` for DC/Server).
@@ -514,7 +562,7 @@ impl ComposerOverlay {
     }
 }
 
-fn build_textarea(initial: &str) -> TextArea<'static> {
+fn build_textarea(initial: &str, placeholder: &str) -> TextArea<'static> {
     let lines: Vec<String> = if initial.is_empty() {
         vec![String::new()]
     } else {
@@ -523,7 +571,7 @@ fn build_textarea(initial: &str) -> TextArea<'static> {
     let mut textarea = TextArea::new(lines);
     textarea.set_wrap_mode(WrapMode::Word);
     textarea.set_cursor_line_style(ratatui::style::Style::default());
-    textarea.set_placeholder_text("Write comment in Markdown… (@ to mention, Ctrl+E for $EDITOR)");
+    textarea.set_placeholder_text(placeholder);
     textarea
 }
 

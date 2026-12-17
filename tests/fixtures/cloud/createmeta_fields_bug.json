@@ -1,0 +1,83 @@
+{
+  "maxResults": 50,
+  "startAt": 0,
+  "total": 9,
+  "fields": [
+    {
+      "required": true,
+      "schema": { "type": "project", "system": "project" },
+      "name": "Project",
+      "fieldId": "project",
+      "operations": ["set"]
+    },
+    {
+      "required": true,
+      "schema": { "type": "issuetype", "system": "issuetype" },
+      "name": "Issue Type",
+      "fieldId": "issuetype",
+      "operations": ["set"]
+    },
+    {
+      "required": true,
+      "schema": { "type": "string", "system": "summary" },
+      "name": "Summary",
+      "fieldId": "summary",
+      "operations": ["set"]
+    },
+    {
+      "required": false,
+      "schema": { "type": "string", "system": "description" },
+      "name": "Description",
+      "fieldId": "description",
+      "operations": ["set"]
+    },
+    {
+      "required": true,
+      "schema": { "type": "array", "items": "component", "system": "components" },
+      "name": "Components",
+      "fieldId": "components",
+      "operations": ["add", "set", "remove"],
+      "allowedValues": [
+        { "id": "10100", "name": "frontend" },
+        { "id": "10101", "name": "ui-table" },
+        { "id": "10102", "name": "billing-api" }
+      ]
+    },
+    {
+      "required": false,
+      "schema": { "type": "priority", "system": "priority" },
+      "name": "Priority",
+      "fieldId": "priority",
+      "hasDefaultValue": true,
+      "defaultValue": { "id": "3", "name": "Medium" },
+      "operations": ["set"],
+      "allowedValues": [
+        { "id": "1", "name": "Highest", "description": "Blocks production release" },
+        { "id": "2", "name": "High", "description": "Important sprint commitment" },
+        { "id": "3", "name": "Medium", "description": "Standard priority" },
+        { "id": "4", "name": "Low", "description": "Nice to have" }
+      ]
+    },
+    {
+      "required": false,
+      "schema": { "type": "user", "system": "assignee" },
+      "name": "Assignee",
+      "fieldId": "assignee",
+      "operations": ["set"]
+    },
+    {
+      "required": false,
+      "schema": { "type": "array", "items": "string", "system": "labels" },
+      "name": "Labels",
+      "fieldId": "labels",
+      "operations": ["add", "set", "remove"]
+    },
+    {
+      "required": false,
+      "schema": { "type": "date", "system": "duedate" },
+      "name": "Due Date",
+      "fieldId": "duedate",
+      "operations": ["set"]
+    }
+  ]
+}

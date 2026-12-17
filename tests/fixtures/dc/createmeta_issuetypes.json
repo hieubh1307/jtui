@@ -1,0 +1,26 @@
+{
+  "maxResults": 50,
+  "startAt": 0,
+  "total": 3,
+  "isLast": true,
+  "values": [
+    {
+      "id": "1",
+      "name": "Bug",
+      "description": "A problem or defect impacting users",
+      "subtask": false
+    },
+    {
+      "id": "3",
+      "name": "Task",
+      "description": "Engineering or operational task",
+      "subtask": false
+    },
+    {
+      "id": "5",
+      "name": "Sub-task",
+      "description": "Child task tracked under a parent issue",
+      "subtask": true
+    }
+  ]
+}

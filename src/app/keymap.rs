@@ -26,6 +26,12 @@ pub enum KeyContext {
     EditFieldPicker,
     /// Editing a chosen issue field inside the edit-field form overlay.
     EditFieldForm,
+    /// Entering a target project key in the create-issue modal overlay.
+    CreateProject,
+    /// Picking an issue type or template in the create-issue modal overlay.
+    CreateIssueType,
+    /// Filling createmeta fields in the create-issue / sub-task modal overlay.
+    CreateForm,
     /// Writing or previewing a comment inside the comment composer overlay.
     Composer,
     /// Choosing an `@` mention candidate inside the comment composer.
@@ -148,6 +154,10 @@ pub enum Action {
     EditPriority,
     /// Open quick labels editor (`l`) for the active issue.
     EditLabels,
+    /// Open the create-issue modal (`n`).
+    NewIssue,
+    /// Open the create-subtask modal (`N` on Detail) parented to the current issue.
+    NewSubtask,
     /// Open the comment composer overlay for the active issue.
     Comment,
     /// Edit the current user's latest comment on the Comments tab.
@@ -462,6 +472,11 @@ impl Default for Keymap {
             },
             KeyBinding {
                 context: Some(KeyContext::List),
+                chord: KeyChord::plain(KeyCode::Char('n')),
+                action: Action::NewIssue,
+            },
+            KeyBinding {
+                context: Some(KeyContext::List),
                 chord: KeyChord::plain(KeyCode::Char('c')),
                 action: Action::Comment,
             },
@@ -650,6 +665,16 @@ impl Default for Keymap {
                 context: Some(KeyContext::Detail),
                 chord: KeyChord::plain(KeyCode::Char('l')),
                 action: Action::EditLabels,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Detail),
+                chord: KeyChord::plain(KeyCode::Char('n')),
+                action: Action::NewIssue,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Detail),
+                chord: KeyChord::plain(KeyCode::Char('N')),
+                action: Action::NewSubtask,
             },
             KeyBinding {
                 context: Some(KeyContext::Detail),
@@ -939,6 +964,9 @@ impl Keymap {
                         | KeyContext::TransitionForm
                         | KeyContext::EditFieldPicker
                         | KeyContext::EditFieldForm
+                        | KeyContext::CreateProject
+                        | KeyContext::CreateIssueType
+                        | KeyContext::CreateForm
                         | KeyContext::Composer
                         | KeyContext::ComposerMention
                         | KeyContext::Confirm
@@ -1008,6 +1036,15 @@ impl Keymap {
                     HelpRow {
                         keys: "label [tag]".to_string(),
                         description: "Edit issue labels (add or remove tags)".to_string(),
+                    },
+                    HelpRow {
+                        keys: "new [type|template]".to_string(),
+                        description: "Create a new Jira issue from createmeta or template"
+                            .to_string(),
+                    },
+                    HelpRow {
+                        keys: "subtask [template]".to_string(),
+                        description: "Create a new sub-task under the active issue".to_string(),
                     },
                     HelpRow {
                         keys: "comment".to_string(),
@@ -1502,6 +1539,60 @@ impl Keymap {
                     label: "cancel",
                 },
             ],
+            KeyContext::CreateProject => vec![
+                KeyHint {
+                    keys: "Type".to_string(),
+                    label: "project key",
+                },
+                KeyHint {
+                    keys: "Enter".to_string(),
+                    label: "load types",
+                },
+                KeyHint {
+                    keys: "Esc".to_string(),
+                    label: "cancel",
+                },
+            ],
+            KeyContext::CreateIssueType => vec![
+                KeyHint {
+                    keys: "Type".to_string(),
+                    label: "fuzzy filter",
+                },
+                KeyHint {
+                    keys: "↑/↓".to_string(),
+                    label: "move",
+                },
+                KeyHint {
+                    keys: "Enter".to_string(),
+                    label: "select",
+                },
+                KeyHint {
+                    keys: "Tab".to_string(),
+                    label: "project",
+                },
+                KeyHint {
+                    keys: "Esc".to_string(),
+                    label: "cancel",
+                },
+            ],
+            KeyContext::CreateForm => vec![
+                KeyHint {
+                    keys: "Tab".to_string(),
+                    label: "next field",
+                },
+                KeyHint {
+                    keys: "Ctrl+E".to_string(),
+                    label: "composer",
+                },
+                KeyHint {
+                    keys: "Ctrl+S".to_string(),
+                    label: "create",
+                },
+                KeyHint {
+                    keys: "Esc".to_string(),
+                    label: "back",
+                },
+            ],
             KeyContext::Composer => vec![
                 KeyHint {
                     keys: "@".to_string(),
@@ -1649,6 +1740,7 @@ fn default_scopes_for_action(action: Action) -> Vec<Option<KeyContext>> {
         | Action::Assign
         | Action::EditPriority
         | Action::EditLabels
+        | Action::NewIssue
         | Action::Comment => vec![Some(KeyContext::List), Some(KeyContext::Detail)],
         Action::SelectFilter(_) | Action::StartFuzzyFilter | Action::StartJqlEdit => {
             vec![Some(KeyContext::List)]
@@ -1657,6 +1749,7 @@ fn default_scopes_for_action(action: Action) -> Vec<Option<KeyContext>> {
         | Action::NextTab
         | Action::PrevTab
         | Action::OpenImageViewer
+        | Action::NewSubtask
         | Action::EditComment
         | Action::DeleteComment => vec![Some(KeyContext::Detail)],
         Action::SaveAttachment => vec![Some(KeyContext::Detail), Some(KeyContext::ImageViewer)],
@@ -1717,6 +1810,8 @@ fn action_description(action: Action, context: Option<KeyContext>) -> &'static s
         (Action::Assign, _) => "Assign issue (`me` or user search)",
         (Action::EditPriority, _) => "Edit issue priority",
         (Action::EditLabels, _) => "Edit issue labels",
+        (Action::NewIssue, _) => "Create a new Jira issue",
+        (Action::NewSubtask, _) => "Create a new sub-task of current issue",
         (Action::Comment, _) => "Write new comment (inline or $EDITOR)",
         (Action::EditComment, _) => "Edit your latest comment (Comments tab)",
         (Action::DeleteComment, _) => "Delete your latest comment (Comments tab)",
@@ -1757,6 +1852,12 @@ fn parse_action_name(raw: &str) -> Option<Action> {
         "assign" | "assignee" => Some(Action::Assign),
         "priority" | "edit_priority" | "edit-priority" => Some(Action::EditPriority),
         "label" | "labels" | "edit_labels" | "edit-labels" => Some(Action::EditLabels),
+        "new" | "new_issue" | "new-issue" | "create" | "create_issue" | "create-issue" => {
+            Some(Action::NewIssue)
+        }
+        "subtask" | "new_subtask" | "new-subtask" | "create_subtask" | "create-subtask" => {
+            Some(Action::NewSubtask)
+        }
         "comment" => Some(Action::Comment),
         "edit_comment" => Some(Action::EditComment),
         "delete_comment" => Some(Action::DeleteComment),

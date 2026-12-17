@@ -6,7 +6,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{App, Overlay, Screen, ToastLevel};
+use crate::app::{App, CreateIssueStep, Overlay, Screen, ToastLevel};
 use crate::ui::theme::Theme;
 
 /// Renders the bottom single-line footer with keymap hints (or toast) and page badge.
@@ -65,6 +65,23 @@ fn page_badge(app: &App) -> String {
         return match overlay {
             Overlay::Transition(tr) => format!("[MODAL: TRANSITION · {}]", tr.issue_key),
             Overlay::EditField(ef) => format!("[MODAL: EDIT · {}]", ef.issue_key),
+            Overlay::CreateIssue(ci) => match &ci.step {
+                CreateIssueStep::ComposeDescription { .. } => {
+                    format!("[MODAL: DESCRIPTION · {}]", ci.project)
+                }
+                _ if ci.is_subtask() => format!(
+                    "[MODAL: SUB-TASK · {}]",
+                    ci.parent_key.as_deref().unwrap_or(&ci.project)
+                ),
+                _ => format!(
+                    "[MODAL: CREATE · {}]",
+                    if ci.project.is_empty() {
+                        "NEW"
+                    } else {
+                        ci.project.as_str()
+                    }
+                ),
+            },
             Overlay::Composer(c) => {
                 if c.is_edit() {
                     "[PAGE: COMMENTS · EDIT]".to_string()

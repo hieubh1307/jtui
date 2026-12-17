@@ -8,13 +8,14 @@ use serde_json::json;
 use crate::backend::http::HttpClient;
 use crate::backend::{
     BackendError, DEFAULT_DETAIL_FIELDS, DEFAULT_LIST_FIELDS, DEFAULT_PAGE_SIZE, JiraBackend,
-    RawComment, RawCommentsResponse, RawEditMetaResponse, RawIssue, RawTransitionsResponse,
-    RawUser, build_comment_payload, build_edit_payload, build_transition_payload,
-    comment_page_params, detect,
+    RawComment, RawCommentsResponse, RawCreatedIssue, RawEditMetaResponse, RawIssue,
+    RawTransitionsResponse, RawUser, build_comment_payload, build_create_payload,
+    build_edit_payload, build_transition_payload, comment_page_params, detect,
+    fetch_createmeta_fields, fetch_createmeta_issue_types,
 };
 use crate::domain::{
-    Attachment, Comment, CommentPage, ComposedBody, DeploymentType, FieldMeta, Issue, PageCursor,
-    SearchPage, ServerInfo, Transition, User,
+    Attachment, Comment, CommentPage, ComposedBody, DeploymentType, FieldMeta, Issue,
+    IssueTypeMeta, PageCursor, SearchPage, ServerInfo, Transition, User,
 };
 
 /// Jira Cloud backend speaking REST API v3 (`/rest/api/3`).
@@ -228,13 +229,39 @@ impl JiraBackend for CloudBackend {
             .await
     }
 
+    async fn create_issue_types(&self, project: &str) -> Result<Vec<IssueTypeMeta>, BackendError> {
+        fetch_createmeta_issue_types(&self.http, "/rest/api/3", project).await
+    }
+
+    async fn create_meta(
+        &self,
+        project: &str,
+        issue_type: &str,
+    ) -> Result<Vec<FieldMeta>, BackendError> {
+        fetch_createmeta_fields(&self.http, "/rest/api/3", project, issue_type).await
+    }
+
+    async fn create(&self, fields: &serde_json::Value) -> Result<Issue, BackendError> {
+        let payload = build_create_payload(fields)?;
+        let raw: RawCreatedIssue = self
+            .http
+            .send_json(Method::POST, "/rest/api/3/issue", &[], Some(&payload))
+            .await?;
+        Ok(raw.into_domain(true))
+    }
+
     async fn assignable_users(&self, key: &str, query: &str) -> Result<Vec<User>, BackendError> {
+        let scope_param = if key.contains('-') {
+            ("issueKey", key.to_string())
+        } else {
+            ("project", key.to_string())
+        };
         let raw: Vec<RawUser> = self
             .http
             .send_json(
                 Method::GET,
                 "/rest/api/3/user/assignable/search",
-                &[("issueKey", key.to_string()), ("query", query.to_string())],
+                &[scope_param, ("query", query.to_string())],
                 None,
             )
             .await?;

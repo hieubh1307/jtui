@@ -1,0 +1,31 @@
+{
+  "maxResults": 50,
+  "startAt": 0,
+  "total": 4,
+  "issueTypes": [
+    {
+      "id": "10004",
+      "name": "Bug",
+      "description": "A problem or defect impacting users",
+      "subtask": false
+    },
+    {
+      "id": "10001",
+      "name": "Story",
+      "description": "User-facing product capability",
+      "subtask": false
+    },
+    {
+      "id": "10002",
+      "name": "Task",
+      "description": "Engineering or operational task",
+      "subtask": false
+    },
+    {
+      "id": "10003",
+      "name": "Sub-task",
+      "description": "Child task tracked under a parent issue",
+      "subtask": true
+    }
+  ]
+}

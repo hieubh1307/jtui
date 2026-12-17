@@ -19,7 +19,9 @@ use crate::app::{App, DetailTab, Overlay, Screen};
 use crate::ui::detail::composer::{render_composer_overlay, render_confirm_overlay};
 use crate::ui::detail::render_detail;
 use crate::ui::footer::render_footer;
-use crate::ui::form::{render_edit_field_overlay, render_transition_overlay};
+use crate::ui::form::{
+    render_create_issue_overlay, render_edit_field_overlay, render_transition_overlay,
+};
 use crate::ui::help::render_help_overlay;
 use crate::ui::image_viewer::render_image_viewer;
 use crate::ui::list::render_list;
@@ -42,6 +44,9 @@ pub fn view(frame: &mut Frame<'_>, app: &App) {
             Overlay::EditField(ef) => {
                 let issue_snapshot = app.active_issue_snapshot(&ef.issue_key);
                 render_edit_field_overlay(frame, root[0], ef, issue_snapshot.as_ref(), &theme);
+            }
+            Overlay::CreateIssue(ci) => {
+                render_create_issue_overlay(frame, root[0], ci, &theme);
             }
             Overlay::Composer(composer) => {
                 let anchored_on_detail_comments = matches!(

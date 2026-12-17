@@ -16,10 +16,12 @@ use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
 use serde_json::{Map, Value, json};
 
 use crate::app::{
+    CreateIssueOverlay, CreateIssueStep, CreateIssueTypePickerState, CreatePickerItem,
     EditFieldOverlay, EditFieldStep, FieldPickerState, TransitionOverlay, TransitionStep,
 };
+use crate::config::IssueTemplate;
 use crate::doc::compose::{doc_to_markdown, markdown_to_adf, markdown_to_wiki};
-use crate::domain::{AllowedValue, DeploymentType, FieldMeta, Issue, User};
+use crate::domain::{AllowedValue, DeploymentType, FieldMeta, Issue, IssueTypeMeta, User};
 use crate::ui::layout::{fit_to_width, truncate_tail_to_width, truncate_to_width};
 use crate::ui::theme::Theme;
 
@@ -491,6 +493,15 @@ impl FormField {
                 if trimmed.is_empty() {
                     return None;
                 }
+                let is_parent_field = self.meta.key.eq_ignore_ascii_case("parent")
+                    || self
+                        .meta
+                        .schema_system
+                        .as_deref()
+                        .is_some_and(|s| s.eq_ignore_ascii_case("parent"));
+                if is_parent_field {
+                    return Some(json!({ "key": trimmed.to_ascii_uppercase() }));
+                }
                 let rich_system = self.meta.schema_system.as_deref().is_some_and(|s| {
                     s.eq_ignore_ascii_case("description") || s.eq_ignore_ascii_case("environment")
                 }) || self.meta.key.eq_ignore_ascii_case("description")
@@ -619,6 +630,9 @@ impl FormField {
             } => "datetime",
             FieldControl::Date { .. } => "YYYY-MM-DD",
             FieldControl::Number { .. } => "number",
+            FieldControl::Textarea { .. } if is_description_field(&self.meta) => {
+                "Markdown · Ctrl+E composer"
+            }
             FieldControl::Textarea { .. } => "multiline",
             FieldControl::Text { .. } if self.meta.required => "required",
             FieldControl::Text { .. } => "text",
@@ -696,6 +710,162 @@ impl FormState {
             form_errors: Vec::new(),
             validation_attempted: false,
         }
+    }
+
+    /// Builds a dynamic [`FormState`] for creating a new issue or sub-task from `create_meta`.
+    ///
+    /// Excludes `project` and `issuetype` (already selected), excludes `parent` when `parent_key`
+    /// is fixed (sub-task creation), excludes `attachment` (uploaded separately in P1c), orders
+    /// `summary` and `description` first, wires `me_user` on user pickers, and applies any
+    /// configured [`IssueTemplate`] prefill.
+    #[must_use]
+    pub fn from_create_fields(
+        fields_meta: &[FieldMeta],
+        parent_key: Option<&str>,
+        template: Option<&IssueTemplate>,
+        current_user: Option<&User>,
+    ) -> Self {
+        let mut filtered: Vec<FieldMeta> = fields_meta
+            .iter()
+            .filter(|meta| {
+                let sys = meta
+                    .schema_system
+                    .as_deref()
+                    .unwrap_or(&meta.key)
+                    .to_ascii_lowercase();
+                let key = meta.key.to_ascii_lowercase();
+                if matches!(
+                    sys.as_str(),
+                    "project" | "issuetype" | "attachment" | "issuelinks"
+                ) || matches!(
+                    key.as_str(),
+                    "project" | "issuetype" | "attachment" | "issuelinks"
+                ) {
+                    return false;
+                }
+                if parent_key.is_some() && (sys == "parent" || key == "parent") {
+                    return false;
+                }
+                true
+            })
+            .cloned()
+            .collect();
+
+        filtered.sort_by(|a, b| {
+            create_field_rank(a)
+                .cmp(&create_field_rank(b))
+                .then_with(|| b.required.cmp(&a.required))
+                .then_with(|| a.key.cmp(&b.key))
+        });
+
+        let mut fields: Vec<FormField> = filtered
+            .into_iter()
+            .map(|meta| {
+                let mut field = FormField::from_meta(meta);
+                if let FieldControl::UserPicker(picker) = &mut field.control {
+                    picker.me_user = current_user.cloned();
+                }
+                field
+            })
+            .collect();
+
+        if let Some(tpl) = template {
+            if let Some(prefix) = tpl.summary_prefix.as_deref().filter(|s| !s.is_empty())
+                && let Some(summary_field) = fields.iter_mut().find(|f| is_summary_field(&f.meta))
+                && let FieldControl::Text { value } = &mut summary_field.control
+            {
+                *value = prefix.to_string();
+            }
+            if let Some(desc) = tpl.description.as_deref().filter(|s| !s.is_empty())
+                && let Some(desc_field) = fields.iter_mut().find(|f| is_description_field(&f.meta))
+                && let FieldControl::Textarea { value } = &mut desc_field.control
+            {
+                *value = desc.to_string();
+            }
+        }
+
+        Self {
+            fields,
+            focused: 0,
+            form_errors: Vec::new(),
+            validation_attempted: false,
+        }
+    }
+
+    /// Returns `true` when this form includes a `description` rich-text field.
+    #[must_use]
+    pub fn has_description_field(&self) -> bool {
+        self.fields.iter().any(|f| is_description_field(&f.meta))
+    }
+
+    /// Returns the current Markdown text of the `description` field, if present.
+    #[must_use]
+    pub fn description_text(&self) -> String {
+        self.fields
+            .iter()
+            .find(|f| is_description_field(&f.meta))
+            .map(|f| match &f.control {
+                FieldControl::Textarea { value } | FieldControl::Text { value } => value.clone(),
+                _ => String::new(),
+            })
+            .unwrap_or_default()
+    }
+
+    /// Updates the `description` field text from the Markdown composer and focuses it.
+    pub fn set_description_text(&mut self, text: String) {
+        if let Some((idx, field)) = self
+            .fields
+            .iter_mut()
+            .enumerate()
+            .find(|(_, f)| is_description_field(&f.meta))
+        {
+            match &mut field.control {
+                FieldControl::Textarea { value } | FieldControl::Text { value } => {
+                    *value = text;
+                }
+                _ => {}
+            }
+            field.clear_errors();
+            self.focused = idx;
+        }
+    }
+
+    /// Returns the current trimmed summary text if a `summary` field is present.
+    #[must_use]
+    pub fn summary_text(&self) -> String {
+        self.fields
+            .iter()
+            .find(|f| is_summary_field(&f.meta))
+            .map(|f| match &f.control {
+                FieldControl::Text { value } | FieldControl::Textarea { value } => {
+                    value.trim().to_string()
+                }
+                _ => String::new(),
+            })
+            .unwrap_or_default()
+    }
+
+    /// Formats a compact one-line API payload summary for the create-issue modal preview bar.
+    #[must_use]
+    pub fn create_payload_preview(
+        &self,
+        project: &str,
+        issue_type_name: &str,
+        parent_key: Option<&str>,
+    ) -> String {
+        let mut parts = vec![
+            format!("project={project}"),
+            format!("issuetype={issue_type_name}"),
+        ];
+        if let Some(parent) = parent_key {
+            parts.push(format!("parent={parent}"));
+        }
+        for field in &self.fields {
+            if let Some(summary) = field.preview_summary() {
+                parts.push(format!("{}={summary}", field.meta.key));
+            }
+        }
+        format!("API Payload Preview: POST /issue  {}", parts.join("  "))
     }
 
     /// Resolves any pending user-picker text shortcuts (`me` / `none`) across all fields.
@@ -1385,6 +1555,34 @@ fn is_unassign_keyword(trimmed: &str) -> bool {
         trimmed.to_ascii_lowercase().as_str(),
         "none" | "unassign" | "unassigned" | "clear"
     )
+}
+
+fn is_summary_field(meta: &FieldMeta) -> bool {
+    meta.key.eq_ignore_ascii_case("summary")
+        || meta
+            .schema_system
+            .as_deref()
+            .is_some_and(|s| s.eq_ignore_ascii_case("summary"))
+}
+
+fn is_description_field(meta: &FieldMeta) -> bool {
+    meta.key.eq_ignore_ascii_case("description")
+        || meta
+            .schema_system
+            .as_deref()
+            .is_some_and(|s| s.eq_ignore_ascii_case("description"))
+}
+
+fn create_field_rank(meta: &FieldMeta) -> u8 {
+    if is_summary_field(meta) {
+        0
+    } else if is_description_field(meta) {
+        1
+    } else if meta.required {
+        2
+    } else {
+        3
+    }
 }
 
 fn seed_control_from_issue(meta: &FieldMeta, control: &mut FieldControl, issue: &Issue) {
@@ -2105,6 +2303,8 @@ fn render_field_control(
             if value.is_empty() && !focused {
                 let placeholder = if field.is_comment {
                     "Optional note posted with transition…"
+                } else if is_description_field(&field.meta) {
+                    "Write Markdown or press Ctrl+E for Composer ($EDITOR / @mentions / preview)…"
                 } else {
                     "Enter details…"
                 };
@@ -3140,6 +3340,629 @@ fn render_edit_single_field_form(
     frame.render_widget(Paragraph::new(Line::from(spans)), sections[8]);
 }
 
+/// Renders the centered create-issue / sub-task modal overlay (project input, type/template picker,
+/// createmeta dynamic form, or embedded Markdown description composer).
+pub fn render_create_issue_overlay(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    overlay: &CreateIssueOverlay,
+    theme: &Theme,
+) {
+    if let CreateIssueStep::ComposeDescription { composer, .. } = &overlay.step {
+        crate::ui::detail::composer::render_composer_overlay(frame, area, composer, false, theme);
+        return;
+    }
+
+    if area.width < 24 || area.height < 10 {
+        return;
+    }
+
+    let modal_area = match &overlay.step {
+        CreateIssueStep::Form { .. } => centered_rect(area, 100, 28, 56, 16),
+        CreateIssueStep::PickIssueType(_) => centered_rect(area, 90, 20, 48, 12),
+        CreateIssueStep::EnterProject { .. } => centered_rect(area, 64, 11, 42, 8),
+        CreateIssueStep::LoadingIssueTypes
+        | CreateIssueStep::LoadIssueTypesError(_)
+        | CreateIssueStep::LoadingFields { .. }
+        | CreateIssueStep::LoadFieldsError { .. } => centered_rect(area, 68, 9, 42, 7),
+        CreateIssueStep::ComposeDescription { .. } => unreachable!(),
+    };
+
+    frame.render_widget(Clear, modal_area);
+
+    let title_left = match (&overlay.parent_key, &overlay.step) {
+        (Some(parent), CreateIssueStep::Form { issue_type, .. }) => {
+            format!(" New Sub-task ({}) · Parent {} ", issue_type.name, parent)
+        }
+        (Some(parent), _) => format!(" New Sub-task · Parent {} ", parent),
+        (None, CreateIssueStep::Form { issue_type, .. }) => {
+            format!(" New {} · {} ", issue_type.name, overlay.project)
+        }
+        (None, _) if !overlay.project.is_empty() => format!(" New Issue · {} ", overlay.project),
+        (None, _) => " New Issue ".to_string(),
+    };
+
+    let title_right = match &overlay.step {
+        CreateIssueStep::EnterProject { .. } => " Step 1 · Project ".to_string(),
+        CreateIssueStep::LoadingIssueTypes => " Loading issue types… ".to_string(),
+        CreateIssueStep::LoadIssueTypesError(_) | CreateIssueStep::LoadFieldsError { .. } => {
+            " Error ".to_string()
+        }
+        CreateIssueStep::PickIssueType(picker) => format!(
+            " {}/{} choices ",
+            picker.filtered_indices.len(),
+            picker.items.len()
+        ),
+        CreateIssueStep::LoadingFields { issue_type, .. } => {
+            format!(" Loading {} fields… ", issue_type.name)
+        }
+        CreateIssueStep::Form { form, .. } => {
+            let (valid, total) = form.required_counts();
+            if overlay.submitting {
+                " Creating… ".to_string()
+            } else if form.error_count() > 0 {
+                format!(" Errors: {} ", form.error_count())
+            } else if total == 0 {
+                " Ctrl+S create ".to_string()
+            } else if valid == total {
+                format!(" Required: {valid}/{total} valid ")
+            } else {
+                format!(" Required: {valid}/{total} ")
+            }
+        }
+        CreateIssueStep::ComposeDescription { .. } => String::new(),
+    };
+
+    let right_style = match &overlay.step {
+        CreateIssueStep::LoadIssueTypesError(_) | CreateIssueStep::LoadFieldsError { .. } => {
+            theme.error
+        }
+        CreateIssueStep::Form { form, .. } => {
+            let (valid, total) = form.required_counts();
+            if form.error_count() > 0 {
+                theme.error
+            } else if total > 0 && valid == total {
+                theme.success
+            } else {
+                theme.info
+            }
+        }
+        _ => theme.muted,
+    };
+
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(theme.border_focused)
+        .title(Line::from(Span::styled(title_left, theme.accent)).left_aligned())
+        .title(Line::from(Span::styled(title_right, right_style)).right_aligned());
+    let inner = block.inner(modal_area);
+    frame.render_widget(block, modal_area);
+
+    if inner.width < 10 || inner.height < 3 {
+        return;
+    }
+
+    let padded = Rect {
+        x: inner.x + 1,
+        y: inner.y,
+        width: inner.width.saturating_sub(2),
+        height: inner.height,
+    };
+
+    match &overlay.step {
+        CreateIssueStep::EnterProject {
+            project_input,
+            error,
+        } => render_create_project_step(frame, padded, project_input, error.as_deref(), theme),
+        CreateIssueStep::LoadingIssueTypes => {
+            let msg = format!(
+                "Loading creatable issue types for project {}…",
+                overlay.project
+            );
+            let lines = vec![
+                Line::raw(""),
+                Line::from(Span::styled(
+                    truncate_to_width(&msg, usize::from(padded.width)),
+                    theme.info,
+                )),
+                Line::raw(""),
+                Line::from(Span::styled("Press Esc to cancel", theme.muted)),
+            ];
+            frame.render_widget(Paragraph::new(lines), padded);
+        }
+        CreateIssueStep::LoadIssueTypesError(err) => {
+            let mut action_spans = vec![
+                Span::styled("r", theme.keycap),
+                Span::styled(" retry   ", theme.muted),
+            ];
+            if !overlay.is_subtask() {
+                action_spans.push(Span::styled("p", theme.keycap));
+                action_spans.push(Span::styled(" change project   ", theme.muted));
+            }
+            action_spans.push(Span::styled("Esc", theme.keycap));
+            action_spans.push(Span::styled(" close", theme.muted));
+            let lines = vec![
+                Line::raw(""),
+                Line::from(Span::styled(
+                    truncate_to_width(&format!("✗ {err}"), usize::from(padded.width)),
+                    theme.error,
+                )),
+                Line::raw(""),
+                Line::from(action_spans),
+            ];
+            frame.render_widget(Paragraph::new(lines), padded);
+        }
+        CreateIssueStep::PickIssueType(picker) => {
+            render_create_issue_type_picker(frame, padded, overlay, picker, theme);
+        }
+        CreateIssueStep::LoadingFields { issue_type, .. } => {
+            let msg = format!(
+                "Loading createmeta fields for {} / {}…",
+                overlay.project, issue_type.name
+            );
+            let lines = vec![
+                Line::raw(""),
+                Line::from(Span::styled(
+                    truncate_to_width(&msg, usize::from(padded.width)),
+                    theme.info,
+                )),
+                Line::raw(""),
+                Line::from(Span::styled("Press Esc to go back", theme.muted)),
+            ];
+            frame.render_widget(Paragraph::new(lines), padded);
+        }
+        CreateIssueStep::LoadFieldsError {
+            issue_type, error, ..
+        } => {
+            let lines = vec![
+                Line::raw(""),
+                Line::from(Span::styled(
+                    truncate_to_width(
+                        &format!("✗ Failed loading {} fields: {error}", issue_type.name),
+                        usize::from(padded.width),
+                    ),
+                    theme.error,
+                )),
+                Line::raw(""),
+                Line::from(vec![
+                    Span::styled("r", theme.keycap),
+                    Span::styled(" retry   ", theme.muted),
+                    Span::styled("Esc", theme.keycap),
+                    Span::styled(" back", theme.muted),
+                ]),
+            ];
+            frame.render_widget(Paragraph::new(lines), padded);
+        }
+        CreateIssueStep::Form {
+            issue_type,
+            template_name,
+            form,
+        } => render_create_issue_form(
+            frame,
+            padded,
+            overlay,
+            issue_type,
+            template_name.as_deref(),
+            form,
+            theme,
+        ),
+        CreateIssueStep::ComposeDescription { .. } => {}
+    }
+}
+
+fn render_create_project_step(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    project_input: &str,
+    error: Option<&str>,
+    theme: &Theme,
+) {
+    let width = usize::from(area.width);
+    let mut lines = vec![
+        Line::from(Span::styled(
+            "Enter target Jira project key (e.g. PROJ):",
+            theme.text.add_modifier(Modifier::BOLD),
+        )),
+        Line::raw(""),
+        Line::from(vec![
+            Span::styled("Project:  ", theme.muted),
+            Span::styled(
+                truncate_tail_to_width(&format!("{project_input}█"), width.saturating_sub(10)),
+                theme.accent,
+            ),
+        ]),
+    ];
+    if let Some(err) = error {
+        lines.push(Line::raw(""));
+        lines.push(Line::from(Span::styled(
+            truncate_to_width(&format!("✗ {err}"), width),
+            theme.error,
+        )));
+    }
+    lines.push(Line::raw(""));
+    lines.push(Line::from(vec![
+        Span::styled("Enter", theme.keycap),
+        Span::styled(" Load issue types  ·  ", theme.muted),
+        Span::styled("Esc", theme.keycap),
+        Span::styled(" Cancel", theme.muted),
+    ]));
+    frame.render_widget(Paragraph::new(lines), area);
+}
+
+fn render_create_issue_type_picker(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    overlay: &CreateIssueOverlay,
+    picker: &CreateIssueTypePickerState,
+    theme: &Theme,
+) {
+    let width = usize::from(area.width);
+    let err_rows = u16::from(picker.error.is_some());
+    let sections = Layout::vertical([
+        Constraint::Length(1),        // context header (project / parent)
+        Constraint::Length(1),        // subtitle
+        Constraint::Length(1),        // divider
+        Constraint::Length(1),        // fuzzy input
+        Constraint::Length(1),        // divider
+        Constraint::Min(3),           // templates + issue types list
+        Constraint::Length(err_rows), // optional error
+        Constraint::Length(1),        // divider
+        Constraint::Length(1),        // action hints
+    ])
+    .split(area);
+
+    let header = if let Some(parent) = &overlay.parent_key {
+        let mut spans = vec![
+            Span::styled("Parent: ", theme.muted),
+            Span::styled(parent.clone(), theme.accent),
+        ];
+        if let Some(sum) = &overlay.parent_summary {
+            spans.push(Span::styled(
+                truncate_to_width(
+                    &format!(" — {sum}"),
+                    width.saturating_sub(parent.len() + 10),
+                ),
+                theme.text,
+            ));
+        }
+        Line::from(spans)
+    } else {
+        Line::from(vec![
+            Span::styled("Project: ", theme.muted),
+            Span::styled(overlay.project.clone(), theme.accent),
+            Span::styled(
+                format!("   ({} issue types)", overlay.issue_types.len()),
+                theme.muted,
+            ),
+        ])
+    };
+    frame.render_widget(Paragraph::new(header), sections[0]);
+
+    let subtitle = if overlay.is_subtask() {
+        "Pick a sub-task type or configured template"
+    } else {
+        "Pick an issue type or configured template (fuzzy filter)"
+    };
+    frame.render_widget(
+        Paragraph::new(Span::styled(
+            truncate_to_width(subtitle, width),
+            theme.muted,
+        )),
+        sections[1],
+    );
+
+    frame.render_widget(
+        Paragraph::new(Span::styled("─".repeat(width), theme.border)),
+        sections[2],
+    );
+
+    let filter_line = if picker.query.is_empty() {
+        Line::from(vec![
+            Span::styled("/ ", theme.accent),
+            Span::styled("Filter issue types & templates…", theme.muted),
+            Span::styled("█", theme.accent),
+        ])
+    } else {
+        Line::from(vec![
+            Span::styled("/ ", theme.accent),
+            Span::styled(
+                truncate_tail_to_width(&format!("{}█", picker.query), width.saturating_sub(2)),
+                theme.text,
+            ),
+        ])
+    };
+    frame.render_widget(Paragraph::new(filter_line), sections[3]);
+
+    frame.render_widget(
+        Paragraph::new(Span::styled("─".repeat(width), theme.border)),
+        sections[4],
+    );
+
+    let list_area = sections[5];
+    let list_rows = usize::from(list_area.height);
+    let mut rows: Vec<Line<'_>> = Vec::new();
+    if picker.filtered_indices.is_empty() {
+        rows.push(Line::from(Span::styled(
+            "No matching templates or issue types.",
+            theme.muted,
+        )));
+    } else if list_rows > 0 {
+        let scroll = window_start(picker.selected, picker.filtered_indices.len(), list_rows);
+        for (pos, &item_idx) in picker
+            .filtered_indices
+            .iter()
+            .enumerate()
+            .skip(scroll)
+            .take(list_rows)
+        {
+            let item = &picker.items[item_idx];
+            let is_sel = pos == picker.selected;
+            let marker = if is_sel { "▸ " } else { "  " };
+            let name_style = if is_sel {
+                theme.selected_row
+            } else {
+                theme.text.add_modifier(Modifier::BOLD)
+            };
+
+            match item {
+                CreatePickerItem::Template {
+                    template,
+                    issue_type,
+                } => {
+                    let badge = format!("[template · {}]", issue_type.name);
+                    let badge_w = unicode_width::UnicodeWidthStr::width(badge.as_str());
+                    let name_w = (width / 3).clamp(14, 28);
+                    let detail_w = width.saturating_sub(2 + name_w + 2 + badge_w + 1);
+                    let prefix_hint = template
+                        .summary_prefix
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .map(|p| format!("prefix: \"{p}\""))
+                        .or_else(|| {
+                            template
+                                .description
+                                .as_deref()
+                                .and_then(|d| d.lines().find(|l| !l.trim().is_empty()))
+                                .map(|l| l.trim().to_string())
+                        })
+                        .unwrap_or_default();
+                    let mut spans = vec![
+                        Span::styled(marker, if is_sel { theme.accent } else { theme.muted }),
+                        Span::styled(fit_to_width(&template.name, name_w), name_style),
+                        Span::raw(" "),
+                    ];
+                    if detail_w > 4 {
+                        spans.push(Span::styled(
+                            fit_to_width(&prefix_hint, detail_w),
+                            theme.muted,
+                        ));
+                        spans.push(Span::raw(" "));
+                    }
+                    spans.push(Span::styled(badge, theme.success));
+                    rows.push(Line::from(spans));
+                }
+                CreatePickerItem::IssueType(it) => {
+                    let badge = if it.subtask { "[sub-task]" } else { "[type]" };
+                    let badge_w = unicode_width::UnicodeWidthStr::width(badge);
+                    let name_w = (width / 3).clamp(14, 24);
+                    let desc_w = width.saturating_sub(2 + name_w + 2 + badge_w + 1);
+                    let desc = it.description.as_deref().unwrap_or_default();
+                    let mut spans = vec![
+                        Span::styled(marker, if is_sel { theme.accent } else { theme.muted }),
+                        Span::styled(fit_to_width(&it.name, name_w), name_style),
+                        Span::raw(" "),
+                    ];
+                    if desc_w > 4 {
+                        spans.push(Span::styled(fit_to_width(desc, desc_w), theme.muted));
+                        spans.push(Span::raw(" "));
+                    }
+                    spans.push(Span::styled(
+                        badge,
+                        if it.subtask { theme.info } else { theme.muted },
+                    ));
+                    rows.push(Line::from(spans));
+                }
+            }
+        }
+    }
+    frame.render_widget(Paragraph::new(rows), list_area);
+
+    if let Some(err) = &picker.error
+        && sections[6].height > 0
+    {
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                truncate_to_width(&format!("✗ {err}"), width),
+                theme.error,
+            )),
+            sections[6],
+        );
+    }
+
+    frame.render_widget(
+        Paragraph::new(Span::styled("─".repeat(width), theme.border)),
+        sections[7],
+    );
+
+    let mut footer_spans = vec![
+        Span::styled("Enter", theme.keycap),
+        Span::styled(" Continue  ·  ", theme.muted),
+        Span::styled("↑/↓", theme.keycap),
+        Span::styled(" Move  ·  ", theme.muted),
+    ];
+    if !overlay.is_subtask() {
+        footer_spans.push(Span::styled("Tab", theme.keycap));
+        footer_spans.push(Span::styled(" Change project  ·  ", theme.muted));
+    }
+    footer_spans.push(Span::styled("Esc", theme.keycap));
+    footer_spans.push(Span::styled(" Cancel", theme.muted));
+    frame.render_widget(Paragraph::new(Line::from(footer_spans)), sections[8]);
+}
+
+fn render_create_issue_form(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    overlay: &CreateIssueOverlay,
+    issue_type: &IssueTypeMeta,
+    template_name: Option<&str>,
+    form: &FormState,
+    theme: &Theme,
+) {
+    let width = usize::from(area.width);
+    let banner_rows = (form.form_errors.len().min(2)) as u16;
+    let sections = Layout::vertical([
+        Constraint::Length(1),           // project + type + template / parent header
+        Constraint::Length(1),           // composer/hint line
+        Constraint::Length(1),           // divider
+        Constraint::Length(banner_rows), // optional server errorMessages banner
+        Constraint::Min(8),              // dynamic createmeta form fields
+        Constraint::Length(1),           // divider
+        Constraint::Length(1),           // API payload preview
+        Constraint::Length(1),           // divider
+        Constraint::Length(1),           // validation + action bar
+    ])
+    .split(area);
+
+    let mut header_spans = vec![
+        Span::styled("Project: ", theme.muted),
+        Span::styled(overlay.project.clone(), theme.accent),
+        Span::styled("   Type: ", theme.muted),
+        Span::styled(
+            issue_type.name.clone(),
+            theme.text.add_modifier(Modifier::BOLD),
+        ),
+    ];
+    if let Some(parent) = &overlay.parent_key {
+        header_spans.push(Span::styled("   Parent: ", theme.muted));
+        header_spans.push(Span::styled(parent.clone(), theme.info));
+    }
+    if let Some(tpl) = template_name {
+        header_spans.push(Span::styled(format!("   [template: {tpl}]"), theme.success));
+    }
+    frame.render_widget(Paragraph::new(Line::from(header_spans)), sections[0]);
+
+    let hint_line = if form.has_description_field() {
+        Line::from(vec![
+            Span::styled("Tab", theme.keycap),
+            Span::styled(" next field  ·  ", theme.muted),
+            Span::styled("Ctrl+E", theme.keycap),
+            Span::styled(
+                " open Description Composer ($EDITOR / @mentions / preview)",
+                theme.muted,
+            ),
+        ])
+    } else {
+        Line::from(vec![
+            Span::styled("Tab", theme.keycap),
+            Span::styled(" next field  ·  ", theme.muted),
+            Span::styled("Ctrl+S", theme.keycap),
+            Span::styled(" submit to Jira", theme.muted),
+        ])
+    };
+    frame.render_widget(Paragraph::new(hint_line), sections[1]);
+
+    frame.render_widget(
+        Paragraph::new(Span::styled("─".repeat(width), theme.border)),
+        sections[2],
+    );
+
+    if banner_rows > 0 {
+        let lines: Vec<Line<'_>> = form
+            .form_errors
+            .iter()
+            .take(2)
+            .map(|msg| {
+                Line::from(Span::styled(
+                    truncate_to_width(&format!("✗ {msg}"), width),
+                    theme.error,
+                ))
+            })
+            .collect();
+        frame.render_widget(Paragraph::new(lines), sections[3]);
+    }
+
+    render_form_fields(frame, sections[4], form, theme);
+
+    frame.render_widget(
+        Paragraph::new(Span::styled("─".repeat(width), theme.border)),
+        sections[5],
+    );
+
+    let preview = form.create_payload_preview(
+        &overlay.project,
+        &issue_type.name,
+        overlay.parent_key.as_deref(),
+    );
+    frame.render_widget(
+        Paragraph::new(Span::styled(
+            truncate_to_width(&preview, width),
+            theme.muted,
+        )),
+        sections[6],
+    );
+
+    frame.render_widget(
+        Paragraph::new(Span::styled("─".repeat(width), theme.border)),
+        sections[7],
+    );
+
+    let (valid_req, total_req) = form.required_counts();
+    let err_count = form.error_count();
+    let (status_text, status_style) = if overlay.submitting {
+        ("⟳ Creating issue in Jira…".to_string(), theme.info)
+    } else if err_count > 0 {
+        (
+            format!(
+                "✗ {err_count} validation {} to fix",
+                if err_count == 1 { "error" } else { "errors" }
+            ),
+            theme.error,
+        )
+    } else if total_req == 0 || valid_req == total_req {
+        (
+            format!("✓ Ready to create ({valid_req}/{total_req} required)"),
+            theme.success,
+        )
+    } else {
+        let missing = total_req.saturating_sub(valid_req);
+        (
+            format!(
+                "• {missing} required {} remaining ({valid_req}/{total_req})",
+                if missing == 1 { "field" } else { "fields" }
+            ),
+            theme.info,
+        )
+    };
+
+    let submit_label = if overlay.is_subtask() {
+        "Create Sub-task"
+    } else {
+        "Create Issue"
+    };
+    let back_label = if overlay.issue_types.len() > 1 {
+        "Back"
+    } else {
+        "Cancel"
+    };
+    let right_plain = format!("Ctrl+S {submit_label}   Esc {back_label}");
+    let right_w = unicode_width::UnicodeWidthStr::width(right_plain.as_str());
+    let left_max = width.saturating_sub(right_w + 2);
+    let left_text = truncate_to_width(&status_text, left_max);
+    let left_w = unicode_width::UnicodeWidthStr::width(left_text.as_str());
+
+    let mut spans = vec![Span::styled(left_text, status_style)];
+    if left_w + right_w < width {
+        let gap = width - left_w - right_w;
+        spans.push(Span::raw(" ".repeat(gap)));
+        spans.push(Span::styled("Ctrl+S", theme.keycap));
+        spans.push(Span::styled(format!(" {submit_label}   "), theme.text));
+        spans.push(Span::styled("Esc", theme.keycap));
+        spans.push(Span::styled(format!(" {back_label}"), theme.muted));
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), sections[8]);
+}
+
 fn centered_rect(area: Rect, max_w: u16, max_h: u16, min_w: u16, min_h: u16) -> Rect {
     let target_w = area
         .width
@@ -3564,5 +4387,83 @@ mod tests {
             form.build_edit_fields_payload(DeploymentType::Cloud)["assignee"],
             Value::Null
         );
+    }
+
+    #[test]
+    fn create_form_orders_fields_applies_template_and_serializes_parent_key() {
+        let fields = vec![
+            FieldMeta {
+                key: "project".to_string(),
+                name: "Project".to_string(),
+                required: true,
+                schema_type: "project".to_string(),
+                schema_system: Some("project".to_string()),
+                ..FieldMeta::default()
+            },
+            FieldMeta {
+                key: "issuetype".to_string(),
+                name: "Issue Type".to_string(),
+                required: true,
+                schema_type: "issuetype".to_string(),
+                schema_system: Some("issuetype".to_string()),
+                ..FieldMeta::default()
+            },
+            FieldMeta {
+                key: "attachment".to_string(),
+                name: "Attachment".to_string(),
+                required: false,
+                schema_type: "array".to_string(),
+                schema_items: Some("attachment".to_string()),
+                schema_system: Some("attachment".to_string()),
+                ..FieldMeta::default()
+            },
+            FieldMeta {
+                key: "parent".to_string(),
+                name: "Parent".to_string(),
+                required: false,
+                schema_type: "issuelink".to_string(),
+                schema_system: Some("parent".to_string()),
+                ..FieldMeta::default()
+            },
+            FieldMeta {
+                key: "description".to_string(),
+                name: "Description".to_string(),
+                required: false,
+                schema_type: "string".to_string(),
+                schema_system: Some("description".to_string()),
+                ..FieldMeta::default()
+            },
+            FieldMeta {
+                key: "summary".to_string(),
+                name: "Summary".to_string(),
+                required: true,
+                schema_type: "string".to_string(),
+                schema_system: Some("summary".to_string()),
+                ..FieldMeta::default()
+            },
+        ];
+        let tpl = IssueTemplate {
+            name: "Bug report".to_string(),
+            issuetype: "Bug".to_string(),
+            summary_prefix: Some("[Bug] ".to_string()),
+            description: Some("## Steps\n1. Open list".to_string()),
+        };
+
+        let mut form = FormState::from_create_fields(&fields, None, Some(&tpl), None);
+        let keys: Vec<&str> = form.fields.iter().map(|f| f.meta.key.as_str()).collect();
+        assert_eq!(keys, vec!["summary", "description", "parent"]);
+        assert_eq!(form.summary_text(), "[Bug]");
+        assert_eq!(form.description_text(), "## Steps\n1. Open list");
+
+        // Typing a parent key in the manual parent field serializes as `{ "key": "PROJ-1042" }`.
+        if let FieldControl::Text { value } = &mut form.fields[2].control {
+            *value = "proj-1042".to_string();
+        }
+        let payload = form.build_fields_payload(DeploymentType::Cloud);
+        assert_eq!(payload["parent"], json!({ "key": "PROJ-1042" }));
+
+        // When parent_key is fixed (sub-task flow), `parent` is omitted from interactive fields.
+        let sub_form = FormState::from_create_fields(&fields, Some("PROJ-1042"), None, None);
+        assert!(sub_form.fields.iter().all(|f| f.meta.key != "parent"));
     }
 }

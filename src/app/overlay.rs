@@ -6,7 +6,8 @@ use nucleo_matcher::{Config as MatcherConfig, Matcher, Utf32Str};
 use crate::app::composer::ComposerOverlay;
 use crate::app::keymap::KeyContext;
 use crate::app::palette::PaletteOverlay;
-use crate::domain::{FieldMeta, StatusCategory, Transition};
+use crate::config::IssueTemplate;
+use crate::domain::{FieldMeta, IssueTypeMeta, StatusCategory, Transition};
 use crate::ui::form::FormState;
 
 /// Action executed when the user confirms a [`ConfirmOverlay`] dialog.
@@ -61,6 +62,8 @@ pub enum Overlay {
     Transition(Box<TransitionOverlay>),
     /// Edit issue fields modal driven by `/editmeta` and reusable `FormState` (P1a).
     EditField(Box<EditFieldOverlay>),
+    /// Create issue or sub-task modal driven by `/createmeta`, templates, and composer (P1b).
+    CreateIssue(Box<CreateIssueOverlay>),
     /// Comment composer overlay with inline `ratatui-textarea`, `$EDITOR`, preview, and `@` mentions (M5).
     Composer(Box<ComposerOverlay>),
     /// Generic confirmation dialog (e.g. delete own comment).
@@ -476,6 +479,360 @@ pub fn match_editable_fields(fields: &[FieldMeta], raw_query: &str) -> Vec<usize
         .filter_map(|(idx, field)| {
             let sys = field.schema_system.as_deref().unwrap_or_default();
             let haystack = format!("{} {} {} {}", field.name, field.key, sys, field.schema_type);
+            let score = pattern.score(Utf32Str::new(&haystack, &mut buf), &mut matcher)?;
+            Some((score, idx))
+        })
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    scored.into_iter().map(|(_, idx)| idx).collect()
+}
+
+/// Selectable entry inside the create-issue type/template picker (P1b).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CreatePickerItem {
+    /// Configured template from `[[profiles.<name>.templates]]` matched to a creatable issue type.
+    Template {
+        /// Configured template definition.
+        template: IssueTemplate,
+        /// Resolved Jira issue type metadata matching `template.issuetype`.
+        issue_type: IssueTypeMeta,
+    },
+    /// Plain Jira issue type returned by `createmeta/{project}/issuetypes`.
+    IssueType(IssueTypeMeta),
+}
+
+impl CreatePickerItem {
+    /// Returns the underlying [`IssueTypeMeta`] for this choice.
+    #[must_use]
+    pub const fn issue_type(&self) -> &IssueTypeMeta {
+        match self {
+            Self::Template { issue_type, .. } | Self::IssueType(issue_type) => issue_type,
+        }
+    }
+
+    /// Returns the optional [`IssueTemplate`] when this choice is a template.
+    #[must_use]
+    pub const fn template(&self) -> Option<&IssueTemplate> {
+        match self {
+            Self::Template { template, .. } => Some(template),
+            Self::IssueType(_) => None,
+        }
+    }
+}
+
+/// Fuzzy-filterable picker of templates and creatable issue types for a Jira project.
+#[derive(Debug, Clone, Default)]
+pub struct CreateIssueTypePickerState {
+    /// Active fuzzy filter text typed by the user.
+    pub query: String,
+    /// Ordered candidate templates and issue types.
+    pub items: Vec<CreatePickerItem>,
+    /// Indices into `items` matching `query`.
+    pub filtered_indices: Vec<usize>,
+    /// Highlighted row index inside `filtered_indices`.
+    pub selected: usize,
+    /// Optional informational or error banner beneath the picker list.
+    pub error: Option<String>,
+}
+
+impl CreateIssueTypePickerState {
+    /// Builds a picker from project issue types and optional profile templates.
+    #[must_use]
+    pub fn new(
+        issue_types: &[IssueTypeMeta],
+        templates: &[IssueTemplate],
+        subtask_only: bool,
+        initial_query: String,
+    ) -> Self {
+        let mut eligible: Vec<IssueTypeMeta> = if subtask_only {
+            issue_types
+                .iter()
+                .filter(|it| it.subtask)
+                .cloned()
+                .collect()
+        } else {
+            let mut non_sub: Vec<IssueTypeMeta> = issue_types
+                .iter()
+                .filter(|it| !it.subtask)
+                .cloned()
+                .collect();
+            let sub: Vec<IssueTypeMeta> = issue_types
+                .iter()
+                .filter(|it| it.subtask)
+                .cloned()
+                .collect();
+            non_sub.extend(sub);
+            non_sub
+        };
+
+        // Fall back to all returned types if Jira did not set `subtask` flags cleanly.
+        if eligible.is_empty() && subtask_only {
+            eligible = issue_types.to_vec();
+        }
+
+        let mut items = Vec::new();
+        for tpl in templates {
+            if tpl.name.trim().is_empty() || tpl.issuetype.trim().is_empty() {
+                continue;
+            }
+            if let Some(matched) = resolve_issue_type_for_template(&eligible, &tpl.issuetype) {
+                items.push(CreatePickerItem::Template {
+                    template: tpl.clone(),
+                    issue_type: matched.clone(),
+                });
+            }
+        }
+        for it in eligible {
+            items.push(CreatePickerItem::IssueType(it));
+        }
+
+        let mut state = Self {
+            query: initial_query,
+            items,
+            filtered_indices: Vec::new(),
+            selected: 0,
+            error: None,
+        };
+        state.recompute_fuzzy();
+        state
+    }
+
+    /// Recomputes `filtered_indices` against `query` using `nucleo-matcher`.
+    pub fn recompute_fuzzy(&mut self) {
+        self.filtered_indices = match_create_picker_items(&self.items, &self.query);
+        if self.filtered_indices.is_empty() {
+            self.selected = 0;
+        } else {
+            self.selected = self.selected.min(self.filtered_indices.len() - 1);
+        }
+    }
+
+    /// Moves the highlighted selection by `delta` rows, clamped to valid bounds.
+    pub fn move_selection(&mut self, delta: isize) {
+        let len = self.filtered_indices.len();
+        if len == 0 {
+            self.selected = 0;
+            return;
+        }
+        self.selected = (self.selected as isize + delta).clamp(0, (len - 1) as isize) as usize;
+    }
+
+    /// Returns the currently highlighted [`CreatePickerItem`], if any.
+    #[must_use]
+    pub fn selected_item(&self) -> Option<&CreatePickerItem> {
+        let idx = *self.filtered_indices.get(self.selected)?;
+        self.items.get(idx)
+    }
+}
+
+/// Active step inside the create-issue / sub-task modal overlay (P1b).
+#[derive(Debug, Clone)]
+pub enum CreateIssueStep {
+    /// Prompting for a Jira project key when no default project is available.
+    EnterProject {
+        /// Editable project key buffer.
+        project_input: String,
+        /// Optional validation error message.
+        error: Option<String>,
+    },
+    /// Fetching creatable issue types (`createmeta/{project}/issuetypes`).
+    LoadingIssueTypes,
+    /// Failed to load creatable issue types (`r` retry, `p` change project, `Esc` cancel).
+    LoadIssueTypesError(String),
+    /// Picking a template or issue type for `project`.
+    PickIssueType(CreateIssueTypePickerState),
+    /// Fetching field metadata (`createmeta/{project}/issuetypes/{id}`).
+    LoadingFields {
+        /// Selected issue type metadata.
+        issue_type: IssueTypeMeta,
+        /// Optional template to apply once fields load.
+        template: Option<IssueTemplate>,
+    },
+    /// Failed to load createmeta fields (`r` retry, `Esc` back).
+    LoadFieldsError {
+        /// Selected issue type metadata.
+        issue_type: IssueTypeMeta,
+        /// Optional template to apply on retry.
+        template: Option<IssueTemplate>,
+        /// Error message returned by Jira.
+        error: String,
+    },
+    /// Filling createmeta form fields (`Ctrl+E` opens Markdown composer for description, `Ctrl+S` creates).
+    Form {
+        /// Selected issue type metadata.
+        issue_type: IssueTypeMeta,
+        /// Optional applied template name shown in header.
+        template_name: Option<String>,
+        /// Dynamic form state built from `create_meta`.
+        form: FormState,
+    },
+    /// Full Markdown composer for editing the issue's `description` field (`Ctrl+S` returns to form).
+    ComposeDescription {
+        /// Selected issue type metadata.
+        issue_type: IssueTypeMeta,
+        /// Optional applied template name.
+        template_name: Option<String>,
+        /// Underlying create form preserved while composing description.
+        form: FormState,
+        /// Embedded Markdown composer (`ratatui-textarea`, `@` mentions, `$EDITOR`, preview).
+        composer: Box<ComposerOverlay>,
+    },
+}
+
+/// Complete state for the create-issue / sub-task modal (`n`, `N`, `:new`, `:subtask`).
+#[derive(Debug, Clone)]
+pub struct CreateIssueOverlay {
+    /// Monotonic sequence number for discarding stale async responses.
+    pub seq: u64,
+    /// Target Jira project key (e.g. `"PROJ"`).
+    pub project: String,
+    /// Parent issue key when creating a sub-task (`N` on Detail).
+    pub parent_key: Option<String>,
+    /// Parent issue summary for display context when creating a sub-task.
+    pub parent_summary: Option<String>,
+    /// Optional issue type or template query hint (e.g. from `:new Bug`).
+    pub target_hint: Option<String>,
+    /// Loaded issue types for `project`.
+    pub issue_types: Vec<IssueTypeMeta>,
+    /// Active modal step.
+    pub step: CreateIssueStep,
+    /// True while `POST /rest/api/{3|2}/issue` is in flight.
+    pub submitting: bool,
+}
+
+impl CreateIssueOverlay {
+    /// Creates a new overlay in [`CreateIssueStep::LoadingIssueTypes`] for `project`.
+    #[must_use]
+    pub fn loading_types(
+        seq: u64,
+        project: String,
+        parent_key: Option<String>,
+        parent_summary: Option<String>,
+        target_hint: Option<String>,
+    ) -> Self {
+        Self {
+            seq,
+            project,
+            parent_key,
+            parent_summary,
+            target_hint,
+            issue_types: Vec::new(),
+            step: CreateIssueStep::LoadingIssueTypes,
+            submitting: false,
+        }
+    }
+
+    /// Creates a new overlay prompting the user for a project key first.
+    #[must_use]
+    pub fn enter_project(
+        seq: u64,
+        initial_project: String,
+        parent_key: Option<String>,
+        parent_summary: Option<String>,
+        target_hint: Option<String>,
+    ) -> Self {
+        Self {
+            seq,
+            project: initial_project.clone(),
+            parent_key,
+            parent_summary,
+            target_hint,
+            issue_types: Vec::new(),
+            step: CreateIssueStep::EnterProject {
+                project_input: initial_project,
+                error: None,
+            },
+            submitting: false,
+        }
+    }
+
+    /// Returns `true` when this modal is creating a sub-task under a parent issue.
+    #[must_use]
+    pub const fn is_subtask(&self) -> bool {
+        self.parent_key.is_some()
+    }
+}
+
+/// Resolves an issue type matching a template's `issuetype` string (ID or case-insensitive name).
+#[must_use]
+pub fn resolve_issue_type_for_template<'a>(
+    issue_types: &'a [IssueTypeMeta],
+    target: &str,
+) -> Option<&'a IssueTypeMeta> {
+    let needle = target.trim();
+    if needle.is_empty() {
+        return None;
+    }
+    issue_types
+        .iter()
+        .find(|it| it.id == needle || it.name.eq_ignore_ascii_case(needle))
+        .or_else(|| {
+            let norm = normalize_issue_type_token(needle);
+            issue_types
+                .iter()
+                .find(|it| normalize_issue_type_token(&it.name) == norm)
+        })
+}
+
+/// Resolves an exact or unique match for a `:new <hint>` query against picker items.
+#[must_use]
+pub fn resolve_create_picker_hint(items: &[CreatePickerItem], hint: &str) -> Option<usize> {
+    let needle = hint.trim();
+    if needle.is_empty() {
+        return None;
+    }
+    if let Some(exact) = items.iter().position(|item| match item {
+        CreatePickerItem::Template { template, .. } => template.name.eq_ignore_ascii_case(needle),
+        CreatePickerItem::IssueType(it) => it.id == needle || it.name.eq_ignore_ascii_case(needle),
+    }) {
+        return Some(exact);
+    }
+    let matched = match_create_picker_items(items, needle);
+    if matched.len() == 1 {
+        matched.first().copied()
+    } else {
+        None
+    }
+}
+
+fn normalize_issue_type_token(raw: &str) -> String {
+    raw.chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+/// Returns indices into `items` matching `raw_query` ordered by fuzzy relevance.
+#[must_use]
+pub fn match_create_picker_items(items: &[CreatePickerItem], raw_query: &str) -> Vec<usize> {
+    let query = raw_query.trim();
+    if query.is_empty() {
+        return (0..items.len()).collect();
+    }
+    let mut matcher = Matcher::new(MatcherConfig::DEFAULT);
+    let pattern = Pattern::parse(query, CaseMatching::Smart, Normalization::Smart);
+    let mut buf = Vec::new();
+    let mut scored: Vec<(u32, usize)> = items
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, item)| {
+            let haystack = match item {
+                CreatePickerItem::Template {
+                    template,
+                    issue_type,
+                } => format!(
+                    "template {} {} {}",
+                    template.name,
+                    issue_type.name,
+                    template.summary_prefix.as_deref().unwrap_or_default()
+                ),
+                CreatePickerItem::IssueType(it) => format!(
+                    "{} {} {}",
+                    it.name,
+                    it.description.as_deref().unwrap_or_default(),
+                    if it.subtask { "subtask sub-task" } else { "" }
+                ),
+            };
             let score = pattern.score(Utf32Str::new(&haystack, &mut buf), &mut matcher)?;
             Some((score, idx))
         })

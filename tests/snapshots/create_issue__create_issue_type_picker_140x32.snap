@@ -1,0 +1,36 @@
+---
+source: tests/create_issue.rs
+expression: picker_snap
+---
+  JIRA   ▸ PROJ ▸ Issues ▸ Current sprint                                                         :cmd  Ctrl+P palette  │  @minh  │  ? help
+  ● 1 Current sprint (1)
+  JQL: project = PROJ AND sprint in openSprints() ORDER BY updated DESC                                                    Press J edit JQL
+╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ / Quick fuzzy filter: press / to filter loaded issues…                                                 1/1 in Current sprint · Esc clear │
+╰────────────────────────╭ New Issue · PROJ ───────────────────────────────────────────────────────── 6/6 choices ╮────────────────────────╯
+╭ Issues · Current sprint│ Project: PROJ   (4 issue types)                                                        │Enter open · : commands ╮
+│   KEY         TYPE     │ Pick an issue type or configured template (fuzzy filter)                               │   MEDIA        UPDATED │
+│                        │ ────────────────────────────────────────────────────────────────────────────────────── │                        │
+│ ▶ PROJ-1042   ● Bug    │ / Filter issue types & templates…█                                                     │                  12m   │
+│                        │ ────────────────────────────────────────────────────────────────────────────────────── │                        │
+│                        │ ▸ Bug report                   prefix: "[Bug] "                      [template · Bug]  │                        │
+│                        │   Tech debt                    prefix: "[Debt] "                    [template · Task]  │                        │
+│                        │   Bug                      A problem or defect impacting users                 [type]  │                        │
+│                        │   Story                    User-facing product capability                      [type]  │                        │
+│                        │   Task                     Engineering or operational task                     [type]  │                        │
+│                        │   Sub-task                 Child task tracked under a parent issue         [sub-task]  │                        │
+│                        │                                                                                        │                        │
+│                        │                                                                                        │                        │
+│                        │                                                                                        │                        │
+│                        │                                                                                        │                        │
+│                        │                                                                                        │                        │
+│                        │ ────────────────────────────────────────────────────────────────────────────────────── │                        │
+│                        │ Enter Continue  ·  ↑/↓ Move  ·  Tab Change project  ·  Esc Cancel                      │                        │
+│                        ╰────────────────────────────────────────────────────────────────────────────────────────╯                        │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│  Row 1 of 1  │  Press Enter for detail                                                                                                   │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ Type fuzzy filter  ↑/↓ move  Enter select  Tab project  Esc cancel                                                  [MODAL: CREATE · PROJ]

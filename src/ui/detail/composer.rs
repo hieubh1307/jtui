@@ -8,7 +8,9 @@ use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
 use ratatui_textarea::DataCursor;
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{ComposerMode, ComposerOverlay, ConfirmOverlay, MentionPopupState};
+use crate::app::{
+    ComposerMode, ComposerOverlay, ComposerTarget, ConfirmOverlay, MentionPopupState,
+};
 use crate::doc::compose::preview_doc;
 use crate::doc::render::{flatten_blocks, render_doc};
 use crate::ui::detail::clamp_scroll;
@@ -80,10 +82,13 @@ pub fn render_composer_overlay(
 
     frame.render_widget(Clear, panel_area);
 
-    let title_left = if composer.is_edit() {
-        format!(" Edit Comment · {} ", composer.issue_key)
-    } else {
-        format!(" Compose Comment · {} ", composer.issue_key)
+    let title_left = match &composer.target {
+        ComposerTarget::Edit { .. } => format!(" Edit Comment · {} ", composer.issue_key),
+        ComposerTarget::New => format!(" Compose Comment · {} ", composer.issue_key),
+        ComposerTarget::IssueDescription {
+            project,
+            issue_type,
+        } => format!(" Compose Description · {project} ({issue_type}) "),
     };
     let title_right = format!(" Ctrl+E open $EDITOR ({}) ", composer.detected_editor);
 
@@ -121,7 +126,7 @@ pub fn render_composer_overlay(
     render_status_bar(frame, rows[4], composer, theme);
 
     if composer.confirm_discard {
-        render_discard_confirm_modal(frame, area, theme);
+        render_discard_confirm_modal(frame, area, composer.is_issue_description(), theme);
     }
 }
 
@@ -275,9 +280,14 @@ fn render_editor_workflow_card(
     }
 
     let w = usize::from(inner.width.saturating_sub(1));
+    let heading = if composer.is_issue_description() {
+        " Prefer Vim/Helix for long descriptions?"
+    } else {
+        " Prefer Vim/Helix for long comments?"
+    };
     let lines = vec![
         Line::from(Span::styled(
-            truncate_to_width(" Prefer Vim/Helix for long comments?", w),
+            truncate_to_width(heading, w),
             theme.text.add_modifier(Modifier::BOLD),
         )),
         Line::from(Span::styled(
@@ -503,10 +513,10 @@ fn render_preview_body(
 
 fn render_status_bar(frame: &mut Frame<'_>, area: Rect, composer: &ComposerOverlay, theme: &Theme) {
     let fmt = composer.format_label();
-    let submit_label = if composer.is_edit() {
-        "Save Comment"
-    } else {
-        "Post Comment"
+    let submit_label = match &composer.target {
+        ComposerTarget::Edit { .. } => "Save Comment",
+        ComposerTarget::New => "Post Comment",
+        ComposerTarget::IssueDescription { .. } => "Apply Description",
     };
 
     let right_spans = vec![
@@ -555,20 +565,33 @@ fn render_status_bar(frame: &mut Frame<'_>, area: Rect, composer: &ComposerOverl
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
-fn render_discard_confirm_modal(frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
+fn render_discard_confirm_modal(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    is_description: bool,
+    theme: &Theme,
+) {
     let modal_w = area.width.min(58).max(34.min(area.width));
     let modal_h = area.height.min(7).max(5.min(area.height));
     let modal = centered_rect(area, modal_w, modal_h);
     frame.render_widget(Clear, modal);
 
+    let title = if is_description {
+        " Discard Description Changes? "
+    } else {
+        " Discard Comment Draft? "
+    };
+    let body_msg = if is_description {
+        " You have unsaved changes in this description draft."
+    } else {
+        " You have unsaved changes in this comment draft."
+    };
+
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(theme.info)
-        .title_top(Line::from(Span::styled(
-            " Discard Comment Draft? ",
-            theme.info,
-        )));
+        .title_top(Line::from(Span::styled(title, theme.info)));
     let inner = block.inner(modal);
     frame.render_widget(block, modal);
 
@@ -577,11 +600,8 @@ fn render_discard_confirm_modal(frame: &mut Frame<'_>, area: Rect, theme: &Theme
     }
 
     let chunks = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).split(inner);
-    let msg = Paragraph::new(Line::from(Span::styled(
-        " You have unsaved changes in this comment draft.",
-        theme.text,
-    )))
-    .wrap(Wrap { trim: false });
+    let msg =
+        Paragraph::new(Line::from(Span::styled(body_msg, theme.text))).wrap(Wrap { trim: false });
     frame.render_widget(msg, chunks[0]);
 
     let actions = Line::from(vec![

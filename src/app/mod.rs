@@ -30,19 +30,20 @@ pub use crate::app::media_state::{
     ViewerProtoKey,
 };
 pub use crate::app::overlay::{
-    ConfirmAction, ConfirmOverlay, EditFieldOverlay, EditFieldStep, FieldPickerState, HelpOverlay,
-    Overlay, TransitionOverlay, TransitionPickerState, TransitionStep, resolve_target_field,
-    resolve_target_transition,
+    ConfirmAction, ConfirmOverlay, CreateIssueOverlay, CreateIssueStep, CreateIssueTypePickerState,
+    CreatePickerItem, EditFieldOverlay, EditFieldStep, FieldPickerState, HelpOverlay, Overlay,
+    TransitionOverlay, TransitionPickerState, TransitionStep, resolve_create_picker_hint,
+    resolve_issue_type_for_template, resolve_target_field, resolve_target_transition,
 };
 pub use crate::app::palette::{
     MAX_RECENT_ISSUES, PaletteCommand, PaletteEntry, PaletteEntryKind, PaletteOverlay,
     PaletteSubmit, RecentIssue, ThemeChoice, is_likely_issue_key, parse_palette_command,
 };
-use crate::config::{Config, ProfileConfig, SavedFilter};
+use crate::config::{Config, IssueTemplate, ProfileConfig, SavedFilter};
 use crate::doc::compose::{compose_body, doc_to_markdown};
 use crate::domain::{
-    Attachment, Comment, CommentPage, ComposedBody, DeploymentType, FieldMeta, Issue, PageCursor,
-    SearchPage, StatusCategory, Transition, User,
+    Attachment, Comment, CommentPage, ComposedBody, DeploymentType, FieldMeta, Issue, IssueStub,
+    IssueTypeMeta, PageCursor, SearchPage, StatusCategory, Transition, User,
 };
 use crate::media::{AttachmentIndex, DecodedImage, PickerInit};
 use crate::ui::detail::inline_media::{
@@ -300,6 +301,10 @@ pub struct App {
     pub base_url: String,
     /// Short project/workspace breadcrumb label.
     pub project_label: String,
+    /// Optional default project key configured on the active profile (used for `n` new issue).
+    pub default_project: Option<String>,
+    /// Optional issue creation templates configured on the active profile (`[[profiles.x.templates]]`).
+    pub templates: Vec<IssueTemplate>,
     /// Connected Jira deployment flavour.
     pub deployment: DeploymentType,
     /// Authenticated Jira user once loaded.
@@ -322,6 +327,8 @@ pub struct App {
     pub next_transition_seq: u64,
     /// Monotonic sequence counter for edit-field fetches/submissions.
     pub next_edit_seq: u64,
+    /// Monotonic sequence counter for create-issue / sub-task flows.
+    pub next_create_seq: u64,
     /// Monotonic sequence counter for comment composer submissions and external editor launches.
     pub next_composer_seq: u64,
     /// Optional transient footer toast.
@@ -357,10 +364,14 @@ impl App {
         }
 
         let media = MediaState::from_config_headless(&config.ui.image_protocol);
-        let project_label = profile
+        let default_project = profile
             .default_project
             .clone()
-            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.trim().to_ascii_uppercase())
+            .filter(|s| !s.is_empty());
+        let templates = profile.templates.clone();
+        let project_label = default_project
+            .clone()
             .unwrap_or_else(|| profile_name.clone());
         let base_url = profile.base_url.trim().trim_end_matches('/').to_string();
         let list = ListState::from_filters(profile.effective_filters());
@@ -380,6 +391,8 @@ impl App {
             profile_name,
             base_url,
             project_label,
+            default_project,
+            templates,
             deployment,
             current_user: None,
             issue_cache: HashMap::new(),
@@ -391,6 +404,7 @@ impl App {
             next_detail_seq: 0,
             next_transition_seq: 0,
             next_edit_seq: 0,
+            next_create_seq: 0,
             next_composer_seq: 0,
             toast: None,
             toast_expires_at: None,
@@ -455,6 +469,18 @@ impl App {
             }
             Some(Overlay::EditField(ef)) => {
                 ef.submitting || matches!(ef.step, EditFieldStep::Loading)
+            }
+            Some(Overlay::CreateIssue(ci)) => {
+                ci.submitting
+                    || matches!(
+                        ci.step,
+                        CreateIssueStep::LoadingIssueTypes | CreateIssueStep::LoadingFields { .. }
+                    )
+                    || matches!(
+                        &ci.step,
+                        CreateIssueStep::ComposeDescription { composer, .. }
+                            if composer.mention.as_ref().is_some_and(|m| m.loading)
+                    )
             }
             Some(Overlay::Composer(c)) => {
                 c.submitting || c.mention.as_ref().is_some_and(|m| m.loading)
@@ -573,6 +599,24 @@ impl App {
                     EditFieldStep::Loading
                     | EditFieldStep::LoadError(_)
                     | EditFieldStep::PickField(_) => KeyContext::EditFieldPicker,
+                },
+                Overlay::CreateIssue(ci) => match &ci.step {
+                    CreateIssueStep::EnterProject { .. } => KeyContext::CreateProject,
+                    CreateIssueStep::LoadingIssueTypes
+                    | CreateIssueStep::LoadIssueTypesError(_)
+                    | CreateIssueStep::PickIssueType(_)
+                    | CreateIssueStep::LoadingFields { .. }
+                    | CreateIssueStep::LoadFieldsError { .. } => KeyContext::CreateIssueType,
+                    CreateIssueStep::Form { .. } => KeyContext::CreateForm,
+                    CreateIssueStep::ComposeDescription { composer, .. } => {
+                        if composer.confirm_discard {
+                            KeyContext::Confirm
+                        } else if composer.mention.is_some() {
+                            KeyContext::ComposerMention
+                        } else {
+                            KeyContext::Composer
+                        }
+                    }
                 },
                 Overlay::Composer(c) => {
                     if c.confirm_discard {
@@ -746,6 +790,98 @@ impl App {
                 debounce_ms: 0,
             })
             .collect()
+    }
+
+    /// Opens the create-issue modal (`n`, `:new [type|template]`).
+    ///
+    /// Resolves the target project from `default_project` (or the active/listed issue key prefix),
+    /// prompting for a project key when none can be inferred.
+    pub fn open_create_issue_modal(&mut self, target_hint: Option<String>) -> Vec<Effect> {
+        let project = self.infer_default_project();
+        let clean_hint = target_hint
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        self.next_create_seq = self.next_create_seq.saturating_add(1);
+        let seq = self.next_create_seq;
+
+        if let Some(proj) = project {
+            self.overlay = Some(Overlay::CreateIssue(Box::new(
+                CreateIssueOverlay::loading_types(seq, proj.clone(), None, None, clean_hint),
+            )));
+            vec![Effect::FetchCreateIssueTypes { seq, project: proj }]
+        } else {
+            self.overlay = Some(Overlay::CreateIssue(Box::new(
+                CreateIssueOverlay::enter_project(seq, String::new(), None, None, clean_hint),
+            )));
+            Vec::new()
+        }
+    }
+
+    /// Opens the create-subtask modal (`N` on Detail, `:subtask [template]`) parented to the active issue.
+    pub fn open_create_subtask_modal(&mut self, target_hint: Option<String>) -> Vec<Effect> {
+        let Some((parent_key, parent_summary, _, _)) = self.active_issue_metadata() else {
+            self.set_toast(Toast {
+                message: "Open or select a parent issue to create a sub-task.".to_string(),
+                level: ToastLevel::Info,
+            });
+            return Vec::new();
+        };
+
+        let project = project_key_from_issue_key(&parent_key)
+            .or_else(|| self.infer_default_project())
+            .unwrap_or_default();
+        let clean_hint = target_hint
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let parent_sum = (!parent_summary.trim().is_empty()).then_some(parent_summary);
+
+        self.next_create_seq = self.next_create_seq.saturating_add(1);
+        let seq = self.next_create_seq;
+
+        if project.is_empty() {
+            self.overlay = Some(Overlay::CreateIssue(Box::new(
+                CreateIssueOverlay::enter_project(
+                    seq,
+                    String::new(),
+                    Some(parent_key),
+                    parent_sum,
+                    clean_hint,
+                ),
+            )));
+            Vec::new()
+        } else {
+            self.overlay = Some(Overlay::CreateIssue(Box::new(
+                CreateIssueOverlay::loading_types(
+                    seq,
+                    project.clone(),
+                    Some(parent_key),
+                    parent_sum,
+                    clean_hint,
+                ),
+            )));
+            vec![Effect::FetchCreateIssueTypes { seq, project }]
+        }
+    }
+
+    fn infer_default_project(&self) -> Option<String> {
+        if let Some(proj) = self
+            .default_project
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(proj.to_ascii_uppercase());
+        }
+        if let Some(active_key) = self.active_issue_key()
+            && let Some(proj) = project_key_from_issue_key(active_key)
+        {
+            return Some(proj);
+        }
+        self.list
+            .issues
+            .first()
+            .and_then(|issue| project_key_from_issue_key(&issue.key))
     }
 
     /// Returns the best available [`Issue`] snapshot for `key` (Detail screen, issue cache, or list row).
@@ -953,6 +1089,8 @@ impl App {
             PaletteCommand::Label(preset) => {
                 self.open_edit_field_modal(Some("labels".to_string()), preset)
             }
+            PaletteCommand::NewIssue(hint) => self.open_create_issue_modal(hint),
+            PaletteCommand::NewSubtask(hint) => self.open_create_subtask_modal(hint),
             PaletteCommand::Jql(Some(query)) => {
                 self.screens.truncate(1);
                 self.list.input_mode = ListInputMode::Normal;
@@ -1204,6 +1342,41 @@ pub enum Msg {
         /// Ok on HTTP 204/2xx or structured field/general server errors.
         result: Result<(), FormSubmitError>,
     },
+    /// Result of listing creatable issue types for a project (`createmeta/{project}/issuetypes`).
+    CreateIssueTypesLoaded {
+        /// Sequence number matching `CreateIssueOverlay::seq`.
+        seq: u64,
+        /// Target Jira project key.
+        project: String,
+        /// Loaded creatable issue types or error string.
+        result: Result<Vec<IssueTypeMeta>, String>,
+    },
+    /// Result of loading create field metadata (`createmeta/{project}/issuetypes/{id}`).
+    CreateMetaLoaded {
+        /// Sequence number matching `CreateIssueOverlay::seq`.
+        seq: u64,
+        /// Target Jira project key.
+        project: String,
+        /// Selected issue type ID.
+        issue_type_id: String,
+        /// Loaded create fields or error string.
+        result: Result<Vec<FieldMeta>, String>,
+    },
+    /// Result of creating a new issue or sub-task (`POST /issue`).
+    IssueCreated {
+        /// Sequence number matching `CreateIssueOverlay::seq`.
+        seq: u64,
+        /// Target Jira project key.
+        project: String,
+        /// Display name of the created issue type.
+        issue_type_name: String,
+        /// Summary text submitted when creating the issue.
+        summary: String,
+        /// Parent issue key when creating a sub-task.
+        parent_key: Option<String>,
+        /// Created issue stub (`key`, `id`) or structured Jira field validation errors.
+        result: Result<Issue, FormSubmitError>,
+    },
     /// Result of searching assignable users for a form user-picker field or `@` mention popup.
     AssignableUsersLoaded {
         /// Jira field key owning the picker (or [`MENTION_SEARCH_FIELD_KEY`] for the composer).
@@ -1358,6 +1531,37 @@ pub enum Effect {
         key: String,
         /// Human-readable label for toast feedback (e.g. `"Priority"`, `"Labels"`).
         field_label: String,
+        /// Serialized Jira `fields` JSON object (wrapped in `{ "fields": ... }` by backend).
+        fields: serde_json::Value,
+    },
+    /// Call `backend.create_issue_types(project)` to list creatable issue types.
+    FetchCreateIssueTypes {
+        /// Monotonic create-issue modal sequence number.
+        seq: u64,
+        /// Target Jira project key (e.g. `"PROJ"`).
+        project: String,
+    },
+    /// Call `backend.create_meta(project, issue_type_id)` to load createmeta fields.
+    FetchCreateMeta {
+        /// Monotonic create-issue modal sequence number.
+        seq: u64,
+        /// Target Jira project key.
+        project: String,
+        /// Selected issue type ID.
+        issue_type_id: String,
+    },
+    /// Call `backend.create(fields)` to create a new Jira issue or sub-task.
+    CreateIssue {
+        /// Monotonic create-issue modal sequence number.
+        seq: u64,
+        /// Target Jira project key.
+        project: String,
+        /// Display name of the issue type being created.
+        issue_type_name: String,
+        /// Submitted summary text for seeding the pushed Detail screen.
+        summary: String,
+        /// Optional parent issue key when creating a sub-task.
+        parent_key: Option<String>,
         /// Serialized Jira `fields` JSON object (wrapped in `{ "fields": ... }` by backend).
         fields: serde_json::Value,
     },
@@ -1660,6 +1864,33 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Effect> {
             field_label,
             result,
         } => handle_issue_edited(app, seq, &key, &field_label, result),
+        Msg::CreateIssueTypesLoaded {
+            seq,
+            project,
+            result,
+        } => handle_create_issue_types_loaded(app, seq, &project, result),
+        Msg::CreateMetaLoaded {
+            seq,
+            project,
+            issue_type_id,
+            result,
+        } => handle_create_meta_loaded(app, seq, &project, &issue_type_id, result),
+        Msg::IssueCreated {
+            seq,
+            project,
+            issue_type_name,
+            summary,
+            parent_key,
+            result,
+        } => handle_issue_created(
+            app,
+            seq,
+            &project,
+            &issue_type_name,
+            &summary,
+            parent_key,
+            result,
+        ),
         Msg::AssignableUsersLoaded {
             field_key,
             seq,
@@ -1668,6 +1899,10 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Effect> {
             if field_key == MENTION_SEARCH_FIELD_KEY {
                 if let Some(Overlay::Composer(composer)) = &mut app.overlay {
                     composer.apply_mention_results(seq, result);
+                } else if let Some(Overlay::CreateIssue(ci)) = &mut app.overlay
+                    && let CreateIssueStep::ComposeDescription { composer, .. } = &mut ci.step
+                {
+                    composer.apply_mention_results(seq, result);
                 }
             } else if let Some(Overlay::Transition(tr)) = &mut app.overlay
                 && let TransitionStep::Form { form, .. } = &mut tr.step
@@ -1675,6 +1910,10 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Effect> {
                 form.apply_user_search_results(&field_key, seq, result);
             } else if let Some(Overlay::EditField(ef)) = &mut app.overlay
                 && let EditFieldStep::Form { form, .. } = &mut ef.step
+            {
+                form.apply_user_search_results(&field_key, seq, result);
+            } else if let Some(Overlay::CreateIssue(ci)) = &mut app.overlay
+                && let CreateIssueStep::Form { form, .. } = &mut ci.step
             {
                 form.apply_user_search_results(&field_key, seq, result);
             }
@@ -1887,6 +2126,12 @@ fn apply_action(app: &mut App, action: Action) -> Vec<Effect> {
         }
         Action::EditLabels => {
             return app.open_edit_field_modal(Some("labels".to_string()), None);
+        }
+        Action::NewIssue => {
+            return app.open_create_issue_modal(None);
+        }
+        Action::NewSubtask => {
+            return app.open_create_subtask_modal(None);
         }
         Action::Comment => {
             return app.open_comment_composer();
@@ -2830,6 +3075,9 @@ fn handle_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
     if matches!(app.overlay.as_ref(), Some(Overlay::EditField(_))) {
         return handle_edit_field_overlay_key(app, key);
     }
+    if matches!(app.overlay.as_ref(), Some(Overlay::CreateIssue(_))) {
+        return handle_create_issue_overlay_key(app, key);
+    }
 
     let is_submitting = matches!(
         app.overlay.as_ref(),
@@ -3505,6 +3753,7 @@ fn handle_composer_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
                     comment_id: comment_id.clone(),
                     body,
                 }],
+                ComposerTarget::IssueDescription { .. } => Vec::new(),
             }
         }
     }
@@ -3862,27 +4111,777 @@ fn handle_comment_deleted(
 }
 
 fn handle_external_editor_finished(app: &mut App, seq: u64, result: Result<String, String>) {
-    let Some(Overlay::Composer(composer)) = app.overlay.as_mut() else {
-        return;
+    let composer = match app.overlay.as_mut() {
+        Some(Overlay::Composer(c)) if c.seq == seq => c.as_mut(),
+        Some(Overlay::CreateIssue(ci)) => match &mut ci.step {
+            CreateIssueStep::ComposeDescription { composer, .. } if composer.seq == seq => {
+                composer.as_mut()
+            }
+            _ => return,
+        },
+        _ => return,
     };
-    if composer.seq != seq {
-        return;
-    }
 
-    match result {
+    let toast = match result {
         Ok(text) => {
             composer.replace_text(text);
-            app.toast = Some(Toast {
-                message: format!("Synced draft from {}", composer.detected_editor),
+            let editor_name = composer.detected_editor.clone();
+            Toast {
+                message: format!("Synced draft from {editor_name}"),
                 level: ToastLevel::Info,
-            });
+            }
         }
         Err(err) => {
             composer.error = Some(err.clone());
-            app.toast = Some(Toast {
+            Toast {
                 message: format!("External editor failed: {err}"),
                 level: ToastLevel::Error,
+            }
+        }
+    };
+    app.set_toast(toast);
+}
+
+fn project_key_from_issue_key(key: &str) -> Option<String> {
+    let (prefix, _) = key.trim().split_once('-')?;
+    let clean = prefix.trim();
+    (!clean.is_empty()).then(|| clean.to_ascii_uppercase())
+}
+
+fn handle_create_issue_types_loaded(
+    app: &mut App,
+    seq: u64,
+    project: &str,
+    result: Result<Vec<IssueTypeMeta>, String>,
+) -> Vec<Effect> {
+    let matches_overlay = matches!(
+        app.overlay.as_ref(),
+        Some(Overlay::CreateIssue(ci)) if ci.seq == seq && ci.project == project
+    );
+    if !matches_overlay {
+        return Vec::new();
+    }
+
+    match result {
+        Ok(issue_types) => {
+            if issue_types.is_empty() {
+                if let Some(Overlay::CreateIssue(ci)) = app.overlay.as_mut() {
+                    ci.step = CreateIssueStep::LoadIssueTypesError(format!(
+                        "No creatable issue types returned for project {project}."
+                    ));
+                }
+                return Vec::new();
+            }
+
+            let (is_subtask, target_hint) = match app.overlay.as_ref() {
+                Some(Overlay::CreateIssue(ci)) => (ci.is_subtask(), ci.target_hint.clone()),
+                _ => return Vec::new(),
+            };
+
+            let mut picker = CreateIssueTypePickerState::new(
+                &issue_types,
+                &app.templates,
+                is_subtask,
+                String::new(),
+            );
+            if let Some(Overlay::CreateIssue(ci)) = app.overlay.as_mut() {
+                ci.issue_types = issue_types;
+            }
+
+            if let Some(hint) = target_hint {
+                if let Some(idx) = resolve_create_picker_hint(&picker.items, &hint) {
+                    let chosen = picker.items[idx].clone();
+                    return choose_create_picker_item(app, chosen);
+                }
+                picker.query = hint;
+                picker.recompute_fuzzy();
+            } else if is_subtask && picker.items.len() == 1 {
+                let chosen = picker.items[0].clone();
+                return choose_create_picker_item(app, chosen);
+            }
+
+            if let Some(Overlay::CreateIssue(ci)) = app.overlay.as_mut() {
+                ci.step = CreateIssueStep::PickIssueType(picker);
+            }
+            Vec::new()
+        }
+        Err(err) => {
+            if let Some(Overlay::CreateIssue(ci)) = app.overlay.as_mut() {
+                ci.step = CreateIssueStep::LoadIssueTypesError(err);
+            }
+            Vec::new()
+        }
+    }
+}
+
+fn choose_create_picker_item(app: &mut App, item: CreatePickerItem) -> Vec<Effect> {
+    let issue_type = item.issue_type().clone();
+    let template = item.template().cloned();
+    let Some(Overlay::CreateIssue(ci)) = app.overlay.as_mut() else {
+        return Vec::new();
+    };
+    let seq = ci.seq;
+    let project = ci.project.clone();
+    let issue_type_id = if issue_type.id.is_empty() {
+        issue_type.name.clone()
+    } else {
+        issue_type.id.clone()
+    };
+    ci.step = CreateIssueStep::LoadingFields {
+        issue_type,
+        template,
+    };
+    vec![Effect::FetchCreateMeta {
+        seq,
+        project,
+        issue_type_id,
+    }]
+}
+
+fn handle_create_meta_loaded(
+    app: &mut App,
+    seq: u64,
+    project: &str,
+    issue_type_id: &str,
+    result: Result<Vec<FieldMeta>, String>,
+) -> Vec<Effect> {
+    let matches_overlay = matches!(
+        app.overlay.as_ref(),
+        Some(Overlay::CreateIssue(ci))
+            if ci.seq == seq
+                && ci.project == project
+                && matches!(
+                    &ci.step,
+                    CreateIssueStep::LoadingFields { issue_type, .. }
+                        if issue_type.id == issue_type_id || issue_type.name == issue_type_id
+                )
+    );
+    if !matches_overlay {
+        return Vec::new();
+    }
+
+    let current_user = app.current_user.clone();
+    let Some(Overlay::CreateIssue(ci)) = app.overlay.as_mut() else {
+        return Vec::new();
+    };
+    let (issue_type, template) = match &ci.step {
+        CreateIssueStep::LoadingFields {
+            issue_type,
+            template,
+        } => (issue_type.clone(), template.clone()),
+        _ => return Vec::new(),
+    };
+
+    match result {
+        Ok(fields_meta) => {
+            let mut form = FormState::from_create_fields(
+                &fields_meta,
+                ci.parent_key.as_deref(),
+                template.as_ref(),
+                current_user.as_ref(),
+            );
+            let initial_user_queries = form.take_initial_user_picker_queries();
+            let template_name = template.map(|t| t.name);
+            let proj = ci.project.clone();
+            ci.step = CreateIssueStep::Form {
+                issue_type,
+                template_name,
+                form,
+            };
+            initial_user_queries
+                .into_iter()
+                .map(|(field_key, user_seq)| Effect::SearchAssignableUsers {
+                    field_key,
+                    issue_key: proj.clone(),
+                    query: String::new(),
+                    seq: user_seq,
+                    debounce_ms: 0,
+                })
+                .collect()
+        }
+        Err(err) => {
+            ci.step = CreateIssueStep::LoadFieldsError {
+                issue_type,
+                template,
+                error: err,
+            };
+            Vec::new()
+        }
+    }
+}
+
+fn handle_create_issue_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
+    let is_submitting = matches!(
+        app.overlay.as_ref(),
+        Some(Overlay::CreateIssue(ci)) if ci.submitting
+    );
+    if is_submitting {
+        if key.code == KeyCode::Esc {
+            app.overlay = None;
+        }
+        return Vec::new();
+    }
+
+    // Handle embedded Markdown composer step separately for clean ownership transitions.
+    if matches!(
+        app.overlay.as_ref(),
+        Some(Overlay::CreateIssue(ci)) if matches!(ci.step, CreateIssueStep::ComposeDescription { .. })
+    ) {
+        return handle_create_description_composer_key(app, key);
+    }
+
+    enum CreateAction {
+        None,
+        Close,
+        LoadProject(String),
+        RetryIssueTypes,
+        EditProject,
+        ChooseItem(CreatePickerItem),
+        RetryFields,
+        BackToPicker,
+        OpenDescriptionComposer,
+        SubmitForm,
+        SearchUsers {
+            field_key: String,
+            project: String,
+            query: String,
+            seq: u64,
+        },
+    }
+
+    let action = match app.overlay.as_mut() {
+        Some(Overlay::CreateIssue(ci)) => {
+            let is_subtask = ci.is_subtask();
+            let issue_types_len = ci.issue_types.len();
+            let project_for_search = ci.project.clone();
+            match &mut ci.step {
+                CreateIssueStep::EnterProject {
+                    project_input,
+                    error,
+                } => match key.code {
+                    KeyCode::Esc => CreateAction::Close,
+                    KeyCode::Enter => {
+                        let clean = project_input.trim().to_ascii_uppercase();
+                        if clean.is_empty() {
+                            *error = Some("Enter a Jira project key (e.g. PROJ).".to_string());
+                            CreateAction::None
+                        } else {
+                            CreateAction::LoadProject(clean)
+                        }
+                    }
+                    KeyCode::Backspace => {
+                        project_input.pop();
+                        *error = None;
+                        CreateAction::None
+                    }
+                    KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        project_input.clear();
+                        *error = None;
+                        CreateAction::None
+                    }
+                    KeyCode::Char(c)
+                        if !key.modifiers.contains(KeyModifiers::CONTROL)
+                            && !key.modifiers.contains(KeyModifiers::ALT)
+                            && (c.is_ascii_alphanumeric() || c == '_') =>
+                    {
+                        project_input.push(c.to_ascii_uppercase());
+                        *error = None;
+                        CreateAction::None
+                    }
+                    _ => CreateAction::None,
+                },
+                CreateIssueStep::LoadingIssueTypes => {
+                    if key.code == KeyCode::Esc {
+                        CreateAction::Close
+                    } else {
+                        CreateAction::None
+                    }
+                }
+                CreateIssueStep::LoadIssueTypesError(_) => match key.code {
+                    KeyCode::Esc => CreateAction::Close,
+                    KeyCode::Char('r') | KeyCode::Enter => CreateAction::RetryIssueTypes,
+                    KeyCode::Char('p') | KeyCode::Tab if !is_subtask => CreateAction::EditProject,
+                    _ => CreateAction::None,
+                },
+                CreateIssueStep::PickIssueType(picker) => match key.code {
+                    KeyCode::Esc => {
+                        if !picker.query.is_empty() {
+                            picker.query.clear();
+                            picker.recompute_fuzzy();
+                            CreateAction::None
+                        } else {
+                            CreateAction::Close
+                        }
+                    }
+                    KeyCode::Tab if !is_subtask => CreateAction::EditProject,
+                    KeyCode::Up => {
+                        picker.move_selection(-1);
+                        CreateAction::None
+                    }
+                    KeyCode::Down => {
+                        picker.move_selection(1);
+                        CreateAction::None
+                    }
+                    KeyCode::Char('p' | 'k') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        picker.move_selection(-1);
+                        CreateAction::None
+                    }
+                    KeyCode::Char('n' | 'j') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        picker.move_selection(1);
+                        CreateAction::None
+                    }
+                    KeyCode::Enter => {
+                        if let Some(chosen) = picker.selected_item().cloned() {
+                            picker.error = None;
+                            CreateAction::ChooseItem(chosen)
+                        } else {
+                            CreateAction::None
+                        }
+                    }
+                    KeyCode::Backspace => {
+                        picker.query.pop();
+                        picker.recompute_fuzzy();
+                        CreateAction::None
+                    }
+                    KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        picker.query.clear();
+                        picker.recompute_fuzzy();
+                        CreateAction::None
+                    }
+                    KeyCode::Char(c)
+                        if !key.modifiers.contains(KeyModifiers::CONTROL)
+                            && !key.modifiers.contains(KeyModifiers::ALT) =>
+                    {
+                        picker.query.push(c);
+                        picker.recompute_fuzzy();
+                        CreateAction::None
+                    }
+                    _ => CreateAction::None,
+                },
+                CreateIssueStep::LoadingFields { .. } => {
+                    if key.code == KeyCode::Esc {
+                        if issue_types_len > 0 {
+                            CreateAction::BackToPicker
+                        } else {
+                            CreateAction::Close
+                        }
+                    } else {
+                        CreateAction::None
+                    }
+                }
+                CreateIssueStep::LoadFieldsError { .. } => match key.code {
+                    KeyCode::Esc => {
+                        if issue_types_len > 0 {
+                            CreateAction::BackToPicker
+                        } else {
+                            CreateAction::Close
+                        }
+                    }
+                    KeyCode::Char('r') | KeyCode::Enter => CreateAction::RetryFields,
+                    _ => CreateAction::None,
+                },
+                CreateIssueStep::Form { form, .. } => {
+                    if key.modifiers.contains(KeyModifiers::CONTROL)
+                        && matches!(key.code, KeyCode::Char('e' | 'E' | 'g' | 'G'))
+                        && form.has_description_field()
+                    {
+                        CreateAction::OpenDescriptionComposer
+                    } else {
+                        match form.handle_key(key) {
+                            FormKeyOutcome::Consumed => CreateAction::None,
+                            FormKeyOutcome::Submit => CreateAction::SubmitForm,
+                            FormKeyOutcome::Cancel => {
+                                if issue_types_len > 1 {
+                                    CreateAction::BackToPicker
+                                } else {
+                                    CreateAction::Close
+                                }
+                            }
+                            FormKeyOutcome::SearchUsers {
+                                field_key,
+                                query,
+                                seq,
+                            } => CreateAction::SearchUsers {
+                                field_key,
+                                project: project_for_search,
+                                query,
+                                seq,
+                            },
+                        }
+                    }
+                }
+                CreateIssueStep::ComposeDescription { .. } => CreateAction::None,
+            }
+        }
+        _ => CreateAction::None,
+    };
+
+    match action {
+        CreateAction::None => Vec::new(),
+        CreateAction::Close => {
+            app.overlay = None;
+            Vec::new()
+        }
+        CreateAction::LoadProject(project) => {
+            if let Some(Overlay::CreateIssue(ci)) = app.overlay.as_mut() {
+                ci.project = project.clone();
+                ci.issue_types.clear();
+                ci.step = CreateIssueStep::LoadingIssueTypes;
+                vec![Effect::FetchCreateIssueTypes {
+                    seq: ci.seq,
+                    project,
+                }]
+            } else {
+                Vec::new()
+            }
+        }
+        CreateAction::RetryIssueTypes => {
+            if let Some(Overlay::CreateIssue(ci)) = app.overlay.as_mut() {
+                ci.step = CreateIssueStep::LoadingIssueTypes;
+                vec![Effect::FetchCreateIssueTypes {
+                    seq: ci.seq,
+                    project: ci.project.clone(),
+                }]
+            } else {
+                Vec::new()
+            }
+        }
+        CreateAction::EditProject => {
+            if let Some(Overlay::CreateIssue(ci)) = app.overlay.as_mut() {
+                ci.step = CreateIssueStep::EnterProject {
+                    project_input: ci.project.clone(),
+                    error: None,
+                };
+            }
+            Vec::new()
+        }
+        CreateAction::ChooseItem(item) => choose_create_picker_item(app, item),
+        CreateAction::RetryFields => {
+            if let Some(Overlay::CreateIssue(ci)) = app.overlay.as_mut()
+                && let CreateIssueStep::LoadFieldsError {
+                    issue_type,
+                    template,
+                    ..
+                } = &ci.step
+            {
+                let it = issue_type.clone();
+                let tpl = template.clone();
+                let it_id = if it.id.is_empty() {
+                    it.name.clone()
+                } else {
+                    it.id.clone()
+                };
+                let seq = ci.seq;
+                let project = ci.project.clone();
+                ci.step = CreateIssueStep::LoadingFields {
+                    issue_type: it,
+                    template: tpl,
+                };
+                vec![Effect::FetchCreateMeta {
+                    seq,
+                    project,
+                    issue_type_id: it_id,
+                }]
+            } else {
+                Vec::new()
+            }
+        }
+        CreateAction::BackToPicker => {
+            let templates = app.templates.clone();
+            if let Some(Overlay::CreateIssue(ci)) = app.overlay.as_mut() {
+                let picker = CreateIssueTypePickerState::new(
+                    &ci.issue_types,
+                    &templates,
+                    ci.is_subtask(),
+                    String::new(),
+                );
+                ci.step = CreateIssueStep::PickIssueType(picker);
+            }
+            Vec::new()
+        }
+        CreateAction::OpenDescriptionComposer => {
+            let deployment = app.deployment;
+            app.next_composer_seq = app.next_composer_seq.saturating_add(1);
+            let composer_seq = app.next_composer_seq;
+            if let Some(Overlay::CreateIssue(ci)) = app.overlay.as_mut() {
+                let project = ci.project.clone();
+                let prev = std::mem::replace(&mut ci.step, CreateIssueStep::LoadingIssueTypes);
+                if let CreateIssueStep::Form {
+                    issue_type,
+                    template_name,
+                    form,
+                } = prev
+                {
+                    let initial_markdown = form.description_text();
+                    let composer = ComposerOverlay::issue_description(
+                        composer_seq,
+                        project,
+                        issue_type.name.clone(),
+                        deployment,
+                        initial_markdown,
+                    );
+                    ci.step = CreateIssueStep::ComposeDescription {
+                        issue_type,
+                        template_name,
+                        form,
+                        composer: Box::new(composer),
+                    };
+                } else {
+                    ci.step = prev;
+                }
+            }
+            Vec::new()
+        }
+        CreateAction::SearchUsers {
+            field_key,
+            project,
+            query,
+            seq,
+        } => vec![Effect::SearchAssignableUsers {
+            field_key,
+            issue_key: project,
+            query,
+            seq,
+            debounce_ms: USER_SEARCH_DEBOUNCE_MS,
+        }],
+        CreateAction::SubmitForm => submit_create_issue_form(app),
+    }
+}
+
+fn handle_create_description_composer_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
+    let outcome = {
+        let Some(Overlay::CreateIssue(ci)) = app.overlay.as_mut() else {
+            return Vec::new();
+        };
+        let CreateIssueStep::ComposeDescription { composer, .. } = &mut ci.step else {
+            return Vec::new();
+        };
+        let project = ci.project.clone();
+        let composer_seq = composer.seq;
+        let outcome = composer.handle_key(key);
+        let text = match outcome {
+            ComposerKeyOutcome::Submit | ComposerKeyOutcome::OpenEditor => composer.markdown_text(),
+            _ => String::new(),
+        };
+        (outcome, project, composer_seq, text)
+    };
+
+    match outcome.0 {
+        ComposerKeyOutcome::Consumed => Vec::new(),
+        ComposerKeyOutcome::Close => {
+            if let Some(Overlay::CreateIssue(ci)) = app.overlay.as_mut() {
+                let prev = std::mem::replace(&mut ci.step, CreateIssueStep::LoadingIssueTypes);
+                if let CreateIssueStep::ComposeDescription {
+                    issue_type,
+                    template_name,
+                    form,
+                    ..
+                } = prev
+                {
+                    ci.step = CreateIssueStep::Form {
+                        issue_type,
+                        template_name,
+                        form,
+                    };
+                } else {
+                    ci.step = prev;
+                }
+            }
+            Vec::new()
+        }
+        ComposerKeyOutcome::Submit => {
+            let markdown = outcome.3;
+            if let Some(Overlay::CreateIssue(ci)) = app.overlay.as_mut() {
+                let prev = std::mem::replace(&mut ci.step, CreateIssueStep::LoadingIssueTypes);
+                if let CreateIssueStep::ComposeDescription {
+                    issue_type,
+                    template_name,
+                    mut form,
+                    ..
+                } = prev
+                {
+                    form.set_description_text(markdown);
+                    ci.step = CreateIssueStep::Form {
+                        issue_type,
+                        template_name,
+                        form,
+                    };
+                } else {
+                    ci.step = prev;
+                }
+            }
+            Vec::new()
+        }
+        ComposerKeyOutcome::OpenEditor => vec![Effect::OpenExternalEditor {
+            seq: outcome.2,
+            issue_key: outcome.1,
+            initial_text: outcome.3,
+        }],
+        ComposerKeyOutcome::SearchMention { query, seq } => vec![Effect::SearchAssignableUsers {
+            field_key: MENTION_SEARCH_FIELD_KEY.to_string(),
+            issue_key: outcome.1,
+            query,
+            seq,
+            debounce_ms: USER_SEARCH_DEBOUNCE_MS,
+        }],
+    }
+}
+
+fn submit_create_issue_form(app: &mut App) -> Vec<Effect> {
+    let deployment = app.deployment;
+    let Some(Overlay::CreateIssue(ci)) = app.overlay.as_mut() else {
+        return Vec::new();
+    };
+    let CreateIssueStep::Form {
+        issue_type, form, ..
+    } = &mut ci.step
+    else {
+        return Vec::new();
+    };
+
+    form.resolve_pending_shortcuts();
+    if !form.validate() {
+        return Vec::new();
+    }
+
+    let mut payload = form.build_fields_payload(deployment);
+    let Some(obj) = payload.as_object_mut() else {
+        return Vec::new();
+    };
+    obj.insert(
+        "project".to_string(),
+        serde_json::json!({ "key": ci.project }),
+    );
+    let it_val = if !issue_type.id.is_empty() {
+        serde_json::json!({ "id": issue_type.id })
+    } else {
+        serde_json::json!({ "name": issue_type.name })
+    };
+    obj.insert("issuetype".to_string(), it_val);
+    if let Some(parent_key) = &ci.parent_key {
+        obj.insert(
+            "parent".to_string(),
+            serde_json::json!({ "key": parent_key }),
+        );
+    }
+
+    let summary = form.summary_text();
+    let effect = Effect::CreateIssue {
+        seq: ci.seq,
+        project: ci.project.clone(),
+        issue_type_name: issue_type.name.clone(),
+        summary,
+        parent_key: ci.parent_key.clone(),
+        fields: payload,
+    };
+    ci.submitting = true;
+    vec![effect]
+}
+
+fn handle_issue_created(
+    app: &mut App,
+    seq: u64,
+    project: &str,
+    issue_type_name: &str,
+    summary: &str,
+    parent_key: Option<String>,
+    result: Result<Issue, FormSubmitError>,
+) -> Vec<Effect> {
+    let matches_overlay = matches!(
+        app.overlay.as_ref(),
+        Some(Overlay::CreateIssue(ci)) if ci.seq == seq && ci.project == project
+    );
+    if !matches_overlay {
+        return Vec::new();
+    }
+
+    match result {
+        Ok(mut created) => {
+            app.overlay = None;
+            let key = created.key.clone();
+            if created.summary.is_empty() && !summary.is_empty() {
+                created.summary = summary.to_string();
+            }
+            if created.issue_type.is_empty() && !issue_type_name.is_empty() {
+                created.issue_type = issue_type_name.to_string();
+            }
+            if let Some(ref pkey) = parent_key
+                && created.parent.is_none()
+            {
+                created.parent = Some(IssueStub {
+                    key: pkey.clone(),
+                    ..IssueStub::default()
+                });
+                created.epic_key = Some(pkey.clone());
+            }
+
+            let toast_msg = match &parent_key {
+                Some(pkey) => format!("Created sub-task {key} under {pkey}"),
+                None => format!("Created {key} ({issue_type_name})"),
+            };
+            app.set_toast(Toast {
+                message: toast_msg,
+                level: ToastLevel::Info,
             });
+
+            let mut effects = Vec::new();
+            // Refresh any open parent Detail screen so the new sub-task shows up on Esc back.
+            if let Some(ref pkey) = parent_key {
+                app.issue_cache.remove(pkey);
+                for screen in &mut app.screens {
+                    if let Screen::Detail(detail) = screen
+                        && detail.key == *pkey
+                    {
+                        app.next_detail_seq = app.next_detail_seq.saturating_add(1);
+                        let detail_seq = app.next_detail_seq;
+                        detail.seq = detail_seq;
+                        detail.loading = true;
+                        detail.error = None;
+                        effects.push(Effect::FetchIssue {
+                            seq: detail_seq,
+                            key: detail.key.clone(),
+                        });
+                    }
+                }
+            }
+
+            // Push Detail screen of the newly created issue (fetches full issue details).
+            effects.extend(push_detail_screen(app, key, Some(created)));
+            // Refresh list in background so the new issue appears in the table.
+            effects.push(start_fresh_search(&mut app.list));
+            effects
+        }
+        Err(submit_err) => {
+            let summary_msg = submit_err
+                .messages
+                .first()
+                .cloned()
+                .or_else(|| {
+                    submit_err
+                        .field_errors
+                        .iter()
+                        .next()
+                        .map(|(k, v)| format!("{k}: {v}"))
+                })
+                .unwrap_or_else(|| "Issue creation rejected by Jira".to_string());
+
+            if let Some(Overlay::CreateIssue(ci)) = app.overlay.as_mut() {
+                ci.submitting = false;
+                match &mut ci.step {
+                    CreateIssueStep::Form { form, .. } => {
+                        form.apply_server_errors(submit_err);
+                    }
+                    CreateIssueStep::PickIssueType(picker) => {
+                        picker.error = Some(summary_msg.clone());
+                    }
+                    _ => {}
+                }
+            }
+            app.set_toast(Toast {
+                message: format!("Failed to create issue in {project}: {summary_msg}"),
+                level: ToastLevel::Error,
+            });
+            Vec::new()
         }
     }
 }

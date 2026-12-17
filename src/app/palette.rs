@@ -51,6 +51,10 @@ pub enum PaletteCommand {
     Priority(Option<String>),
     /// Edit labels on active issue (`label` or `label <tag>`).
     Label(Option<String>),
+    /// Create a new Jira issue (`new` or `new <issue-type|template>`).
+    NewIssue(Option<String>),
+    /// Create a new sub-task under the active issue (`subtask` or `subtask <template>`).
+    NewSubtask(Option<String>),
     /// Execute a JQL query directly (`jql <query>`) or focus the JQL bar (`jql`).
     Jql(Option<String>),
     /// Switch to a saved JQL filter by name or 1-based number (`filter <name>`).
@@ -280,6 +284,35 @@ impl PaletteOverlay {
                 search_aliases: "labels tag tags".to_string(),
                 autocomplete: "label ".to_string(),
                 direct_command: Some(PaletteCommand::Label(None)),
+            },
+            PaletteEntry {
+                kind: PaletteEntryKind::Action,
+                label: ":new".to_string(),
+                description: format!(
+                    "Create a new issue in {} (pick issue type or template)",
+                    app.default_project.as_deref().unwrap_or(&app.project_label)
+                ),
+                shortcut: app
+                    .keymap
+                    .key_for(key_ctx, Action::NewIssue)
+                    .unwrap_or_else(|| "n".to_string()),
+                status_category: None,
+                search_aliases: "create issue bug story task template".to_string(),
+                autocomplete: "new ".to_string(),
+                direct_command: Some(PaletteCommand::NewIssue(None)),
+            },
+            PaletteEntry {
+                kind: PaletteEntryKind::Action,
+                label: ":subtask".to_string(),
+                description: format!("Create a new sub-task under {ctx_label}"),
+                shortcut: app
+                    .keymap
+                    .key_for(KeyContext::Detail, Action::NewSubtask)
+                    .unwrap_or_else(|| "N".to_string()),
+                status_category: None,
+                search_aliases: "new sub-task child create".to_string(),
+                autocomplete: "subtask ".to_string(),
+                direct_command: Some(PaletteCommand::NewSubtask(None)),
             },
             PaletteEntry {
                 kind: PaletteEntryKind::Action,
@@ -644,6 +677,8 @@ pub fn parse_palette_command(raw: &str) -> Result<Option<PaletteCommand>, String
         "assign" | "a" => Ok(Some(PaletteCommand::Assign(non_empty_rest))),
         "priority" | "pri" | "p" => Ok(Some(PaletteCommand::Priority(non_empty_rest))),
         "label" | "labels" | "l" => Ok(Some(PaletteCommand::Label(non_empty_rest))),
+        "new" | "create" | "n" => Ok(Some(PaletteCommand::NewIssue(non_empty_rest))),
+        "subtask" | "sub-task" => Ok(Some(PaletteCommand::NewSubtask(non_empty_rest))),
         "jql" => Ok(Some(PaletteCommand::Jql(non_empty_rest))),
         "filter" | "f" => Ok(Some(PaletteCommand::Filter(non_empty_rest))),
         "browser" | "open-browser" | "open_browser" | "web" => {
@@ -727,6 +762,18 @@ mod tests {
         assert_eq!(
             parse_palette_command("labels"),
             Ok(Some(PaletteCommand::Label(None)))
+        );
+        assert_eq!(
+            parse_palette_command("new Bug"),
+            Ok(Some(PaletteCommand::NewIssue(Some("Bug".to_string()))))
+        );
+        assert_eq!(
+            parse_palette_command(":create"),
+            Ok(Some(PaletteCommand::NewIssue(None)))
+        );
+        assert_eq!(
+            parse_palette_command("subtask"),
+            Ok(Some(PaletteCommand::NewSubtask(None)))
         );
         assert_eq!(
             parse_palette_command(":jql project = PROJ ORDER BY updated DESC"),

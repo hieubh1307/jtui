@@ -92,6 +92,22 @@ pub struct SavedFilter {
     pub jql: String,
 }
 
+/// Optional issue creation template configured under `[[profiles.<name>.templates]]`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IssueTemplate {
+    /// Template display name (e.g. `"Bug report"`, `"Tech debt"`).
+    pub name: String,
+    /// Target Jira issue type name or ID (e.g. `"Bug"`, `"Task"`, `"Sub-task"`).
+    #[serde(alias = "issue_type")]
+    pub issuetype: String,
+    /// Optional prefix pre-filled into the summary field (e.g. `"[Bug] "`).
+    #[serde(alias = "summary")]
+    pub summary_prefix: Option<String>,
+    /// Optional Markdown pre-filled into the description field.
+    pub description: Option<String>,
+}
+
 /// Connection and filter settings for a single Jira profile.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -114,6 +130,8 @@ pub struct ProfileConfig {
     pub deployment: DeploymentMode,
     /// Saved JQL filters shown on the issue list screen.
     pub filters: Vec<SavedFilter>,
+    /// Optional issue creation templates shown in the new issue / sub-task picker.
+    pub templates: Vec<IssueTemplate>,
 }
 
 /// Default disk cache limit for downloaded attachments in megabytes (PLAN §6).
@@ -448,6 +466,7 @@ pub fn run_first_run_setup<R: BufRead, W: Write>(
         default_project,
         deployment,
         filters,
+        templates: Vec::new(),
     };
 
     let mut profiles = BTreeMap::new();
@@ -495,7 +514,7 @@ mod tests {
 
     use super::*;
 
-    const SAMPLE_CONFIG: &str = r#"
+    const SAMPLE_CONFIG: &str = r###"
 default_profile = "work"
 
 [profiles.work]
@@ -515,6 +534,12 @@ jql = "assignee = currentUser() AND resolution = Unresolved ORDER BY updated DES
 name = "Current sprint"
 jql = "project = PROJ AND sprint in openSprints() ORDER BY updated DESC"
 
+[[profiles.work.templates]]
+name = "Bug report"
+issuetype = "Bug"
+summary_prefix = "[Bug] "
+description = "## Steps to reproduce\n1. \n\n## Expected\n\n## Actual\n"
+
 [ui]
 image_protocol = "kitty"
 preview_min_width = 180
@@ -522,7 +547,7 @@ theme = "dark"
 
 [keys]
 "ctrl+p" = "palette"
-"#;
+"###;
 
     #[test]
     fn parses_full_toml_and_tolerates_extra_fields() {
@@ -541,6 +566,19 @@ theme = "dark"
         assert_eq!(profile.deployment, DeploymentMode::Auto);
         assert_eq!(profile.filters.len(), 2);
         assert_eq!(profile.filters[1].name, "Current sprint");
+        assert_eq!(profile.templates.len(), 1);
+        assert_eq!(profile.templates[0].name, "Bug report");
+        assert_eq!(profile.templates[0].issuetype, "Bug");
+        assert_eq!(
+            profile.templates[0].summary_prefix.as_deref(),
+            Some("[Bug] ")
+        );
+        assert!(
+            profile.templates[0]
+                .description
+                .as_deref()
+                .is_some_and(|d| d.contains("Steps to reproduce"))
+        );
     }
 
     #[test]

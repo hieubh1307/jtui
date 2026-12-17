@@ -487,6 +487,54 @@ fn spawn_effects(
                         result,
                     });
                 }
+                Effect::FetchCreateIssueTypes { seq, project } => {
+                    let result = backend
+                        .create_issue_types(&project)
+                        .await
+                        .map_err(|e| e.to_string());
+                    let _ = tx.send(Msg::CreateIssueTypesLoaded {
+                        seq,
+                        project,
+                        result,
+                    });
+                }
+                Effect::FetchCreateMeta {
+                    seq,
+                    project,
+                    issue_type_id,
+                } => {
+                    let result = backend
+                        .create_meta(&project, &issue_type_id)
+                        .await
+                        .map_err(|e| e.to_string());
+                    let _ = tx.send(Msg::CreateMetaLoaded {
+                        seq,
+                        project,
+                        issue_type_id,
+                        result,
+                    });
+                }
+                Effect::CreateIssue {
+                    seq,
+                    project,
+                    issue_type_name,
+                    summary,
+                    parent_key,
+                    fields,
+                } => {
+                    let result = backend
+                        .create(&fields)
+                        .await
+                        .map_err(backend_error_to_form_error);
+                    let _ = tx.send(Msg::IssueCreated {
+                        seq,
+                        project,
+                        issue_type_name,
+                        summary,
+                        parent_key,
+                        result,
+                    });
+                }
                 Effect::SearchAssignableUsers {
                     field_key,
                     issue_key,

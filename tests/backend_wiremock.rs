@@ -23,6 +23,11 @@ const CLOUD_TRANSITIONS: &str = include_str!("fixtures/cloud/transitions.json");
 const CLOUD_ASSIGNABLE_USERS: &str = include_str!("fixtures/cloud/assignable_users.json");
 const CLOUD_COMMENT_CREATED: &str = include_str!("fixtures/cloud/comment_created.json");
 const CLOUD_EDITMETA: &str = include_str!("fixtures/cloud/editmeta.json");
+const CLOUD_CREATEMETA_TYPES: &str = include_str!("fixtures/cloud/createmeta_issuetypes.json");
+const CLOUD_CREATEMETA_BUG: &str = include_str!("fixtures/cloud/createmeta_fields_bug.json");
+const CLOUD_CREATEMETA_SUBTASK: &str =
+    include_str!("fixtures/cloud/createmeta_fields_subtask.json");
+const CLOUD_ISSUE_CREATED: &str = include_str!("fixtures/cloud/issue_created.json");
 
 const DC_SERVER_INFO: &str = include_str!("fixtures/dc/server_info.json");
 const DC_MYSELF: &str = include_str!("fixtures/dc/myself.json");
@@ -35,6 +40,9 @@ const DC_TRANSITIONS: &str = include_str!("fixtures/dc/transitions.json");
 const DC_ASSIGNABLE_USERS: &str = include_str!("fixtures/dc/assignable_users.json");
 const DC_COMMENT_CREATED: &str = include_str!("fixtures/dc/comment_created.json");
 const DC_EDITMETA: &str = include_str!("fixtures/dc/editmeta.json");
+const DC_CREATEMETA_TYPES: &str = include_str!("fixtures/dc/createmeta_issuetypes.json");
+const DC_CREATEMETA_BUG: &str = include_str!("fixtures/dc/createmeta_fields_bug.json");
+const DC_ISSUE_CREATED: &str = include_str!("fixtures/dc/issue_created.json");
 
 fn fast_http_config(base_url: String, auth: AuthScheme) -> HttpClientConfig {
     let mut cfg = HttpClientConfig::new(base_url, auth);
@@ -148,9 +156,12 @@ async fn cloud_detect_myself_and_token_pagination() {
     assert_eq!(page2.issues[1].key, "PROJ-1033");
     assert_eq!(page2.issues[1].status_category, StatusCategory::Done);
 
-    // P1b+ methods return BackendError::NotYet cleanly without panicking.
-    let err = backend.create_meta("PROJ", "Bug").await.unwrap_err();
-    assert!(matches!(err, BackendError::NotYet("create_meta")));
+    // P1c+ methods return BackendError::NotYet cleanly without panicking.
+    let err = backend
+        .upload("PROJ-1042", std::path::Path::new("nonexistent.png"))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, BackendError::NotYet("upload")));
 }
 
 #[tokio::test]
@@ -1323,4 +1334,398 @@ async fn dc_edit_meta_and_put_edit_fields() {
         )
         .await
         .expect("dc PUT clear assignee/labels should succeed with 204");
+}
+
+#[tokio::test]
+async fn cloud_createmeta_issue_types_fields_create_subtask_and_project_users() {
+    let server = MockServer::start().await;
+    let expected_auth = "Basic bWluaEBleGFtcGxlLmNvbTpmYWtlLWNsb3VkLXRva2Vu";
+
+    Mock::given(method("GET"))
+        .and(path("/rest/api/3/issue/createmeta/PROJ/issuetypes"))
+        .and(header("authorization", expected_auth))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(CLOUD_CREATEMETA_TYPES, "application/json"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/rest/api/3/issue/createmeta/PROJ/issuetypes/10004"))
+        .and(header("authorization", expected_auth))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(CLOUD_CREATEMETA_BUG, "application/json"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/rest/api/3/issue/createmeta/PROJ/issuetypes/10003"))
+        .and(header("authorization", expected_auth))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(CLOUD_CREATEMETA_SUBTASK, "application/json"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/rest/api/3/user/assignable/search"))
+        .and(query_param("project", "PROJ"))
+        .and(query_param("query", "lan"))
+        .and(header("authorization", expected_auth))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(CLOUD_ASSIGNABLE_USERS, "application/json"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let adf_desc = jtui::doc::compose::markdown_to_adf(
+        "## Steps\nPing @[Lan Tran](5b10ac8d82e05b22cc7d4ef7) on staging.",
+    );
+
+    Mock::given(method("POST"))
+        .and(path("/rest/api/3/issue"))
+        .and(header("authorization", expected_auth))
+        .and(body_partial_json(json!({
+            "fields": {
+                "project": { "key": "PROJ" },
+                "issuetype": { "id": "10004" },
+                "summary": "[Bug] Long Vietnamese title overflows table",
+                "description": adf_desc,
+                "components": [{ "id": "10100" }],
+                "priority": { "id": "2" }
+            }
+        })))
+        .respond_with(
+            ResponseTemplate::new(201).set_body_raw(CLOUD_ISSUE_CREATED, "application/json"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/rest/api/3/issue"))
+        .and(header("authorization", expected_auth))
+        .and(body_partial_json(json!({
+            "fields": {
+                "project": { "key": "PROJ" },
+                "issuetype": { "id": "10003" },
+                "parent": { "key": "PROJ-1042" },
+                "summary": "Add unit test for table clipping"
+            }
+        })))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+            "id": "10100",
+            "key": "PROJ-1100",
+            "self": "https://example-site.atlassian.net/rest/api/3/issue/10100"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/rest/api/3/issue"))
+        .and(header("authorization", expected_auth))
+        .and(body_partial_json(json!({
+            "fields": {
+                "project": { "key": "PROJ" },
+                "issuetype": { "id": "10004" }
+            }
+        })))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+            "errorMessages": ["Create validation failed"],
+            "errors": {
+                "summary": "You must specify a summary of the issue.",
+                "components": "Component/s is required."
+            }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let cfg = fast_http_config(
+        server.uri(),
+        AuthScheme::Basic {
+            username: "minh@example.com".to_string(),
+            secret: SecretString::new("fake-cloud-token"),
+        },
+    );
+    let backend = connect_with_http_config(cfg, DeploymentMode::Cloud)
+        .await
+        .expect("cloud connects");
+
+    let types = backend
+        .create_issue_types("PROJ")
+        .await
+        .expect("cloud create_issue_types should succeed");
+    assert_eq!(types.len(), 4);
+    assert_eq!(types[0].id, "10004");
+    assert_eq!(types[0].name, "Bug");
+    assert!(!types[0].subtask);
+    assert!(types.iter().any(|t| t.id == "10003" && t.subtask));
+
+    let bug_fields = backend
+        .create_meta("PROJ", "10004")
+        .await
+        .expect("cloud create_meta for Bug should succeed");
+    assert_eq!(bug_fields.len(), 9);
+    let components = bug_fields
+        .iter()
+        .find(|f| f.key == "components")
+        .expect("components field");
+    assert!(components.required);
+    assert_eq!(components.allowed_values.len(), 3);
+
+    let sub_fields = backend
+        .create_meta("PROJ", "10003")
+        .await
+        .expect("cloud create_meta for Sub-task should succeed");
+    assert!(sub_fields.iter().any(|f| f.key == "parent" && f.required));
+
+    // Project-scoped assignable user search works during issue creation (no issueKey yet).
+    let users = backend
+        .assignable_users("PROJ", "lan")
+        .await
+        .expect("project-scoped cloud assignable_users should succeed");
+    assert_eq!(users.len(), 2);
+
+    let created = backend
+        .create(&json!({
+            "project": { "key": "PROJ" },
+            "issuetype": { "id": "10004" },
+            "summary": "[Bug] Long Vietnamese title overflows table",
+            "description": adf_desc,
+            "components": [{ "id": "10100" }],
+            "priority": { "id": "2" }
+        }))
+        .await
+        .expect("cloud issue create should succeed");
+    assert_eq!(created.key, "PROJ-1099");
+    assert_eq!(created.id, "10099");
+
+    let created_sub = backend
+        .create(&json!({
+            "project": { "key": "PROJ" },
+            "issuetype": { "id": "10003" },
+            "parent": { "key": "PROJ-1042" },
+            "summary": "Add unit test for table clipping"
+        }))
+        .await
+        .expect("cloud sub-task create should succeed");
+    assert_eq!(created_sub.key, "PROJ-1100");
+
+    // HTTP 400 returns structured per-field JiraValidation error.
+    let err = backend
+        .create(&json!({
+            "project": { "key": "PROJ" },
+            "issuetype": { "id": "10004" }
+        }))
+        .await
+        .unwrap_err();
+    match err {
+        BackendError::JiraValidation {
+            status,
+            error_messages,
+            field_errors,
+            ..
+        } => {
+            assert_eq!(status, 400);
+            assert_eq!(error_messages, vec!["Create validation failed"]);
+            assert_eq!(
+                field_errors.get("summary").map(String::as_str),
+                Some("You must specify a summary of the issue.")
+            );
+            assert_eq!(
+                field_errors.get("components").map(String::as_str),
+                Some("Component/s is required.")
+            );
+        }
+        other => panic!("expected JiraValidation error, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn dc_createmeta_issue_types_fields_create_subtask_and_pagination() {
+    let server = MockServer::start().await;
+    let expected_auth = "Bearer fake-dc-pat-value";
+
+    Mock::given(method("GET"))
+        .and(path("/rest/api/2/issue/createmeta/PROJ/issuetypes"))
+        .and(header("authorization", expected_auth))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(DC_CREATEMETA_TYPES, "application/json"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/rest/api/2/issue/createmeta/PROJ/issuetypes/1"))
+        .and(header("authorization", expected_auth))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(DC_CREATEMETA_BUG, "application/json"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    // Multi-page pagination check on a second project `OPS`.
+    Mock::given(method("GET"))
+        .and(path("/rest/api/2/issue/createmeta/OPS/issuetypes"))
+        .and(header("authorization", expected_auth))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "startAt": 0,
+            "maxResults": 1,
+            "total": 2,
+            "isLast": false,
+            "values": [
+                { "id": "1", "name": "Incident", "subtask": false }
+            ]
+        })))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/rest/api/2/issue/createmeta/OPS/issuetypes"))
+        .and(query_param("startAt", "1"))
+        .and(query_param("maxResults", "1"))
+        .and(header("authorization", expected_auth))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "startAt": 1,
+            "maxResults": 1,
+            "total": 2,
+            "isLast": true,
+            "values": [
+                { "id": "5", "name": "Sub-task", "subtask": true }
+            ]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/rest/api/2/user/assignable/search"))
+        .and(query_param("project", "PROJ"))
+        .and(query_param("username", "lan"))
+        .and(header("authorization", expected_auth))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(DC_ASSIGNABLE_USERS, "application/json"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let wiki_desc =
+        jtui::doc::compose::markdown_to_wiki("Investigate **deadlock** with @[Lan Tran](lan).");
+
+    Mock::given(method("POST"))
+        .and(path("/rest/api/2/issue"))
+        .and(header("authorization", expected_auth))
+        .and(body_partial_json(json!({
+            "fields": {
+                "project": { "key": "PROJ" },
+                "issuetype": { "id": "1" },
+                "summary": "Worker pool lock contention",
+                "description": wiki_desc,
+                "components": [{ "id": "20100" }],
+                "assignee": { "name": "lan" }
+            }
+        })))
+        .respond_with(ResponseTemplate::new(201).set_body_raw(DC_ISSUE_CREATED, "application/json"))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/rest/api/2/issue"))
+        .and(header("authorization", expected_auth))
+        .and(body_partial_json(json!({
+            "fields": {
+                "project": { "key": "PROJ" },
+                "issuetype": { "id": "5" },
+                "parent": { "key": "PROJ-1039" },
+                "summary": "Capture pg_locks snapshot"
+            }
+        })))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+            "id": "20089",
+            "key": "PROJ-1089"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let cfg = fast_http_config(
+        server.uri(),
+        AuthScheme::Bearer {
+            token: SecretString::new("fake-dc-pat-value"),
+        },
+    );
+    let backend = connect_with_http_config(cfg, DeploymentMode::DataCenter)
+        .await
+        .expect("dc connects");
+
+    let types = backend
+        .create_issue_types("PROJ")
+        .await
+        .expect("dc create_issue_types should succeed");
+    assert_eq!(types.len(), 3);
+    assert_eq!(types[0].id, "1");
+    assert!(types[2].subtask);
+
+    let paged_types = backend
+        .create_issue_types("OPS")
+        .await
+        .expect("paginated dc create_issue_types should succeed");
+    assert_eq!(paged_types.len(), 2);
+    assert_eq!(paged_types[0].name, "Incident");
+    assert!(paged_types[1].subtask);
+
+    let bug_fields = backend
+        .create_meta("PROJ", "1")
+        .await
+        .expect("dc create_meta for Bug should succeed");
+    assert_eq!(bug_fields.len(), 8);
+    assert!(
+        bug_fields
+            .iter()
+            .any(|f| f.key == "components" && f.required)
+    );
+
+    let users = backend
+        .assignable_users("PROJ", "lan")
+        .await
+        .expect("dc project-scoped assignable_users should succeed");
+    assert_eq!(users.len(), 2);
+
+    let created = backend
+        .create(&json!({
+            "project": { "key": "PROJ" },
+            "issuetype": { "id": "1" },
+            "summary": "Worker pool lock contention",
+            "description": wiki_desc,
+            "components": [{ "id": "20100" }],
+            "assignee": { "name": "lan" }
+        }))
+        .await
+        .expect("dc issue create should succeed");
+    assert_eq!(created.key, "PROJ-1088");
+    assert_eq!(created.id, "20088");
+
+    let created_sub = backend
+        .create(&json!({
+            "project": { "key": "PROJ" },
+            "issuetype": { "id": "5" },
+            "parent": { "key": "PROJ-1039" },
+            "summary": "Capture pg_locks snapshot"
+        }))
+        .await
+        .expect("dc sub-task create should succeed");
+    assert_eq!(created_sub.key, "PROJ-1089");
 }

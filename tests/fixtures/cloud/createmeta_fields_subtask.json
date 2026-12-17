@@ -1,0 +1,49 @@
+{
+  "maxResults": 50,
+  "startAt": 0,
+  "total": 6,
+  "fields": [
+    {
+      "required": true,
+      "schema": { "type": "project", "system": "project" },
+      "name": "Project",
+      "fieldId": "project",
+      "operations": ["set"]
+    },
+    {
+      "required": true,
+      "schema": { "type": "issuetype", "system": "issuetype" },
+      "name": "Issue Type",
+      "fieldId": "issuetype",
+      "operations": ["set"]
+    },
+    {
+      "required": true,
+      "schema": { "type": "issuelink", "system": "parent" },
+      "name": "Parent",
+      "fieldId": "parent",
+      "operations": ["set"]
+    },
+    {
+      "required": true,
+      "schema": { "type": "string", "system": "summary" },
+      "name": "Summary",
+      "fieldId": "summary",
+      "operations": ["set"]
+    },
+    {
+      "required": false,
+      "schema": { "type": "string", "system": "description" },
+      "name": "Description",
+      "fieldId": "description",
+      "operations": ["set"]
+    },
+    {
+      "required": false,
+      "schema": { "type": "user", "system": "assignee" },
+      "name": "Assignee",
+      "fieldId": "assignee",
+      "operations": ["set"]
+    }
+  ]
+}

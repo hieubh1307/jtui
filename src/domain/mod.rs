@@ -314,6 +314,20 @@ pub struct Transition {
     pub fields: Vec<FieldMeta>,
 }
 
+/// Issue type metadata returned by Jira `createmeta/{project}/issuetypes`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IssueTypeMeta {
+    /// Jira issue type ID (e.g. `"10004"`).
+    pub id: String,
+    /// Human-readable issue type name (e.g. `"Bug"`, `"Story"`, `"Task"`, `"Sub-task"`).
+    pub name: String,
+    /// Optional description of the issue type.
+    pub description: Option<String>,
+    /// Whether this issue type represents a sub-task (`subtask: true`).
+    pub subtask: bool,
+}
+
 /// Allowed option for select/multi-select Jira fields.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]

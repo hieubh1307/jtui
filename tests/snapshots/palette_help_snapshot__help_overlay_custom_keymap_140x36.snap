@@ -5,7 +5,7 @@ expression: "render_to_string(&help_app, 140, 36)"
   JIRA   ▸ PROJ ▸ Issues ▸ Current sprint                                                        :cmd  Ctrl+P palette  │  @alice  │  ? help
   1 My issues (6)    2 In progress (4)    ● 3 Current sprint (12)
   JQL: project = PROJ AND sprint in openSprints() ORDER BY updated DESC                                    Press 1-3 switch filter · J edit
-╭─────────────────────╭ Keyboard Shortcuts & Commands ───────────────────────────────────────── 1/76 · ? / Esc close ╮─────────────────────╮
+╭─────────────────────╭ Keyboard Shortcuts & Commands ───────────────────────────────────────── 1/80 · ? / Esc close ╮─────────────────────╮
 │ / Quick fuzzy filter│ ● Issue List (active)                                                                        │t sprint · Esc clear │
 ╰─────────────────────│ ────────────────────────────────────────────────                                             │─────────────────────╯
 ╭ Issues · Current spr│   n / r                     Reload active view from Jira                                     │er open · : commands ╮

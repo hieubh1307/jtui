@@ -1,0 +1,38 @@
+---
+source: tests/create_issue.rs
+expression: composer_snap
+---
+  JIRA   ▸ PROJ ▸ Issues ▸ Current sprint                                                         :cmd  Ctrl+P palette  │  @minh  │  ? help
+  ● 1 Current sprint (1)
+  JQL: project = PROJ AND sprint in openSprints() ORDER BY updated DESC                                                    Press J edit JQL
+╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ / Quick fuzzy filter: press / to filter loaded issues…                                                 1/1 in Current sprint · Esc clear │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ Issues · Current sprint (1/1) ────────────────────────────────────────────────────────────────────────────────── Enter open · : commands ╮
+│   KEY         TYPE     STATUS             PRI     SUMMARY                                                ASSIGNEE   MEDIA        UPDATED │
+│                                                                                                                                          │
+│ ▶ PROJ-1042   ● Bug    In Progress        ▲ High  Sửa lỗi hiển thị danh sách khi tên dài có dấu          @minh                     12m   │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+╭ Compose Description · PROJ (Bug) ──────────────────────────────────────────────────────────────────────────── Ctrl+E open $EDITOR (nvim) ╮
+│  ● Write (Markdown)   Preview (ADF)   Ctrl+E Launch $EDITOR   Ctrl+P Toggle Preview                                     Target: Jira ADF │
+│──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
+│ ## Steps to reproduce                                                           ┌ $EDITOR Workflow (Ctrl+E) ───────────────────────────┐ │
+│ 1.                                                                              │ Prefer Vim/Helix for long descriptions?              │ │
+│                                                                                 │ 1. Ctrl+E suspends TUI & opens temp .md in $EDITOR   │ │
+│ ## Expected                                                                     │ 2. Write Markdown with @mentions & code fences       │ │
+│ Review @l                                                                       │ 3. Save & quit (:wq) -> returns with ADF preview     │ │
+│        ┌ Mention User ───────────────────────── ↑/↓ · Enter ┐                   │                                                      │ │
+│        │▸ @lan       Lan Tran         lan@example.com       │                   │ Detected editor: $EDITOR=nvim                        │ │
+│        │ Matching '@l' · accountId resolved on post         │                   │ Inline draft syncs automatically — zero lost edits.  │ │
+│        └────────────────────────────────────────────────────┘                   │                                                      │ │
+│                                                                                 │                                                      │ │
+│                                                                                 │                                                      │ │
+│                                                                                 │                                                      │ │
+│                                                                                 │                                                      │ │
+│                                                                                 └──────────────────────────────────────────────────────┘ │
+│──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
+│  Draft: 48 chars · Markdown -> Jira ADF · unsaved                                                   Ctrl+S  Apply Description   Esc Back │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ ↑/↓ mention  Enter/Tab insert  Ctrl+E $EDITOR  Ctrl+P preview  Ctrl+S post  Esc dismiss                        [MODAL: DESCRIPTION · PROJ]

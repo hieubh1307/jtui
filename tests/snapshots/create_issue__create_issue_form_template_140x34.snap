@@ -1,0 +1,38 @@
+---
+source: tests/create_issue.rs
+expression: form_snap
+---
+  JIRA   ▸ PROJ ▸ Issues ▸ Current sprint                                                         :cmd  Ctrl+P palette  │  @minh  │  ? help
+  ● 1 Current sprint (1)
+  JQL: project = PRO╭ New Bug · PROJ ─────────────────────────────────────────────────────────────────── Required: 1/2 ╮   Press J edit JQL
+╭───────────────────│ Project: PROJ   Type: Bug   [template: Bug report]                                               │───────────────────╮
+│ / Quick fuzzy filt│ Tab next field  ·  Ctrl+E open Description Composer ($EDITOR / @mentions / preview)              │sprint · Esc clear │
+╰───────────────────│ ──────────────────────────────────────────────────────────────────────────────────────────────── │───────────────────╯
+╭ Issues · Current s│ 1. * Summary (required)                         2. Description (Markdown · Ctrl+E composer)      │ open · : commands ╮
+│   KEY         TYPE│ ┌────────────────────────────────────────────┐  ┌──────────────────────────────────────────────┐ │DIA        UPDATED │
+│                   │ │[Bug] █                                     │  │## Steps to reproduce                         │ │                   │
+│ ▶ PROJ-1042   ● Bu│ └────────────────────────────────────────────┘  │1.                                            │ │             12m   │
+│                   │                                                 │                                              │ │                   │
+│                   │ 3. * Components (multi-select)                  └──────────────────────────────────────────────┘ │                   │
+│                   │ ┌────────────────────────────────────────────┐                                                   │                   │
+│                   │ │/ filter components...                      │  4. Priority (select)                             │                   │
+│                   │ │────────────────────────────────────────────│  ┌──────────────────────────────────────────────┐ │                   │
+│                   │ │  [ ] frontend                              │  │  ○ Highest                                   │ │                   │
+│                   │ │  [ ] ui-table                              │  │  ○ High                                      │ │                   │
+│                   │ │                                            │  │  ● Medium                                    │ │                   │
+│                   │ └────────────────────────────────────────────┘  │Tab to focus · j/k select                     │ │                   │
+│                   │ Selected: (none)                                └──────────────────────────────────────────────┘ │                   │
+│                   │                                                                                                  │                   │
+│                   │                                                                                                  │                   │
+│                   │                                                                                                  │                   │
+│                   │                                                                                                  │                   │
+│                   │                                                                                                  │                   │
+│                   │ ──────────────────────────────────────────────────────────────────────────────────────────────── │                   │
+│                   │ API Payload Preview: POST /issue  project=PROJ  issuetype=Bug  summary="[Bug]"  description="##… │                   │
+│                   │ ──────────────────────────────────────────────────────────────────────────────────────────────── │                   │
+│                   │ • 1 required field remaining (1/2)                                Ctrl+S Create Issue   Esc Back │                   │
+│                   ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯                   │
+│                                                                                                                                          │
+│  Row 1 of 1  │  Press Enter for detail                                                                                                   │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ Tab next field  Ctrl+E composer  Ctrl+S create  Esc back                                                            [MODAL: CREATE · PROJ]
