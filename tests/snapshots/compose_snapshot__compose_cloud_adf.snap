@@ -1,0 +1,278 @@
+---
+source: tests/compose_snapshot.rs
+expression: pretty
+---
+{
+  "content": [
+    {
+      "attrs": {
+        "level": 3
+      },
+      "content": [
+        {
+          "text": "Staging Verification",
+          "type": "text"
+        }
+      ],
+      "type": "heading"
+    },
+    {
+      "content": [
+        {
+          "text": "Verified ",
+          "type": "text"
+        },
+        {
+          "marks": [
+            {
+              "type": "strong"
+            }
+          ],
+          "text": "Chrome 131",
+          "type": "text"
+        },
+        {
+          "text": " & ",
+          "type": "text"
+        },
+        {
+          "marks": [
+            {
+              "type": "em"
+            }
+          ],
+          "text": "Safari 18",
+          "type": "text"
+        },
+        {
+          "text": " with ",
+          "type": "text"
+        },
+        {
+          "marks": [
+            {
+              "type": "strike"
+            }
+          ],
+          "text": "legacy fallback",
+          "type": "text"
+        },
+        {
+          "text": " and ",
+          "type": "text"
+        },
+        {
+          "marks": [
+            {
+              "type": "code"
+            }
+          ],
+          "text": "min-width: 0",
+          "type": "text"
+        },
+        {
+          "text": " on Vietnamese titles (",
+          "type": "text"
+        },
+        {
+          "marks": [
+            {
+              "type": "code"
+            }
+          ],
+          "text": "Sửa lỗi hiển thị",
+          "type": "text"
+        },
+        {
+          "text": ").",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    },
+    {
+      "content": [
+        {
+          "content": [
+            {
+              "content": [
+                {
+                  "text": "Checked ",
+                  "type": "text"
+                },
+                {
+                  "marks": [
+                    {
+                      "attrs": {
+                        "href": "https://docs.example.internal/ui/table-grid"
+                      },
+                      "type": "link"
+                    }
+                  ],
+                  "text": "Table Grid Spec",
+                  "type": "text"
+                }
+              ],
+              "type": "paragraph"
+            },
+            {
+              "content": [
+                {
+                  "content": [
+                    {
+                      "content": [
+                        {
+                          "text": "Nested bullet with ",
+                          "type": "text"
+                        },
+                        {
+                          "attrs": {
+                            "id": "5b10ac8d82e05b22cc7d4ef6",
+                            "text": "@Alice Nguyen"
+                          },
+                          "type": "mention"
+                        }
+                      ],
+                      "type": "paragraph"
+                    }
+                  ],
+                  "type": "listItem"
+                }
+              ],
+              "type": "bulletList"
+            }
+          ],
+          "type": "listItem"
+        },
+        {
+          "content": [
+            {
+              "content": [
+                {
+                  "text": "Keep literal ",
+                  "type": "text"
+                },
+                {
+                  "marks": [
+                    {
+                      "type": "code"
+                    }
+                  ],
+                  "text": "@[Not Mention](id)",
+                  "type": "text"
+                },
+                {
+                  "text": " and email alice@example.com intact",
+                  "type": "text"
+                }
+              ],
+              "type": "paragraph"
+            }
+          ],
+          "type": "listItem"
+        }
+      ],
+      "type": "bulletList"
+    },
+    {
+      "content": [
+        {
+          "content": [
+            {
+              "content": [
+                {
+                  "text": "Run ",
+                  "type": "text"
+                },
+                {
+                  "marks": [
+                    {
+                      "type": "code"
+                    }
+                  ],
+                  "text": "cargo test --all",
+                  "type": "text"
+                }
+              ],
+              "type": "paragraph"
+            }
+          ],
+          "type": "listItem"
+        },
+        {
+          "content": [
+            {
+              "content": [
+                {
+                  "text": "Ping ",
+                  "type": "text"
+                },
+                {
+                  "attrs": {
+                    "id": "5b10ac8d82e05b22cc7d4ef7",
+                    "text": "@Lan Tran"
+                  },
+                  "type": "mention"
+                },
+                {
+                  "text": " for QA sign-off",
+                  "type": "text"
+                }
+              ],
+              "type": "paragraph"
+            }
+          ],
+          "type": "listItem"
+        }
+      ],
+      "type": "orderedList"
+    },
+    {
+      "attrs": {
+        "language": "rust"
+      },
+      "content": [
+        {
+          "text": "fn truncate_label(s: &str) -> &str {\n    // @[Commented](not-a-mention)\n    s.trim()\n}",
+          "type": "text"
+        }
+      ],
+      "type": "codeBlock"
+    },
+    {
+      "content": [
+        {
+          "content": [
+            {
+              "text": "Confirmed on staging build #418. Ready for release review.",
+              "type": "text"
+            }
+          ],
+          "type": "paragraph"
+        }
+      ],
+      "type": "blockquote"
+    },
+    {
+      "type": "rule"
+    },
+    {
+      "content": [
+        {
+          "text": "Line one",
+          "type": "text"
+        },
+        {
+          "type": "hardBreak"
+        },
+        {
+          "text": "Line two after hard break.",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    }
+  ],
+  "type": "doc",
+  "version": 1
+}

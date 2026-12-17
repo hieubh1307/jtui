@@ -15,7 +15,8 @@ pub mod theme;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout};
 
-use crate::app::{App, Overlay, Screen};
+use crate::app::{App, DetailTab, Overlay, Screen};
+use crate::ui::detail::composer::{render_composer_overlay, render_confirm_overlay};
 use crate::ui::detail::render_detail;
 use crate::ui::footer::render_footer;
 use crate::ui::form::render_transition_overlay;
@@ -37,6 +38,20 @@ pub fn view(frame: &mut Frame<'_>, app: &App) {
     if let Some(overlay) = &app.overlay {
         match overlay {
             Overlay::Transition(tr) => render_transition_overlay(frame, root[0], tr, &theme),
+            Overlay::Composer(composer) => {
+                let anchored_on_detail_comments = matches!(
+                    app.active_screen(),
+                    Screen::Detail(d) if d.tab == DetailTab::Comments
+                );
+                render_composer_overlay(
+                    frame,
+                    root[0],
+                    composer,
+                    anchored_on_detail_comments,
+                    &theme,
+                );
+            }
+            Overlay::Confirm(confirm) => render_confirm_overlay(frame, root[0], confirm, &theme),
         }
     }
 

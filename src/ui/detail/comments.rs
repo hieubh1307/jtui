@@ -29,12 +29,12 @@ pub fn render_comments(
     let title = format!(" Comments Timeline · {} ({total}) ", detail.key);
     let right_title = if total_lines > inner_h && inner_h > 0 {
         format!(
-            " j/k scroll ({}/{}) · i images ",
+            " j/k scroll ({}/{}) · c comment · i images ",
             scroll + 1,
             total_lines.saturating_sub(inner_h) + 1
         )
     } else {
-        " j/k scroll · i images ".to_string()
+        " j/k scroll · c comment · i images ".to_string()
     };
 
     let block = Block::default()

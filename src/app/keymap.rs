@@ -21,6 +21,12 @@ pub enum KeyContext {
     TransitionPicker,
     /// Editing required/optional fields inside the transition form overlay.
     TransitionForm,
+    /// Writing or previewing a comment inside the comment composer overlay.
+    Composer,
+    /// Choosing an `@` mention candidate inside the comment composer.
+    ComposerMention,
+    /// Confirming a destructive action inside a confirmation modal.
+    Confirm,
 }
 
 /// Logical application actions triggered by keybindings (and later the command palette).
@@ -84,6 +90,12 @@ pub enum Action {
     OpenPalette,
     /// Open the workflow transition modal for the active issue.
     Transition,
+    /// Open the comment composer overlay for the active issue.
+    Comment,
+    /// Edit the current user's latest comment on the Comments tab.
+    EditComment,
+    /// Delete the current user's latest comment on the Comments tab (with confirmation).
+    DeleteComment,
     /// Toggle keyboard help overlay (full overlay in M6).
     ToggleHelp,
 }
@@ -364,6 +376,11 @@ impl Default for Keymap {
             },
             KeyBinding {
                 context: Some(KeyContext::List),
+                chord: KeyChord::plain(KeyCode::Char('c')),
+                action: Action::Comment,
+            },
+            KeyBinding {
+                context: Some(KeyContext::List),
                 chord: KeyChord::plain(KeyCode::Char('o')),
                 action: Action::OpenBrowser,
             },
@@ -522,6 +539,21 @@ impl Default for Keymap {
                 context: Some(KeyContext::Detail),
                 chord: KeyChord::plain(KeyCode::Char('t')),
                 action: Action::Transition,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Detail),
+                chord: KeyChord::plain(KeyCode::Char('c')),
+                action: Action::Comment,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Detail),
+                chord: KeyChord::plain(KeyCode::Char('e')),
+                action: Action::EditComment,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Detail),
+                chord: KeyChord::plain(KeyCode::Char('d')),
+                action: Action::DeleteComment,
             },
             KeyBinding {
                 context: Some(KeyContext::Detail),
@@ -737,6 +769,9 @@ impl Keymap {
                 let transition = self
                     .key_for(context, Action::Transition)
                     .unwrap_or_else(|| "t".to_string());
+                let comment = self
+                    .key_for(context, Action::Comment)
+                    .unwrap_or_else(|| "c".to_string());
                 let palette = self
                     .key_for(context, Action::OpenPalette)
                     .unwrap_or_else(|| ":".to_string());
@@ -769,6 +804,10 @@ impl Keymap {
                     KeyHint {
                         keys: transition,
                         label: "transition",
+                    },
+                    KeyHint {
+                        keys: comment,
+                        label: "comment",
                     },
                     KeyHint {
                         keys: jql,
@@ -839,6 +878,9 @@ impl Keymap {
                 let transition = self
                     .key_for(context, Action::Transition)
                     .unwrap_or_else(|| "t".to_string());
+                let comment = self
+                    .key_for(context, Action::Comment)
+                    .unwrap_or_else(|| "c".to_string());
                 let open = self
                     .key_for(context, Action::OpenBrowser)
                     .unwrap_or_else(|| "o".to_string());
@@ -872,6 +914,10 @@ impl Keymap {
                     KeyHint {
                         keys: transition,
                         label: "transition",
+                    },
+                    KeyHint {
+                        keys: comment,
+                        label: "comment",
                     },
                     KeyHint {
                         keys: open,
@@ -986,6 +1032,64 @@ impl Keymap {
                     label: "cancel",
                 },
             ],
+            KeyContext::Composer => vec![
+                KeyHint {
+                    keys: "@".to_string(),
+                    label: "mention",
+                },
+                KeyHint {
+                    keys: "Ctrl+E".to_string(),
+                    label: "$EDITOR",
+                },
+                KeyHint {
+                    keys: "Ctrl+P".to_string(),
+                    label: "preview",
+                },
+                KeyHint {
+                    keys: "Ctrl+S".to_string(),
+                    label: "post",
+                },
+                KeyHint {
+                    keys: "Esc".to_string(),
+                    label: "cancel",
+                },
+            ],
+            KeyContext::ComposerMention => vec![
+                KeyHint {
+                    keys: "↑/↓".to_string(),
+                    label: "mention",
+                },
+                KeyHint {
+                    keys: "Enter/Tab".to_string(),
+                    label: "insert",
+                },
+                KeyHint {
+                    keys: "Ctrl+E".to_string(),
+                    label: "$EDITOR",
+                },
+                KeyHint {
+                    keys: "Ctrl+P".to_string(),
+                    label: "preview",
+                },
+                KeyHint {
+                    keys: "Ctrl+S".to_string(),
+                    label: "post",
+                },
+                KeyHint {
+                    keys: "Esc".to_string(),
+                    label: "dismiss",
+                },
+            ],
+            KeyContext::Confirm => vec![
+                KeyHint {
+                    keys: "y/Enter".to_string(),
+                    label: "confirm",
+                },
+                KeyHint {
+                    keys: "n/Esc".to_string(),
+                    label: "cancel",
+                },
+            ],
         }
     }
 }
@@ -1019,6 +1123,9 @@ fn parse_action_name(raw: &str) -> Option<Action> {
         "zoom_fit" => Some(Action::ZoomFit),
         "palette" => Some(Action::OpenPalette),
         "transition" | "move" => Some(Action::Transition),
+        "comment" => Some(Action::Comment),
+        "edit_comment" => Some(Action::EditComment),
+        "delete_comment" => Some(Action::DeleteComment),
         "help" => Some(Action::ToggleHelp),
         _ => None,
     }

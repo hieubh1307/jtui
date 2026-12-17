@@ -205,3 +205,44 @@
 - `JiraBackend::assignable_users(&self, key, query)` is already implemented on both `CloudBackend` and `DcBackend` and can be reused directly for M5's `@` mention autocomplete popup.
 - `App::overlay` and `Overlay` enum in `src/app/overlay.rs` are ready for adding `MentionPopup` (M5) and `Palette` / `Help` (M6).
 - `FormState` in `src/ui/form.rs` is backend-neutral and reusable for P1a (`edit_meta`) and P1b (`create_meta`).
+
+
+## M5 — Comment composer
+
+### What was built
+- **Markdown composer (`src/doc/compose.rs`, `Cargo.toml`)**:
+  - Added `pulldown-cmark = "0.13.6"` and `ratatui-textarea = "0.9.5"` (official `ratatui 0.30` continuation of `tui-textarea`, sharing `ratatui-core`/`ratatui-crossterm` cleanly).
+  - Implemented `markdown_to_doc`, `markdown_to_adf` (Jira Cloud ADF JSON), `markdown_to_wiki` (Jira Data Center / Server wiki markup), `compose_body`, `preview_doc` (true ADF / wiki round-trip through `adf::parse_adf` and `wiki::parse_wiki`), and `doc_to_markdown` (for editing existing comments).
+  - Supports paragraphs, headings (`h1`–`h6`), bold/italic/inline code/strikethrough, ordered/unordered/nested/task lists, fenced code blocks with language hints, links, blockquotes, horizontal rules, hard line breaks, Vietnamese/UTF-8 text, and `@[Display Name](id)` mention tokens (mapped to ADF `mention` nodes on Cloud and `[~username]` on DC while leaving emails, inline code, and code blocks untouched).
+  - Upgraded backend comment payload resolution and M4 transition notes to compose Markdown via `doc::compose`.
+- **Backend comment endpoints (`src/backend/{mod,cloud,dc}.rs`)**:
+  - Implemented `add_comment` (`POST /rest/api/{3|2}/issue/{key}/comment`), `update_comment` (`PUT .../comment/{id}`), and `delete_comment` (`DELETE .../comment/{id}`) on both `CloudBackend` and `DcBackend`.
+- **Composer TEA state, `@` mention popup, `$EDITOR`, and mockup B4 UI (`src/app/{composer,overlay,keymap,mod,runtime}.rs`, `src/ui/{mod,footer,detail/{mod,comments,composer}}.rs`)**:
+  - Added `Overlay::Composer(Box<ComposerOverlay>)` and reusable `Overlay::Confirm(ConfirmOverlay)`.
+  - Pressing `c` opens the composer (switching to the Comments tab on Detail so the Comments Timeline stays visible above `Compose Comment`, matching `docs/design/mockup-B.txt` screen B4); pressing `e` or `d` on the Comments tab edits or confirms deletion of the current user's latest comment.
+  - Inline multi-line editing via `ratatui-textarea`, `Ctrl+E` (and `Ctrl+G`) suspends `EventStream` & terminal raw/alt screen to edit a temp `.md` file in `$VISUAL`/`$EDITOR`/`vi` and restores cleanly, `@` triggers the floating `Mention User` popup using debounced `assignable_users` (300 ms) inserting `@[Display Name](id) `, `Ctrl+P` toggles live `Preview (ADF)` / `Preview (Wiki)` via `doc::render`, `Ctrl+S` submits, and `Esc` prompts `Discard Comment Draft?` when dirty.
+- **Fixtures & tests**:
+  - Anonymised fixtures `tests/fixtures/{cloud,dc}/comment_created.json`.
+  - `insta` snapshots for Cloud ADF, DC wiki markup, and live round-trip previews in `tests/compose_snapshot.rs`.
+  - Wiremock tests for Cloud & DC `add_comment`, `update_comment`, and `delete_comment` in `tests/backend_wiremock.rs`.
+  - Full TEA & `TestBackend` UI snapshots (`composer_b4_mention_140x36`, `composer_b4_preview_adf_140x36`, `composer_discard_confirm_140x36`), own-comment edit/delete flows, and temp-file `$EDITOR` helper round-trip tests in `tests/composer_snapshot.rs`.
+
+### Files touched
+- `Cargo.toml`, `Cargo.lock`
+- `src/doc/{mod,compose}.rs`
+- `src/backend/{mod,cloud,dc}.rs`
+- `src/app/{composer,overlay,keymap,mod,runtime}.rs`
+- `src/ui/{mod,footer}.rs`, `src/ui/detail/{mod,comments,composer}.rs`
+- `tests/fixtures/{cloud,dc}/comment_created.json`
+- `tests/backend_wiremock.rs`, `tests/compose_snapshot.rs`, `tests/composer_snapshot.rs`
+- `tests/snapshots/compose_snapshot__*.snap`, `tests/snapshots/composer_snapshot__*.snap`
+- `tests/snapshots/{detail_snapshot,list_snapshot,media_images}__*.snap` (updated footer/header hints for `c comment`)
+- `docs/PROGRESS.md`
+
+### Known gaps / TODOs
+- Editing (`e`) and deleting (`d`) own comments currently target the current user's most recent comment on the Comments tab (per-comment selection cursor can be added later if needed).
+- Command palette (`:` / `Ctrl+P`), help overlay (`?`), theme switching, and README polish arrive in M6.
+
+### Notes for M6
+- `Overlay` in `src/app/overlay.rs` now has `Transition`, `Composer`, and `Confirm`; M6 can add `Palette` and `Help` directly alongside them.
+- `App::open_transition_modal(target_status)` and `App::open_comment_composer()` are ready to be invoked directly from the M6 command palette (`move <status>`, `comment`, etc.).

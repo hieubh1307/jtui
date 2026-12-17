@@ -10,7 +10,7 @@ expression: "render_to_string(&app, 140, 26)"
 │ Type: Bug    Priority: ▲ High    Assignee: Minh Pham (@minh)    Reporter: Alice Nguyen (@alice)    Sprint: Sprint 24                     │
 │ Components: frontend, ui-table   │   Epic/Parent: ◈ PROJ-980 · UX Polish Q4   │   Updated: 12m ago   │   Labels: vi-i18n, regression     │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-╭ Comments Timeline · PROJ-1042 (3) ────────────────────────────────────────────────────────────────────────── j/k scroll (1/7) · i images ╮
+╭ Comments Timeline · PROJ-1042 (3) ────────────────────────────────────────────────────────────── j/k scroll (1/7) · c comment · i images ╮
 │ ● @alice Alice Nguyen · 2h ago                                                                                                           │
 │   Reproduced on staging with @bob — flex-shrink is missing on .cell-meta.                                                                │
 │ ········································································································································ │
@@ -27,4 +27,4 @@ expression: "render_to_string(&app, 140, 26)"
 │   │                                                                      │                                                               │
 │   │ [image 2/2: mobile-overflow.png 750x1334]  (i zoom)                  │                                                               │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
- 1-4/Tab tabs  j/k scroll  i images  t transition  o open  y/Y copy key/url  r refresh  Esc back                  [PAGE: DETAIL · COMMENTS]
+ 1-4/Tab tabs  j/k scroll  i images  t transition  c comment  o open  y/Y copy key/url  r refresh  Esc back       [PAGE: DETAIL · COMMENTS]

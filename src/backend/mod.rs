@@ -20,11 +20,11 @@ use crate::backend::cloud::CloudBackend;
 use crate::backend::dc::DcBackend;
 use crate::backend::http::{AuthScheme, HttpClient, HttpClientConfig};
 use crate::config::{DeploymentMode, ProfileConfig, SecretString};
-use crate::doc::{adf, wiki};
+use crate::doc::{adf, compose, wiki};
 use crate::domain::{
     AllowedValue, Attachment, Comment, CommentPage, ComposedBody, DeploymentType, Doc, FieldMeta,
     Issue, IssueLink, IssueStub, PageCursor, SearchPage, ServerInfo, StatusCategory, Transition,
-    User, plain_text_to_adf,
+    User,
 };
 
 /// Default Jira fields requested when loading the issue list screen.
@@ -174,6 +174,21 @@ pub trait JiraBackend: Send + Sync {
     /// Adds a new comment to an issue (implemented in M5).
     async fn add_comment(&self, _key: &str, _body: &ComposedBody) -> Result<Comment, BackendError> {
         Err(BackendError::NotYet("add_comment"))
+    }
+
+    /// Updates an existing comment on an issue (implemented in M5).
+    async fn update_comment(
+        &self,
+        _key: &str,
+        _comment_id: &str,
+        _body: &ComposedBody,
+    ) -> Result<Comment, BackendError> {
+        Err(BackendError::NotYet("update_comment"))
+    }
+
+    /// Deletes an existing comment on an issue (implemented in M5).
+    async fn delete_comment(&self, _key: &str, _comment_id: &str) -> Result<(), BackendError> {
+        Err(BackendError::NotYet("delete_comment"))
     }
 
     /// Lists available workflow transitions for an issue (implemented in M4).
@@ -914,12 +929,22 @@ pub(crate) fn build_transition_payload(
     Value::Object(root)
 }
 
+/// Builds the JSON payload for `POST`/`PUT /rest/api/{2|3}/issue/{key}/comment`.
+pub(crate) fn build_comment_payload(
+    body: &ComposedBody,
+    cloud: bool,
+) -> Result<Value, BackendError> {
+    let body_value = resolve_comment_body(body, cloud)
+        .ok_or_else(|| BackendError::InvalidConfig("comment body cannot be empty".to_string()))?;
+    Ok(json!({ "body": body_value }))
+}
+
 fn resolve_comment_body(composed: &ComposedBody, cloud: bool) -> Option<Value> {
     if !composed.payload.is_null() {
         if let Some(s) = composed.payload.as_str() {
             if !s.trim().is_empty() {
                 return Some(if cloud {
-                    plain_text_to_adf(s.trim())
+                    compose::markdown_to_adf(s.trim())
                 } else {
                     Value::String(s.trim().to_string())
                 });
@@ -935,8 +960,8 @@ fn resolve_comment_body(composed: &ComposedBody, cloud: bool) -> Option<Value> {
     }
 
     Some(if cloud {
-        plain_text_to_adf(trimmed)
+        compose::markdown_to_adf(trimmed)
     } else {
-        Value::String(trimmed.to_string())
+        Value::String(compose::markdown_to_wiki(trimmed))
     })
 }

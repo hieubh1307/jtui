@@ -1,0 +1,28 @@
+---
+source: tests/compose_snapshot.rs
+expression: dc_preview
+---
+### Staging Verification
+
+Verified Chrome 131 & Safari 18 with legacy fallback and `min-width: 0` on
+Vietnamese titles (`Sửa lỗi hiển thị`).
+
+• Checked Table Grid Spec (https://docs.example.internal/ui/table-grid)
+  ◦ Nested bullet with @alice
+• Keep literal `@[Not Mention](id)` and email alice@example.internal intact
+
+1. Run `cargo test --all`
+2. Ping @lan for QA sign-off
+
+│ rust
+│ fn truncate_label(s: &str) -> &str {
+│     // @[Commented](not-a-mention)
+│     s.trim()
+│ }
+
+▎ Confirmed on staging build #418. Ready for release review.
+
+────────────────────────────────────────────────────────────────────────────────
+
+Line one
+Line two after hard break.

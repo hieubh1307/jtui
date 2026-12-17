@@ -5,6 +5,7 @@ use std::time::Duration;
 use jtui::backend::http::{AuthScheme, HttpClientConfig};
 use jtui::backend::{BackendError, DEFAULT_LIST_FIELDS, connect_with_http_config};
 use jtui::config::{DeploymentMode, SecretString};
+use jtui::doc::compose::compose_body;
 use jtui::domain::{ComposedBody, DeploymentType, PageCursor, StatusCategory};
 use pretty_assertions::assert_eq;
 use serde_json::json;
@@ -20,6 +21,7 @@ const CLOUD_COMMENTS_PAGE1: &str = include_str!("fixtures/cloud/comments_page1.j
 const CLOUD_COMMENTS_PAGE2: &str = include_str!("fixtures/cloud/comments_page2.json");
 const CLOUD_TRANSITIONS: &str = include_str!("fixtures/cloud/transitions.json");
 const CLOUD_ASSIGNABLE_USERS: &str = include_str!("fixtures/cloud/assignable_users.json");
+const CLOUD_COMMENT_CREATED: &str = include_str!("fixtures/cloud/comment_created.json");
 
 const DC_SERVER_INFO: &str = include_str!("fixtures/dc/server_info.json");
 const DC_MYSELF: &str = include_str!("fixtures/dc/myself.json");
@@ -30,6 +32,7 @@ const DC_COMMENTS_PAGE1: &str = include_str!("fixtures/dc/comments_page1.json");
 const DC_COMMENTS_PAGE2: &str = include_str!("fixtures/dc/comments_page2.json");
 const DC_TRANSITIONS: &str = include_str!("fixtures/dc/transitions.json");
 const DC_ASSIGNABLE_USERS: &str = include_str!("fixtures/dc/assignable_users.json");
+const DC_COMMENT_CREATED: &str = include_str!("fixtures/dc/comment_created.json");
 
 fn fast_http_config(base_url: String, auth: AuthScheme) -> HttpClientConfig {
     let mut cfg = HttpClientConfig::new(base_url, auth);
@@ -932,4 +935,179 @@ async fn dc_transitions_required_fields_submit_validation_and_assignable_users()
     assert_eq!(users.len(), 2);
     assert_eq!(users[0].id, "lan");
     assert_eq!(users[0].display_name, "Lan Tran");
+}
+
+#[tokio::test]
+async fn cloud_add_update_and_delete_comment() {
+    let server = MockServer::start().await;
+    let expected_auth = "Basic bWluaEBleGFtcGxlLmNvbTpmYWtlLWNsb3VkLXRva2Vu";
+
+    let md = "### Staging Verification\n\nVerified fix with @[Lan Tran](5b10ac8d82e05b22cc7d4ef7).";
+    let body = compose_body(md, DeploymentType::Cloud).expect("non-empty composed Cloud body");
+
+    Mock::given(method("POST"))
+        .and(path("/rest/api/3/issue/PROJ-1042/comment"))
+        .and(header("authorization", expected_auth))
+        .and(body_partial_json(json!({
+            "body": {
+                "type": "doc",
+                "version": 1,
+                "content": [
+                    {
+                        "type": "heading",
+                        "attrs": { "level": 3 },
+                        "content": [{ "type": "text", "text": "Staging Verification" }]
+                    },
+                    {
+                        "type": "paragraph",
+                        "content": [
+                            { "type": "text", "text": "Verified fix with " },
+                            {
+                                "type": "mention",
+                                "attrs": {
+                                    "id": "5b10ac8d82e05b22cc7d4ef7",
+                                    "text": "@Lan Tran"
+                                }
+                            },
+                            { "type": "text", "text": "." }
+                        ]
+                    }
+                ]
+            }
+        })))
+        .respond_with(
+            ResponseTemplate::new(201).set_body_raw(CLOUD_COMMENT_CREATED, "application/json"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("PUT"))
+        .and(path("/rest/api/3/issue/PROJ-1042/comment/c-201"))
+        .and(header("authorization", expected_auth))
+        .and(body_partial_json(json!({
+            "body": {
+                "type": "doc",
+                "version": 1
+            }
+        })))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(CLOUD_COMMENT_CREATED, "application/json"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("DELETE"))
+        .and(path("/rest/api/3/issue/PROJ-1042/comment/c-201"))
+        .and(header("authorization", expected_auth))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let cfg = fast_http_config(
+        server.uri(),
+        AuthScheme::Basic {
+            username: "minh@example.com".to_string(),
+            secret: SecretString::new("fake-cloud-token"),
+        },
+    );
+    let backend = connect_with_http_config(cfg, DeploymentMode::Cloud)
+        .await
+        .expect("cloud connects");
+
+    let created = backend
+        .add_comment("PROJ-1042", &body)
+        .await
+        .expect("cloud add_comment should succeed");
+    assert_eq!(created.id, "c-201");
+    assert_eq!(
+        created.author.as_ref().map(|u| u.display_name.as_str()),
+        Some("Minh Pham")
+    );
+    assert!(created.body.plain_text().contains("@Lan Tran"));
+
+    let updated = backend
+        .update_comment("PROJ-1042", "c-201", &body)
+        .await
+        .expect("cloud update_comment should succeed");
+    assert_eq!(updated.id, "c-201");
+
+    backend
+        .delete_comment("PROJ-1042", "c-201")
+        .await
+        .expect("cloud delete_comment should succeed with 204");
+}
+
+#[tokio::test]
+async fn dc_add_update_and_delete_comment() {
+    let server = MockServer::start().await;
+    let expected_auth = "Bearer fake-dc-pat-value";
+
+    let md = "### Staging Verification\n\nVerified fix with @[Lan Tran](lan).";
+    let body = compose_body(md, DeploymentType::DataCenter).expect("non-empty composed DC body");
+
+    Mock::given(method("POST"))
+        .and(path("/rest/api/2/issue/PROJ-1039/comment"))
+        .and(header("authorization", expected_auth))
+        .and(body_partial_json(json!({
+            "body": "h3. Staging Verification\n\nVerified fix with [~lan]."
+        })))
+        .respond_with(
+            ResponseTemplate::new(201).set_body_raw(DC_COMMENT_CREATED, "application/json"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("PUT"))
+        .and(path("/rest/api/2/issue/PROJ-1039/comment/dc-c-201"))
+        .and(header("authorization", expected_auth))
+        .and(body_partial_json(json!({
+            "body": "h3. Staging Verification\n\nVerified fix with [~lan]."
+        })))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(DC_COMMENT_CREATED, "application/json"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("DELETE"))
+        .and(path("/rest/api/2/issue/PROJ-1039/comment/dc-c-201"))
+        .and(header("authorization", expected_auth))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let cfg = fast_http_config(
+        server.uri(),
+        AuthScheme::Bearer {
+            token: SecretString::new("fake-dc-pat-value"),
+        },
+    );
+    let backend = connect_with_http_config(cfg, DeploymentMode::DataCenter)
+        .await
+        .expect("dc connects");
+
+    let created = backend
+        .add_comment("PROJ-1039", &body)
+        .await
+        .expect("dc add_comment should succeed");
+    assert_eq!(created.id, "dc-c-201");
+    assert_eq!(created.author.as_ref().map(|u| u.id.as_str()), Some("minh"));
+    assert!(created.body.plain_text().contains("@lan"));
+
+    let updated = backend
+        .update_comment("PROJ-1039", "dc-c-201", &body)
+        .await
+        .expect("dc update_comment should succeed");
+    assert_eq!(updated.id, "dc-c-201");
+
+    backend
+        .delete_comment("PROJ-1039", "dc-c-201")
+        .await
+        .expect("dc delete_comment should succeed with 204");
 }

@@ -1,0 +1,40 @@
+---
+source: tests/composer_snapshot.rs
+expression: write_with_mention
+---
+  JIRA   ▸ PROJ ▸ Current sprint ▸ PROJ-1042 ▸ Comments                                           :cmd  Ctrl+P palette  │  @minh  │  ? help
+  1 Overview    ● 2 Comments (3)    3 Attachments (0)    4 Links & Subtasks (0)                          Tab / [ ] switch tabs  ·  Esc back
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╭ Comments Timeline · PROJ-1042 (3) ────────────────────────────────────────────────────────────── j/k scroll (1/2) · c comment · i images ╮
+│ ● @alice Alice Nguyen · 2h ago                                                                                                           │
+│   Reproduced on staging with @bob — flex-shrink is missing on .cell-meta.                                                                │
+│ ········································································································································ │
+│ ● @lan Lan Tran · 45m ago                                                                                                                │
+│   Clipped on iPhone 15 Safari too — see capture below:                                                                                   │
+│                                                                                                                                          │
+│   ┌──────────────────────────────────────────────────────────────────────┐                                                               │
+│   │ [image: mobile-overflow.png 750x1334]                                │                                                               │
+│   └──────────────────────────────────────────────────────────────────────┘                                                               │
+│ ········································································································································ │
+│ ● @minh Minh Pham · 12m ago                                                                                                              │
+│   Fix PR #418 is merged to staging. Ready for verification.                                                                              │
+│                                                                                                                                          │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ Compose Comment · PROJ-1042 ───────────────────────────────────────────────────────────────────────────────── Ctrl+E open $EDITOR (nvim) ╮
+│  ● Write (Markdown)   Preview (ADF)   Ctrl+E Launch $EDITOR   Ctrl+P Toggle Preview                                     Target: Jira ADF │
+│──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
+│ ### Staging Verification                                                        ┌ $EDITOR Workflow (Ctrl+E) ───────────────────────────┐ │
+│ - Verified `Sửa lỗi hiển thị danh sách` on Chrome 131 & iOS Safari 18           │ Prefer Vim/Helix for long comments?                  │ │
+│ - Pinging @l                                                                    │ 1. Ctrl+E suspends TUI & opens temp .md in $EDITOR   │ │
+│           ┌ Mention User ───────────────────────── ↑/↓ · Enter ┐                │ 2. Write Markdown with @mentions & code fences       │ │
+│           │▸ @lan       Lan Tran         lan@example.com       │                │ 3. Save & quit (:wq) -> returns with ADF preview     │ │
+│           │  @alice     Alice Nguyen     alice@example.com     │                │                                                      │ │
+│           │  @bob       Bob Wilson       bob@example.com       │                │ Detected editor: $EDITOR=nvim                        │ │
+│           │ Matching '@l' · accountId resolved on post         │                │ Inline draft syncs automatically — zero lost edits.  │ │
+│           └────────────────────────────────────────────────────┘                │                                                      │ │
+│                                                                                 │                                                      │ │
+│                                                                                 └──────────────────────────────────────────────────────┘ │
+│──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
+│  Draft: 107 chars · Markdown -> Jira ADF · unsaved                                                       Ctrl+S  Post Comment   Esc Back │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ ↑/↓ mention  Enter/Tab insert  Ctrl+E $EDITOR  Ctrl+P preview  Ctrl+S post  Esc dismiss                         [PAGE: COMMENTS · COMPOSE]

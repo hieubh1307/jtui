@@ -1,5 +1,6 @@
 //! Application state, TEA update loop, screen stack, fuzzy filtering, and keymap dispatch.
 
+pub mod composer;
 pub mod detail;
 pub mod image_viewer;
 pub mod keymap;
@@ -14,6 +15,10 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config as MatcherConfig, Matcher, Utf32Str};
 
+pub use crate::app::composer::{
+    ComposerKeyOutcome, ComposerMode, ComposerOverlay, ComposerTarget, MENTION_SEARCH_FIELD_KEY,
+    MentionPopupState,
+};
 pub use crate::app::detail::{DetailState, DetailTab, LinkNavItem};
 pub use crate::app::image_viewer::{ImageViewerState, ZoomMode};
 use crate::app::keymap::{Action, KeyContext, Keymap};
@@ -22,11 +27,13 @@ pub use crate::app::media_state::{
     ViewerProtoKey,
 };
 pub use crate::app::overlay::{
-    Overlay, TransitionOverlay, TransitionPickerState, TransitionStep, resolve_target_transition,
+    ConfirmAction, ConfirmOverlay, Overlay, TransitionOverlay, TransitionPickerState,
+    TransitionStep, resolve_target_transition,
 };
 use crate::config::{Config, ProfileConfig, SavedFilter};
+use crate::doc::compose::{compose_body, doc_to_markdown};
 use crate::domain::{
-    Attachment, CommentPage, ComposedBody, DeploymentType, Issue, PageCursor, SearchPage,
+    Attachment, Comment, CommentPage, ComposedBody, DeploymentType, Issue, PageCursor, SearchPage,
     StatusCategory, Transition, User,
 };
 use crate::media::{AttachmentIndex, DecodedImage, PickerInit};
@@ -291,6 +298,8 @@ pub struct App {
     pub next_detail_seq: u64,
     /// Monotonic sequence counter for transition fetches/submissions.
     pub next_transition_seq: u64,
+    /// Monotonic sequence counter for comment composer submissions and external editor launches.
+    pub next_composer_seq: u64,
     /// Optional transient footer toast.
     pub toast: Option<Toast>,
     /// Set to `true` when the app should exit the TEA loop.
@@ -339,6 +348,7 @@ impl App {
             terminal_size: (120, 40),
             next_detail_seq: 0,
             next_transition_seq: 0,
+            next_composer_seq: 0,
             toast: None,
             should_quit: false,
             now_unix_secs,
@@ -409,6 +419,16 @@ impl App {
                     | TransitionStep::LoadError(_)
                     | TransitionStep::PickTransition(_) => KeyContext::TransitionPicker,
                 },
+                Overlay::Composer(c) => {
+                    if c.confirm_discard {
+                        KeyContext::Confirm
+                    } else if c.mention.is_some() {
+                        KeyContext::ComposerMention
+                    } else {
+                        KeyContext::Composer
+                    }
+                }
+                Overlay::Confirm(_) => KeyContext::Confirm,
             };
         }
         match self.active_screen() {
@@ -445,6 +465,110 @@ impl App {
             target_status.filter(|s| !s.trim().is_empty()),
         ))));
         vec![Effect::FetchTransitions { seq, key }]
+    }
+
+    /// Opens the comment composer overlay for the active issue (`c`).
+    ///
+    /// When triggered on a Detail screen, switches to the Comments tab so the Comments Timeline
+    /// stays visible above the composer (matching mockup B4).
+    pub fn open_comment_composer(&mut self) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        let key = match self.screens.last_mut() {
+            Some(Screen::Detail(detail)) => {
+                detail.tab = DetailTab::Comments;
+                effects.extend(maybe_load_comments_on_tab_open(detail));
+                detail.key.clone()
+            }
+            Some(Screen::List) => match self.list.selected_issue() {
+                Some(issue) => issue.key.clone(),
+                None => {
+                    self.toast = Some(Toast {
+                        message: "No issue selected to comment on.".to_string(),
+                        level: ToastLevel::Info,
+                    });
+                    return Vec::new();
+                }
+            },
+            Some(Screen::ImageViewer(_)) | None => return Vec::new(),
+        };
+
+        self.next_composer_seq = self.next_composer_seq.saturating_add(1);
+        let seq = self.next_composer_seq;
+        self.overlay = Some(Overlay::Composer(Box::new(ComposerOverlay::new_comment(
+            seq,
+            key,
+            self.deployment,
+        ))));
+        effects
+    }
+
+    /// Opens the composer pre-filled with the current user's latest comment on the Comments tab (`e`).
+    pub fn open_edit_own_comment(&mut self) -> Vec<Effect> {
+        let Some((key, comment)) = self.latest_own_comment_on_comments_tab() else {
+            self.toast = Some(Toast {
+                message: "No comment authored by you to edit on this issue.".to_string(),
+                level: ToastLevel::Info,
+            });
+            return Vec::new();
+        };
+
+        let markdown = doc_to_markdown(&comment.body);
+        self.next_composer_seq = self.next_composer_seq.saturating_add(1);
+        let seq = self.next_composer_seq;
+        self.overlay = Some(Overlay::Composer(Box::new(ComposerOverlay::edit_comment(
+            seq,
+            key,
+            self.deployment,
+            comment.id,
+            markdown,
+        ))));
+        Vec::new()
+    }
+
+    /// Opens a confirmation dialog to delete the current user's latest comment on the Comments tab (`d`).
+    pub fn open_delete_own_comment(&mut self) -> Vec<Effect> {
+        let Some((key, comment)) = self.latest_own_comment_on_comments_tab() else {
+            self.toast = Some(Toast {
+                message: "No comment authored by you to delete on this issue.".to_string(),
+                level: ToastLevel::Info,
+            });
+            return Vec::new();
+        };
+
+        self.overlay = Some(Overlay::Confirm(ConfirmOverlay {
+            title: "Delete Comment?".to_string(),
+            message: format!("Permanently delete your latest comment on {key}?"),
+            confirm_label: "Delete".to_string(),
+            action: ConfirmAction::DeleteComment {
+                issue_key: key,
+                comment_id: comment.id,
+            },
+        }));
+        Vec::new()
+    }
+
+    fn latest_own_comment_on_comments_tab(&self) -> Option<(String, Comment)> {
+        let me = self.current_user.as_ref()?;
+        let Screen::Detail(detail) = self.active_screen() else {
+            return None;
+        };
+        if detail.tab != DetailTab::Comments {
+            return None;
+        }
+        let comment = detail
+            .effective_comments()
+            .iter()
+            .rev()
+            .find(|c| {
+                c.author.as_ref().is_some_and(|a| {
+                    (!me.id.is_empty() && a.id == me.id)
+                        || (me.id.is_empty()
+                            && !me.display_name.is_empty()
+                            && a.display_name == me.display_name)
+                })
+            })
+            .cloned()?;
+        Some((detail.key.clone(), comment))
     }
 
     fn active_issue_metadata(&self) -> Option<(String, String, String, StatusCategory)> {
@@ -578,14 +702,41 @@ pub enum Msg {
         /// Ok on HTTP 204/2xx or structured field/general server errors.
         result: Result<(), FormSubmitError>,
     },
-    /// Result of searching assignable users for a form user-picker field.
+    /// Result of searching assignable users for a form user-picker field or `@` mention popup.
     AssignableUsersLoaded {
-        /// Jira field key owning the picker.
+        /// Jira field key owning the picker (or [`MENTION_SEARCH_FIELD_KEY`] for the composer).
         field_key: String,
         /// Monotonic per-field search sequence number.
         seq: u64,
         /// Matching assignable users or error string.
         result: Result<Vec<User>, String>,
+    },
+    /// Result of posting or updating a comment on Jira.
+    CommentSubmitted {
+        /// Sequence number matching `ComposerOverlay::seq`.
+        seq: u64,
+        /// Target issue key.
+        key: String,
+        /// `true` when updating an existing comment, `false` when adding a new one.
+        is_edit: bool,
+        /// Created/updated comment or error string.
+        result: Result<Comment, String>,
+    },
+    /// Result of deleting a comment on Jira.
+    CommentDeleted {
+        /// Issue key owning the comment.
+        key: String,
+        /// Deleted Jira comment ID.
+        comment_id: String,
+        /// Ok on HTTP 204/2xx or error string.
+        result: Result<(), String>,
+    },
+    /// Result of launching `$VISUAL`/`$EDITOR` on a temp `.md` file from the composer.
+    ExternalEditorFinished {
+        /// Sequence number matching `ComposerOverlay::seq`.
+        seq: u64,
+        /// Updated Markdown text read from the temp file, or an error string.
+        result: Result<String, String>,
     },
     /// Transient toast notification emitted by an external effect (browser / clipboard / files).
     ActionFeedback(Toast),
@@ -692,7 +843,7 @@ pub enum Effect {
     },
     /// Call `backend.assignable_users(issue_key, query)` after optional debounce delay.
     SearchAssignableUsers {
-        /// Jira field key owning the user picker.
+        /// Jira field key owning the user picker (or [`MENTION_SEARCH_FIELD_KEY`]).
         field_key: String,
         /// Issue key used to scope assignable users.
         issue_key: String,
@@ -702,6 +853,42 @@ pub enum Effect {
         seq: u64,
         /// Debounce delay in milliseconds (`0` for immediate initial load).
         debounce_ms: u64,
+    },
+    /// Call `backend.add_comment(key, body)`.
+    AddComment {
+        /// Monotonic composer sequence number.
+        seq: u64,
+        /// Target issue key.
+        key: String,
+        /// Composed ADF (Cloud) or Jira wiki markup (DC) comment body.
+        body: ComposedBody,
+    },
+    /// Call `backend.update_comment(key, comment_id, body)`.
+    UpdateComment {
+        /// Monotonic composer sequence number.
+        seq: u64,
+        /// Target issue key.
+        key: String,
+        /// Jira comment ID to update.
+        comment_id: String,
+        /// Composed ADF (Cloud) or Jira wiki markup (DC) comment body.
+        body: ComposedBody,
+    },
+    /// Call `backend.delete_comment(key, comment_id)`.
+    DeleteComment {
+        /// Target issue key.
+        key: String,
+        /// Jira comment ID to delete.
+        comment_id: String,
+    },
+    /// Suspend the TUI, edit `initial_text` in `$VISUAL`/`$EDITOR` on a temp `.md` file, and restore.
+    OpenExternalEditor {
+        /// Monotonic composer sequence number.
+        seq: u64,
+        /// Issue key used in the temporary `.md` filename.
+        issue_key: String,
+        /// Current draft text written into the temp file before invoking the editor.
+        initial_text: String,
     },
 }
 
@@ -920,11 +1107,30 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Effect> {
             seq,
             result,
         } => {
-            if let Some(Overlay::Transition(tr)) = &mut app.overlay
+            if field_key == MENTION_SEARCH_FIELD_KEY {
+                if let Some(Overlay::Composer(composer)) = &mut app.overlay {
+                    composer.apply_mention_results(seq, result);
+                }
+            } else if let Some(Overlay::Transition(tr)) = &mut app.overlay
                 && let TransitionStep::Form { form, .. } = &mut tr.step
             {
                 form.apply_user_search_results(&field_key, seq, result);
             }
+            Vec::new()
+        }
+        Msg::CommentSubmitted {
+            seq,
+            key,
+            is_edit,
+            result,
+        } => handle_comment_submitted(app, seq, &key, is_edit, result),
+        Msg::CommentDeleted {
+            key,
+            comment_id,
+            result,
+        } => handle_comment_deleted(app, &key, &comment_id, result),
+        Msg::ExternalEditorFinished { seq, result } => {
+            handle_external_editor_finished(app, seq, result);
             Vec::new()
         }
         Msg::Key(key) => handle_key(app, key),
@@ -1104,13 +1310,22 @@ fn apply_action(app: &mut App, action: Action) -> Vec<Effect> {
         Action::Transition => {
             return app.open_transition_modal(None);
         }
+        Action::Comment => {
+            return app.open_comment_composer();
+        }
+        Action::EditComment => {
+            return app.open_edit_own_comment();
+        }
+        Action::DeleteComment => {
+            return app.open_delete_own_comment();
+        }
         Action::ToggleHelp => {
             let msg = match app.active_screen() {
                 Screen::List => {
-                    "Keys: j/k move · Enter open · 1-9 filters · t transition · J edit JQL · / fuzzy · o browser · y/Y copy · r refresh · q quit"
+                    "Keys: j/k move · Enter open · 1-9 filters · t transition · c comment · J edit JQL · / fuzzy · o browser · y/Y copy · r refresh · q quit"
                 }
                 Screen::Detail(_) => {
-                    "Keys: 1-4/Tab tabs · j/k scroll · i images · t transition · Enter open · o browser/file · s save · y/Y copy · r refresh · Esc back"
+                    "Keys: 1-4/Tab tabs · j/k scroll · i images · t transition · c comment · e/d edit/del comment · o browser/file · s save · y/Y copy · r refresh · Esc back"
                 }
                 Screen::ImageViewer(_) => {
                     "Keys: h/l or ←/→ prev/next · +/- zoom · z/f fit · o open with OS app · s save to Downloads · Esc back"
@@ -1848,7 +2063,7 @@ fn handle_transitions_loaded(
 
             let target_query = match app.overlay.as_ref() {
                 Some(Overlay::Transition(tr)) => tr.target_status.clone(),
-                None => None,
+                _ => None,
             };
 
             if let Some(Overlay::Transition(tr)) = app.overlay.as_mut() {
@@ -1860,12 +2075,12 @@ fn handle_transitions_loaded(
                     Some(Overlay::Transition(tr)) => {
                         resolve_target_transition(&tr.transitions, &query)
                     }
-                    None => None,
+                    _ => None,
                 };
                 if let Some(idx) = matched_idx {
                     let chosen = match app.overlay.as_ref() {
                         Some(Overlay::Transition(tr)) => tr.transitions[idx].clone(),
-                        None => return Vec::new(),
+                        _ => return Vec::new(),
                     };
                     return choose_transition(app, chosen);
                 }
@@ -1920,7 +2135,7 @@ fn choose_transition(app: &mut App, transition: Transition) -> Vec<Effect> {
             tr.step = TransitionStep::Form { transition, form };
             tr.issue_key.clone()
         }
-        None => return Vec::new(),
+        _ => return Vec::new(),
     };
 
     initial_user_queries
@@ -2025,6 +2240,13 @@ fn handle_transition_submitted(
 }
 
 fn handle_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
+    if matches!(app.overlay.as_ref(), Some(Overlay::Composer(_))) {
+        return handle_composer_overlay_key(app, key);
+    }
+    if matches!(app.overlay.as_ref(), Some(Overlay::Confirm(_))) {
+        return handle_confirm_overlay_key(app, key);
+    }
+
     let is_submitting = matches!(
         app.overlay.as_ref(),
         Some(Overlay::Transition(tr)) if tr.submitting
@@ -2141,7 +2363,7 @@ fn handle_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
                 },
             },
         },
-        None => OverlayAction::None,
+        _ => OverlayAction::None,
     };
 
     match action {
@@ -2203,7 +2425,7 @@ fn submit_transition_form(app: &mut App) -> Vec<Effect> {
     let fields = form.build_fields_payload(deployment);
     let comment = form
         .comment_text()
-        .and_then(|text| ComposedBody::from_plain_text(&text, deployment));
+        .and_then(|text| compose_body(&text, deployment));
     let effect = Effect::SubmitTransition {
         seq: tr.seq,
         key: tr.issue_key.clone(),
@@ -2216,6 +2438,272 @@ fn submit_transition_form(app: &mut App) -> Vec<Effect> {
     tr.submitting = true;
     tr.submitting_transition = Some(transition.clone());
     vec![effect]
+}
+
+fn handle_composer_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
+    let deployment = app.deployment;
+    let Some(Overlay::Composer(composer)) = app.overlay.as_mut() else {
+        return Vec::new();
+    };
+
+    match composer.handle_key(key) {
+        ComposerKeyOutcome::Consumed => Vec::new(),
+        ComposerKeyOutcome::Close => {
+            app.overlay = None;
+            Vec::new()
+        }
+        ComposerKeyOutcome::OpenEditor => vec![Effect::OpenExternalEditor {
+            seq: composer.seq,
+            issue_key: composer.issue_key.clone(),
+            initial_text: composer.markdown_text(),
+        }],
+        ComposerKeyOutcome::SearchMention { query, seq } => vec![Effect::SearchAssignableUsers {
+            field_key: MENTION_SEARCH_FIELD_KEY.to_string(),
+            issue_key: composer.issue_key.clone(),
+            query,
+            seq,
+            debounce_ms: USER_SEARCH_DEBOUNCE_MS,
+        }],
+        ComposerKeyOutcome::Submit => {
+            let markdown = composer.markdown_text();
+            let Some(body) = compose_body(&markdown, deployment) else {
+                composer.error = Some("Comment cannot be empty.".to_string());
+                return Vec::new();
+            };
+            composer.error = None;
+            composer.submitting = true;
+            let seq = composer.seq;
+            let key = composer.issue_key.clone();
+            match &composer.target {
+                ComposerTarget::New => vec![Effect::AddComment { seq, key, body }],
+                ComposerTarget::Edit { comment_id } => vec![Effect::UpdateComment {
+                    seq,
+                    key,
+                    comment_id: comment_id.clone(),
+                    body,
+                }],
+            }
+        }
+    }
+}
+
+fn handle_confirm_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
+    match key.code {
+        KeyCode::Char('y' | 'Y') | KeyCode::Enter => {
+            let Some(Overlay::Confirm(confirm)) = app.overlay.take() else {
+                return Vec::new();
+            };
+            match confirm.action {
+                ConfirmAction::DeleteComment {
+                    issue_key,
+                    comment_id,
+                } => vec![Effect::DeleteComment {
+                    key: issue_key,
+                    comment_id,
+                }],
+            }
+        }
+        KeyCode::Char('n' | 'N') | KeyCode::Esc => {
+            app.overlay = None;
+            Vec::new()
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn handle_comment_submitted(
+    app: &mut App,
+    seq: u64,
+    key: &str,
+    is_edit: bool,
+    result: Result<Comment, String>,
+) -> Vec<Effect> {
+    let matches_overlay = matches!(
+        app.overlay.as_ref(),
+        Some(Overlay::Composer(c)) if c.seq == seq && c.issue_key == key
+    );
+    if !matches_overlay {
+        return Vec::new();
+    }
+
+    match result {
+        Ok(comment) => {
+            app.overlay = None;
+            apply_comment_update_to_state(app, key, comment, is_edit);
+            let verb = if is_edit { "Updated" } else { "Posted" };
+            app.toast = Some(Toast {
+                message: format!("{verb} comment on {key}"),
+                level: ToastLevel::Info,
+            });
+
+            let mut effects = Vec::new();
+            for screen in &mut app.screens {
+                if let Screen::Detail(detail) = screen
+                    && detail.key == key
+                {
+                    app.next_detail_seq = app.next_detail_seq.saturating_add(1);
+                    let detail_seq = app.next_detail_seq;
+                    detail.seq = detail_seq;
+                    detail.loading = true;
+                    detail.error = None;
+                    effects.push(Effect::FetchIssue {
+                        seq: detail_seq,
+                        key: detail.key.clone(),
+                    });
+                }
+            }
+            effects
+        }
+        Err(err) => {
+            if let Some(Overlay::Composer(c)) = app.overlay.as_mut() {
+                c.submitting = false;
+                c.error = Some(err.clone());
+            }
+            let verb = if is_edit { "update" } else { "post" };
+            app.toast = Some(Toast {
+                message: format!("Failed to {verb} comment on {key}: {err}"),
+                level: ToastLevel::Error,
+            });
+            Vec::new()
+        }
+    }
+}
+
+fn apply_comment_update_to_state(app: &mut App, key: &str, comment: Comment, is_edit: bool) {
+    if let Some(cached) = app.issue_cache.get_mut(key) {
+        if is_edit {
+            if let Some(slot) = cached.comments.iter_mut().find(|c| c.id == comment.id) {
+                *slot = comment.clone();
+            }
+        } else {
+            cached.comments.push(comment.clone());
+            cached.comment_count = cached
+                .comment_count
+                .saturating_add(1)
+                .max(cached.comments.len());
+        }
+    }
+
+    for issue in &mut app.list.issues {
+        if issue.key == key && !is_edit {
+            issue.comment_count = issue.comment_count.saturating_add(1);
+        }
+    }
+
+    for screen in &mut app.screens {
+        if let Screen::Detail(detail) = screen
+            && detail.key == key
+        {
+            if is_edit {
+                if let Some(slot) = detail.comments.iter_mut().find(|c| c.id == comment.id) {
+                    *slot = comment.clone();
+                }
+                if let Some(issue) = detail.issue.as_mut()
+                    && let Some(slot) = issue.comments.iter_mut().find(|c| c.id == comment.id)
+                {
+                    *slot = comment.clone();
+                }
+            } else {
+                detail.comments.push(comment.clone());
+                let new_total = detail
+                    .comments_total
+                    .unwrap_or(0)
+                    .saturating_add(1)
+                    .max(detail.comments.len() as u32);
+                detail.comments_total = Some(new_total);
+                if let Some(issue) = detail.issue.as_mut() {
+                    issue.comments.push(comment.clone());
+                    issue.comment_count = issue
+                        .comment_count
+                        .saturating_add(1)
+                        .max(issue.comments.len());
+                }
+                detail.comments_scroll = usize::MAX;
+            }
+        }
+    }
+}
+
+fn handle_comment_deleted(
+    app: &mut App,
+    key: &str,
+    comment_id: &str,
+    result: Result<(), String>,
+) -> Vec<Effect> {
+    match result {
+        Ok(()) => {
+            if let Some(cached) = app.issue_cache.get_mut(key) {
+                let before = cached.comments.len();
+                cached.comments.retain(|c| c.id != comment_id);
+                if cached.comments.len() < before {
+                    cached.comment_count = cached.comment_count.saturating_sub(1);
+                }
+            }
+            for issue in &mut app.list.issues {
+                if issue.key == key {
+                    issue.comment_count = issue.comment_count.saturating_sub(1);
+                }
+            }
+            for screen in &mut app.screens {
+                if let Screen::Detail(detail) = screen
+                    && detail.key == key
+                {
+                    let before = detail.comments.len();
+                    detail.comments.retain(|c| c.id != comment_id);
+                    if detail.comments.len() < before
+                        && let Some(total) = detail.comments_total.as_mut()
+                    {
+                        *total = total.saturating_sub(1);
+                    }
+                    if let Some(issue) = detail.issue.as_mut() {
+                        let b = issue.comments.len();
+                        issue.comments.retain(|c| c.id != comment_id);
+                        if issue.comments.len() < b {
+                            issue.comment_count = issue.comment_count.saturating_sub(1);
+                        }
+                    }
+                }
+            }
+            app.toast = Some(Toast {
+                message: format!("Deleted comment on {key}"),
+                level: ToastLevel::Info,
+            });
+            Vec::new()
+        }
+        Err(err) => {
+            app.toast = Some(Toast {
+                message: format!("Failed to delete comment on {key}: {err}"),
+                level: ToastLevel::Error,
+            });
+            Vec::new()
+        }
+    }
+}
+
+fn handle_external_editor_finished(app: &mut App, seq: u64, result: Result<String, String>) {
+    let Some(Overlay::Composer(composer)) = app.overlay.as_mut() else {
+        return;
+    };
+    if composer.seq != seq {
+        return;
+    }
+
+    match result {
+        Ok(text) => {
+            composer.replace_text(text);
+            app.toast = Some(Toast {
+                message: format!("Synced draft from {}", composer.detected_editor),
+                level: ToastLevel::Info,
+            });
+        }
+        Err(err) => {
+            composer.error = Some(err.clone());
+            app.toast = Some(Toast {
+                message: format!("External editor failed: {err}"),
+                level: ToastLevel::Error,
+            });
+        }
+    }
 }
 
 #[cfg(test)]

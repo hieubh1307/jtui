@@ -1,0 +1,40 @@
+---
+source: tests/composer_snapshot.rs
+expression: confirm_snap
+---
+  JIRA   ▸ PROJ ▸ Current sprint ▸ PROJ-1042 ▸ Comments                                           :cmd  Ctrl+P palette  │  @minh  │  ? help
+  1 Overview    ● 2 Comments (3)    3 Attachments (0)    4 Links & Subtasks (0)                          Tab / [ ] switch tabs  ·  Esc back
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╭ Comments Timeline · PROJ-1042 (3) ────────────────────────────────────────────────────────────── j/k scroll (1/2) · c comment · i images ╮
+│ ● @alice Alice Nguyen · 2h ago                                                                                                           │
+│   Reproduced on staging with @bob — flex-shrink is missing on .cell-meta.                                                                │
+│ ········································································································································ │
+│ ● @lan Lan Tran · 45m ago                                                                                                                │
+│   Clipped on iPhone 15 Safari too — see capture below:                                                                                   │
+│                                                                                                                                          │
+│   ┌──────────────────────────────────────────────────────────────────────┐                                                               │
+│   │ [image: mobile-overflow.png 750x1334]                                │                                                               │
+│   └──────────────────────────────────────────────────────────────────────┘                                                               │
+│ ········································································································································ │
+│ ● @minh Minh Pham · 12m ago            ╭ Discard Comment Draft? ────────────────────────────────╮                                        │
+│   Fix PR #418 is merged to staging. Rea│ You have unsaved changes in this comment draft.        │                                        │
+│                                        │                                                        │                                        │
+╰────────────────────────────────────────│                                                        │────────────────────────────────────────╯
+╭ Compose Comment · PROJ-1042 ───────────│                                                        │──────────── Ctrl+E open $EDITOR (nvim) ╮
+│  Write (Markdown)   ● Preview (ADF)   C│ y / Enter Discard    n / Esc Keep editing              │                       Target: Jira ADF │
+│────────────────────────────────────────╰────────────────────────────────────────────────────────╯────────────────────────────────────────│
+│  ### Staging Verification                                                                                                                │
+│                                                                                                                                          │
+│  • Verified `Sửa lỗi hiển thị danh sách` on Chrome 131 & iOS Safari 18                                                                   │
+│  • Pinging @Lan Tran for final QA sign-off.                                                                                              │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
+│  Draft: 165 chars · Markdown -> Jira ADF · unsaved                                                       Ctrl+S  Post Comment   Esc Back │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ y/Enter confirm  n/Esc cancel                                                                                   [PAGE: COMMENTS · COMPOSE]

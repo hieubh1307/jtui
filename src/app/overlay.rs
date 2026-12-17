@@ -1,16 +1,46 @@
-//! Modal overlay state models (workflow transition picker and dynamic field form).
+//! Modal overlay state models (workflow transition picker/form, comment composer, and confirmations).
 
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config as MatcherConfig, Matcher, Utf32Str};
 
+use crate::app::composer::ComposerOverlay;
 use crate::domain::{StatusCategory, Transition};
 use crate::ui::form::FormState;
+
+/// Action executed when the user confirms a [`ConfirmOverlay`] dialog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfirmAction {
+    /// Delete a comment authored by the current user on an issue.
+    DeleteComment {
+        /// Issue key owning the comment.
+        issue_key: String,
+        /// Jira comment ID to delete.
+        comment_id: String,
+    },
+}
+
+/// Reusable modal confirmation prompt (`y`/`Enter` confirms, `n`/`Esc` cancels).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfirmOverlay {
+    /// Short modal title (e.g. `"Delete Comment?"`).
+    pub title: String,
+    /// Explanatory message body.
+    pub message: String,
+    /// Label for the confirm action button.
+    pub confirm_label: String,
+    /// Pending action to run when confirmed.
+    pub action: ConfirmAction,
+}
 
 /// Active modal overlay rendered above the topmost screen.
 #[derive(Debug, Clone)]
 pub enum Overlay {
     /// Workflow transition picker and required-field form modal (M4).
     Transition(Box<TransitionOverlay>),
+    /// Comment composer overlay with inline `ratatui-textarea`, `$EDITOR`, preview, and `@` mentions (M5).
+    Composer(Box<ComposerOverlay>),
+    /// Generic confirmation dialog (e.g. delete own comment).
+    Confirm(ConfirmOverlay),
 }
 
 /// Fuzzy-filterable transition list state.

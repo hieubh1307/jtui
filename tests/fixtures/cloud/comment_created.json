@@ -1,0 +1,38 @@
+{
+  "id": "c-201",
+  "author": {
+    "accountId": "5b10ac8d82e05b22cc7d4ef5",
+    "displayName": "Minh Pham",
+    "emailAddress": "minh@example.com",
+    "active": true
+  },
+  "body": {
+    "type": "doc",
+    "version": 1,
+    "content": [
+      {
+        "type": "heading",
+        "attrs": { "level": 3 },
+        "content": [
+          { "type": "text", "text": "Staging Verification" }
+        ]
+      },
+      {
+        "type": "paragraph",
+        "content": [
+          { "type": "text", "text": "Verified fix with " },
+          {
+            "type": "mention",
+            "attrs": {
+              "id": "5b10ac8d82e05b22cc7d4ef7",
+              "text": "@Lan Tran"
+            }
+          },
+          { "type": "text", "text": "." }
+        ]
+      }
+    ]
+  },
+  "created": "2026-12-17T10:19:00.000+0700",
+  "updated": "2026-12-17T10:19:00.000+0700"
+}

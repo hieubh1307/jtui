@@ -1,0 +1,793 @@
+//! Comment composer state model (`ratatui-textarea` editor, `@` mention popup, preview toggle,
+//! dirty tracking, and `$EDITOR`/`$VISUAL` command resolution).
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui_textarea::{CursorMove, DataCursor, TextArea, WrapMode};
+
+use crate::domain::{DeploymentType, User};
+
+/// Reserved field key used to route debounced `SearchAssignableUsers` responses to the composer.
+pub const MENTION_SEARCH_FIELD_KEY: &str = "__composer_mention__";
+
+/// Active view mode inside the comment composer panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ComposerMode {
+    /// Editing raw Markdown in the inline `ratatui-textarea` widget.
+    #[default]
+    Write,
+    /// Viewing the live round-tripped ADF (Cloud) or Wiki (DC) preview via `doc::render`.
+    Preview,
+}
+
+/// Target operation performed when the composer submits (`Ctrl+S`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ComposerTarget {
+    /// Post a brand-new comment (`POST .../comment`).
+    New,
+    /// Edit an existing comment owned by the current user (`PUT .../comment/{id}`).
+    Edit {
+        /// Jira comment ID being updated.
+        comment_id: String,
+    },
+}
+
+/// Floating `@` mention autocomplete popup state.
+#[derive(Debug, Clone)]
+pub struct MentionPopupState {
+    /// Zero-based line index where `@` was typed.
+    pub row: usize,
+    /// Zero-based character column of the leading `@`.
+    pub at_col: usize,
+    /// Current filter text typed immediately after `@`.
+    pub query: String,
+    /// Assignable user candidates returned by Jira.
+    pub users: Vec<User>,
+    /// Highlighted candidate index inside `users`.
+    pub selected: usize,
+    /// True while a debounced assignable-user search is in flight.
+    pub loading: bool,
+    /// Optional search error message.
+    pub error: Option<String>,
+    /// Monotonic sequence number to discard stale async responses.
+    pub seq: u64,
+}
+
+impl MentionPopupState {
+    /// Creates a new mention popup anchored at `(row, at_col)`.
+    #[must_use]
+    pub fn new(row: usize, at_col: usize, query: String, seq: u64) -> Self {
+        Self {
+            row,
+            at_col,
+            query,
+            users: Vec::new(),
+            selected: 0,
+            loading: true,
+            error: None,
+            seq,
+        }
+    }
+
+    /// Moves the highlighted candidate index by `delta`, clamped to bounds.
+    pub fn move_selection(&mut self, delta: isize) {
+        let len = self.users.len();
+        if len == 0 {
+            self.selected = 0;
+            return;
+        }
+        self.selected = (self.selected as isize + delta).clamp(0, (len - 1) as isize) as usize;
+    }
+
+    /// Returns the currently highlighted user candidate, if any.
+    #[must_use]
+    pub fn selected_user(&self) -> Option<&User> {
+        self.users.get(self.selected)
+    }
+}
+
+/// Outcome returned by [`ComposerOverlay::handle_key`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ComposerKeyOutcome {
+    /// Key was handled internally; no external effect required.
+    Consumed,
+    /// Close the composer overlay immediately (clean cancel or confirmed discard).
+    Close,
+    /// Submit the composed comment to Jira (`Ctrl+S`).
+    Submit,
+    /// Suspend the TUI and launch `$VISUAL`/`$EDITOR` on a temp `.md` file (`Ctrl+E` / `Ctrl+G`).
+    OpenEditor,
+    /// Trigger a debounced assignable-user lookup for the active `@` mention query.
+    SearchMention {
+        /// Query text after `@`.
+        query: String,
+        /// Monotonic search sequence number.
+        seq: u64,
+    },
+}
+
+/// Complete state for the comment composer overlay (`c` to add, `e` to edit own comment).
+#[derive(Debug, Clone)]
+pub struct ComposerOverlay {
+    /// Monotonic overlay sequence number for discarding stale async submissions/editor returns.
+    pub seq: u64,
+    /// Issue key receiving the comment (e.g. `PROJ-1042`).
+    pub issue_key: String,
+    /// Connected Jira deployment flavour (controls ADF vs Wiki labels and preview).
+    pub deployment: DeploymentType,
+    /// Whether this composer creates a new comment or edits an existing one.
+    pub target: ComposerTarget,
+    /// Multi-line inline Markdown editor powered by `ratatui-textarea`.
+    pub textarea: TextArea<'static>,
+    /// Initial body text when opened (used to determine dirty state).
+    pub initial_text: String,
+    /// Active Write vs Preview tab.
+    pub mode: ComposerMode,
+    /// Vertical line scroll offset while viewing Preview mode.
+    pub preview_scroll: usize,
+    /// Active `@` mention autocomplete popup, if triggered.
+    pub mention: Option<MentionPopupState>,
+    /// Monotonic counter for mention user-search requests.
+    pub mention_seq: u64,
+    /// True when the user pressed `Esc` on a dirty draft and confirmation is shown.
+    pub confirm_discard: bool,
+    /// True while `add_comment` / `update_comment` HTTP request is in flight.
+    pub submitting: bool,
+    /// Optional validation or submission error banner.
+    pub error: Option<String>,
+    /// Detected external editor display name (e.g. `"nvim"`, `"vim"`, `"vi"`).
+    pub detected_editor: String,
+}
+
+impl ComposerOverlay {
+    /// Creates a new composer overlay for posting a fresh comment on `issue_key`.
+    #[must_use]
+    pub fn new_comment(seq: u64, issue_key: String, deployment: DeploymentType) -> Self {
+        Self::with_initial_text(
+            seq,
+            issue_key,
+            deployment,
+            ComposerTarget::New,
+            String::new(),
+            detect_editor_display_name(),
+        )
+    }
+
+    /// Creates a composer overlay pre-populated for editing an existing comment.
+    #[must_use]
+    pub fn edit_comment(
+        seq: u64,
+        issue_key: String,
+        deployment: DeploymentType,
+        comment_id: String,
+        initial_markdown: String,
+    ) -> Self {
+        Self::with_initial_text(
+            seq,
+            issue_key,
+            deployment,
+            ComposerTarget::Edit { comment_id },
+            initial_markdown,
+            detect_editor_display_name(),
+        )
+    }
+
+    /// Creates a composer overlay with explicit initial text and editor display name (deterministic for tests).
+    #[must_use]
+    pub fn with_initial_text(
+        seq: u64,
+        issue_key: String,
+        deployment: DeploymentType,
+        target: ComposerTarget,
+        initial_text: String,
+        detected_editor: String,
+    ) -> Self {
+        let textarea = build_textarea(&initial_text);
+        Self {
+            seq,
+            issue_key,
+            deployment,
+            target,
+            textarea,
+            initial_text,
+            mode: ComposerMode::Write,
+            preview_scroll: 0,
+            mention: None,
+            mention_seq: 0,
+            confirm_discard: false,
+            submitting: false,
+            error: None,
+            detected_editor,
+        }
+    }
+
+    /// Returns the full Markdown draft currently in the editor.
+    #[must_use]
+    pub fn markdown_text(&self) -> String {
+        self.textarea.lines().join("\n")
+    }
+
+    /// Replaces the entire editor contents (e.g. after returning from `$EDITOR`) and positions cursor at end.
+    pub fn replace_text(&mut self, new_text: String) {
+        self.textarea = build_textarea(&new_text);
+        self.textarea.move_cursor(CursorMove::Bottom);
+        self.textarea.move_cursor(CursorMove::End);
+        self.mention = None;
+        self.confirm_discard = false;
+        self.error = None;
+    }
+
+    /// Returns `true` when the current buffer differs from `initial_text` and has unsaved edits.
+    #[must_use]
+    pub fn is_dirty(&self) -> bool {
+        let current = self.markdown_text();
+        if self.initial_text.is_empty() {
+            !current.trim().is_empty()
+        } else {
+            current != self.initial_text
+        }
+    }
+
+    /// Returns the character count of the current Markdown draft.
+    #[must_use]
+    pub fn char_count(&self) -> usize {
+        self.markdown_text().chars().count()
+    }
+
+    /// Returns `true` when editing an existing comment rather than creating a new one.
+    #[must_use]
+    pub fn is_edit(&self) -> bool {
+        matches!(self.target, ComposerTarget::Edit { .. })
+    }
+
+    /// Returns the human-readable target format label (`"ADF"` for Cloud, `"Wiki"` for DC/Server).
+    #[must_use]
+    pub const fn format_label(&self) -> &'static str {
+        if self.deployment.is_cloud() {
+            "ADF"
+        } else {
+            "Wiki"
+        }
+    }
+
+    /// Applies an async assignable-user lookup response to the active mention popup.
+    pub fn apply_mention_results(&mut self, seq: u64, result: Result<Vec<User>, String>) {
+        let Some(popup) = self.mention.as_mut() else {
+            return;
+        };
+        if popup.seq != seq {
+            return;
+        }
+        popup.loading = false;
+        match result {
+            Ok(users) => {
+                popup.error = None;
+                popup.users = users;
+                if popup.users.is_empty() {
+                    popup.selected = 0;
+                } else {
+                    popup.selected = popup.selected.min(popup.users.len() - 1);
+                }
+            }
+            Err(err) => {
+                popup.error = Some(err);
+            }
+        }
+    }
+
+    /// Handles a key event while the composer overlay is active.
+    pub fn handle_key(&mut self, key: KeyEvent) -> ComposerKeyOutcome {
+        if self.submitting {
+            return if key.code == KeyCode::Esc {
+                ComposerKeyOutcome::Close
+            } else {
+                ComposerKeyOutcome::Consumed
+            };
+        }
+
+        if self.confirm_discard {
+            return match key.code {
+                KeyCode::Char('y' | 'Y') | KeyCode::Enter => ComposerKeyOutcome::Close,
+                KeyCode::Char('n' | 'N') | KeyCode::Esc => {
+                    self.confirm_discard = false;
+                    ComposerKeyOutcome::Consumed
+                }
+                _ => ComposerKeyOutcome::Consumed,
+            };
+        }
+
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+
+        // Global composer shortcuts available across Write/Preview and even while mention popup is open.
+        if ctrl && matches!(key.code, KeyCode::Char('s' | 'S')) {
+            self.mention = None;
+            return ComposerKeyOutcome::Submit;
+        }
+        if ctrl && matches!(key.code, KeyCode::Char('e' | 'E' | 'g' | 'G')) {
+            self.mention = None;
+            return ComposerKeyOutcome::OpenEditor;
+        }
+        if ctrl && matches!(key.code, KeyCode::Char('p' | 'P')) {
+            self.mention = None;
+            self.toggle_preview();
+            return ComposerKeyOutcome::Consumed;
+        }
+
+        // Preview mode navigation.
+        if self.mode == ComposerMode::Preview {
+            return self.handle_preview_key(key, ctrl);
+        }
+
+        // Write mode with active mention popup.
+        if self.mention.is_some() {
+            match key.code {
+                KeyCode::Esc => {
+                    self.mention = None;
+                    return ComposerKeyOutcome::Consumed;
+                }
+                KeyCode::Up => {
+                    if let Some(popup) = self.mention.as_mut() {
+                        popup.move_selection(-1);
+                    }
+                    return ComposerKeyOutcome::Consumed;
+                }
+                KeyCode::Down => {
+                    if let Some(popup) = self.mention.as_mut() {
+                        popup.move_selection(1);
+                    }
+                    return ComposerKeyOutcome::Consumed;
+                }
+                KeyCode::Enter | KeyCode::Tab => {
+                    let chosen = self
+                        .mention
+                        .as_ref()
+                        .and_then(|p| p.selected_user().cloned());
+                    if let Some(user) = chosen {
+                        self.insert_selected_mention(&user);
+                    } else {
+                        self.mention = None;
+                    }
+                    return ComposerKeyOutcome::Consumed;
+                }
+                _ => {}
+            }
+        }
+
+        // Escape outside mention popup: confirm if dirty, otherwise close cleanly.
+        if key.code == KeyCode::Esc {
+            if self.is_dirty() {
+                self.confirm_discard = true;
+                return ComposerKeyOutcome::Consumed;
+            }
+            return ComposerKeyOutcome::Close;
+        }
+
+        // Clear any prior submit validation error when user edits text.
+        if !ctrl && !alt {
+            self.error = None;
+        }
+
+        // Forward editing keystrokes to `ratatui-textarea`.
+        let typed_at = !ctrl && !alt && key.code == KeyCode::Char('@');
+        self.textarea.input(key);
+
+        // Sync `@` mention trigger / active query against the updated cursor position.
+        self.sync_mention_popup(typed_at)
+    }
+
+    fn toggle_preview(&mut self) {
+        self.mode = match self.mode {
+            ComposerMode::Write => {
+                self.preview_scroll = 0;
+                ComposerMode::Preview
+            }
+            ComposerMode::Preview => ComposerMode::Write,
+        };
+    }
+
+    fn handle_preview_key(&mut self, key: KeyEvent, ctrl: bool) -> ComposerKeyOutcome {
+        match key.code {
+            KeyCode::Esc => {
+                if self.is_dirty() {
+                    self.confirm_discard = true;
+                    ComposerKeyOutcome::Consumed
+                } else {
+                    ComposerKeyOutcome::Close
+                }
+            }
+            KeyCode::Char('w' | 'i') if !ctrl => {
+                self.mode = ComposerMode::Write;
+                ComposerKeyOutcome::Consumed
+            }
+            KeyCode::Char('j') | KeyCode::Down => {
+                self.preview_scroll = self.preview_scroll.saturating_add(1);
+                ComposerKeyOutcome::Consumed
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                self.preview_scroll = if self.preview_scroll == usize::MAX {
+                    0
+                } else {
+                    self.preview_scroll.saturating_sub(1)
+                };
+                ComposerKeyOutcome::Consumed
+            }
+            KeyCode::Char('d') if ctrl => {
+                self.preview_scroll = self.preview_scroll.saturating_add(10);
+                ComposerKeyOutcome::Consumed
+            }
+            KeyCode::PageDown => {
+                self.preview_scroll = self.preview_scroll.saturating_add(10);
+                ComposerKeyOutcome::Consumed
+            }
+            KeyCode::Char('u') if ctrl => {
+                self.preview_scroll = if self.preview_scroll == usize::MAX {
+                    0
+                } else {
+                    self.preview_scroll.saturating_sub(10)
+                };
+                ComposerKeyOutcome::Consumed
+            }
+            KeyCode::PageUp => {
+                self.preview_scroll = if self.preview_scroll == usize::MAX {
+                    0
+                } else {
+                    self.preview_scroll.saturating_sub(10)
+                };
+                ComposerKeyOutcome::Consumed
+            }
+            KeyCode::Char('g') | KeyCode::Home => {
+                self.preview_scroll = 0;
+                ComposerKeyOutcome::Consumed
+            }
+            KeyCode::Char('G') | KeyCode::End => {
+                self.preview_scroll = usize::MAX;
+                ComposerKeyOutcome::Consumed
+            }
+            _ => ComposerKeyOutcome::Consumed,
+        }
+    }
+
+    fn sync_mention_popup(&mut self, just_typed_at: bool) -> ComposerKeyOutcome {
+        let active = active_mention_at_cursor(&self.textarea);
+
+        match (self.mention.as_mut(), active) {
+            (Some(popup), Some((row, at_col, query))) => {
+                if popup.row == row && popup.at_col == at_col {
+                    if popup.query != query {
+                        self.mention_seq = self.mention_seq.saturating_add(1);
+                        let seq = self.mention_seq;
+                        popup.query = query.clone();
+                        popup.loading = true;
+                        popup.error = None;
+                        popup.seq = seq;
+                        return ComposerKeyOutcome::SearchMention { query, seq };
+                    }
+                    return ComposerKeyOutcome::Consumed;
+                }
+                // Cursor moved onto a different `@token` — re-open for the new position.
+                self.mention_seq = self.mention_seq.saturating_add(1);
+                let seq = self.mention_seq;
+                self.mention = Some(MentionPopupState::new(row, at_col, query.clone(), seq));
+                ComposerKeyOutcome::SearchMention { query, seq }
+            }
+            (Some(_), None) => {
+                self.mention = None;
+                ComposerKeyOutcome::Consumed
+            }
+            (None, Some((row, at_col, query))) if just_typed_at => {
+                self.mention_seq = self.mention_seq.saturating_add(1);
+                let seq = self.mention_seq;
+                self.mention = Some(MentionPopupState::new(row, at_col, query.clone(), seq));
+                ComposerKeyOutcome::SearchMention { query, seq }
+            }
+            (None, _) => ComposerKeyOutcome::Consumed,
+        }
+    }
+
+    fn insert_selected_mention(&mut self, user: &User) {
+        let Some(popup) = self.mention.take() else {
+            return;
+        };
+        let DataCursor(cur_row, cur_col) = self.textarea.cursor();
+        if cur_row != popup.row || cur_col < popup.at_col {
+            return;
+        }
+        let replace_chars = cur_col.saturating_sub(popup.at_col);
+        let display = if user.display_name.trim().is_empty() {
+            user.short_handle().to_string()
+        } else {
+            user.display_name.trim().to_string()
+        };
+        let id = if user.id.trim().is_empty() {
+            user.short_handle().to_string()
+        } else {
+            user.id.trim().to_string()
+        };
+        let token = format!("@[{display}]({id}) ");
+
+        self.textarea
+            .move_cursor(CursorMove::Jump(popup.row as u16, popup.at_col as u16));
+        if replace_chars > 0 {
+            self.textarea.delete_str(replace_chars);
+        }
+        self.textarea.insert_str(&token);
+    }
+}
+
+fn build_textarea(initial: &str) -> TextArea<'static> {
+    let lines: Vec<String> = if initial.is_empty() {
+        vec![String::new()]
+    } else {
+        initial.split('\n').map(ToString::to_string).collect()
+    };
+    let mut textarea = TextArea::new(lines);
+    textarea.set_wrap_mode(WrapMode::Word);
+    textarea.set_cursor_line_style(ratatui::style::Style::default());
+    textarea.set_placeholder_text("Write comment in Markdown… (@ to mention, Ctrl+E for $EDITOR)");
+    textarea
+}
+
+/// Inspects the current line before the cursor and returns `(row, at_col, query)` if inside an `@mention` trigger.
+#[must_use]
+pub fn active_mention_at_cursor(textarea: &TextArea<'_>) -> Option<(usize, usize, String)> {
+    let DataCursor(row, col) = textarea.cursor();
+    let line = textarea.lines().get(row)?;
+    let chars: Vec<char> = line.chars().collect();
+    if col == 0 || col > chars.len() {
+        return None;
+    }
+
+    let mut pos = col;
+    while pos > 0 {
+        let ch = chars[pos - 1];
+        if ch == '@' {
+            let at_col = pos - 1;
+            // Require start-of-line or non-alphanumeric preceding char so emails (`a@b`) don't trigger.
+            if at_col > 0 && chars[at_col - 1].is_alphanumeric() {
+                return None;
+            }
+            let query: String = chars[pos..col].iter().collect();
+            return Some((row, at_col, query));
+        }
+        if is_mention_query_char(ch) {
+            pos -= 1;
+        } else {
+            return None;
+        }
+    }
+    None
+}
+
+fn is_mention_query_char(ch: char) -> bool {
+    ch.is_alphanumeric() || matches!(ch, '_' | '.' | '-')
+}
+
+/// Resolves the preferred external editor command from `$VISUAL`, then `$EDITOR`, defaulting to `"vi"`.
+#[must_use]
+pub fn resolve_editor_command() -> String {
+    for var in ["VISUAL", "EDITOR"] {
+        if let Ok(val) = std::env::var(var) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+    }
+    "vi".to_string()
+}
+
+/// Returns a short display name for the detected editor (e.g. `"nvim"` from `"/opt/homebrew/bin/nvim -u NONE"`).
+#[must_use]
+pub fn detect_editor_display_name() -> String {
+    editor_display_name(&resolve_editor_command())
+}
+
+/// Extracts the executable basename from a shell editor command string.
+#[must_use]
+pub fn editor_display_name(command: &str) -> String {
+    let parts = split_editor_command(command);
+    let bin = parts.first().map(String::as_str).unwrap_or("vi");
+    bin.rsplit(['/', '\\'])
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("vi")
+        .to_string()
+}
+
+/// Splits an editor command line (e.g. `"code --wait"` or `"'/usr/local/bin/nvim' -u NONE"`) into program + args.
+#[must_use]
+pub fn split_editor_command(command: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    let mut chars = command.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        match quote {
+            Some(q) => {
+                if ch == q {
+                    quote = None;
+                } else if ch == '\\' && q == '"' {
+                    if let Some(escaped) = chars.next() {
+                        current.push(escaped);
+                    }
+                } else {
+                    current.push(ch);
+                }
+            }
+            None => match ch {
+                '\'' | '"' => quote = Some(ch),
+                '\\' => {
+                    if let Some(escaped) = chars.next() {
+                        current.push(escaped);
+                    }
+                }
+                c if c.is_whitespace() => {
+                    if !current.is_empty() {
+                        parts.push(std::mem::take(&mut current));
+                    }
+                }
+                other => current.push(other),
+            },
+        }
+    }
+
+    if !current.is_empty() {
+        parts.push(current);
+    }
+    if parts.is_empty() {
+        parts.push("vi".to_string());
+    }
+    parts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_users() -> Vec<User> {
+        vec![
+            User {
+                id: "5b10ac8d82e05b22cc7d4ef7".to_string(),
+                display_name: "Lan Tran".to_string(),
+                handle: Some("lan".to_string()),
+                email: Some("lan@example.com".to_string()),
+                active: true,
+            },
+            User {
+                id: "5b10ac8d82e05b22cc7d4ef6".to_string(),
+                display_name: "Alice Nguyen".to_string(),
+                handle: Some("alice".to_string()),
+                email: Some("alice@example.com".to_string()),
+                active: true,
+            },
+        ]
+    }
+
+    #[test]
+    fn typing_at_opens_mention_popup_and_inserts_token() {
+        let mut composer = ComposerOverlay::with_initial_text(
+            1,
+            "PROJ-1042".to_string(),
+            DeploymentType::Cloud,
+            ComposerTarget::New,
+            String::new(),
+            "nvim".to_string(),
+        );
+
+        for ch in "Pinging ".chars() {
+            assert_eq!(
+                composer.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE)),
+                ComposerKeyOutcome::Consumed
+            );
+        }
+        assert!(composer.mention.is_none());
+
+        let at_outcome = composer.handle_key(KeyEvent::new(KeyCode::Char('@'), KeyModifiers::NONE));
+        assert!(matches!(
+            at_outcome,
+            ComposerKeyOutcome::SearchMention { ref query, .. } if query.is_empty()
+        ));
+        assert!(composer.mention.is_some());
+
+        let l_outcome = composer.handle_key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE));
+        let seq = match l_outcome {
+            ComposerKeyOutcome::SearchMention { query, seq } => {
+                assert_eq!(query, "l");
+                seq
+            }
+            other => panic!("expected SearchMention, got {other:?}"),
+        };
+
+        composer.apply_mention_results(seq, Ok(sample_users()));
+        assert_eq!(composer.mention.as_ref().expect("popup").users.len(), 2);
+
+        // Press Enter to insert `@[Lan Tran](5b10ac8d82e05b22cc7d4ef7) `.
+        assert_eq!(
+            composer.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            ComposerKeyOutcome::Consumed
+        );
+        assert!(composer.mention.is_none());
+        assert_eq!(
+            composer.markdown_text(),
+            "Pinging @[Lan Tran](5b10ac8d82e05b22cc7d4ef7) "
+        );
+    }
+
+    #[test]
+    fn email_address_does_not_trigger_mention_popup() {
+        let mut composer = ComposerOverlay::with_initial_text(
+            1,
+            "PROJ-1042".to_string(),
+            DeploymentType::Cloud,
+            ComposerTarget::New,
+            String::new(),
+            "nvim".to_string(),
+        );
+
+        for ch in "alice@example.com".chars() {
+            let outcome = composer.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+            assert_eq!(outcome, ComposerKeyOutcome::Consumed);
+        }
+        assert!(composer.mention.is_none());
+    }
+
+    #[test]
+    fn esc_prompts_confirm_when_dirty_and_closes_when_clean() {
+        let mut clean = ComposerOverlay::with_initial_text(
+            1,
+            "PROJ-1042".to_string(),
+            DeploymentType::Cloud,
+            ComposerTarget::New,
+            String::new(),
+            "nvim".to_string(),
+        );
+        assert_eq!(
+            clean.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+            ComposerKeyOutcome::Close
+        );
+
+        let mut dirty = ComposerOverlay::with_initial_text(
+            2,
+            "PROJ-1042".to_string(),
+            DeploymentType::Cloud,
+            ComposerTarget::New,
+            String::new(),
+            "nvim".to_string(),
+        );
+        dirty.handle_key(KeyEvent::new(KeyCode::Char('h'), KeyModifiers::NONE));
+        assert!(dirty.is_dirty());
+        assert_eq!(
+            dirty.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+            ComposerKeyOutcome::Consumed
+        );
+        assert!(dirty.confirm_discard);
+
+        // Press `n` to stay in composer.
+        assert_eq!(
+            dirty.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE)),
+            ComposerKeyOutcome::Consumed
+        );
+        assert!(!dirty.confirm_discard);
+
+        // Press `Esc` then `y` to discard.
+        dirty.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(
+            dirty.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE)),
+            ComposerKeyOutcome::Close
+        );
+    }
+
+    #[test]
+    fn editor_command_splitting_handles_args_and_quotes() {
+        assert_eq!(
+            split_editor_command("code --wait --new-window"),
+            vec!["code", "--wait", "--new-window"]
+        );
+        assert_eq!(
+            split_editor_command("'/opt/homebrew/bin/nvim' -u NONE"),
+            vec!["/opt/homebrew/bin/nvim", "-u", "NONE"]
+        );
+        assert_eq!(editor_display_name("/usr/bin/nvim -u NONE"), "nvim");
+    }
+}

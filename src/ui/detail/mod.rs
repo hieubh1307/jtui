@@ -2,6 +2,7 @@
 
 pub mod attachments;
 pub mod comments;
+pub mod composer;
 pub mod inline_media;
 pub mod links;
 pub mod overview;
@@ -13,7 +14,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{App, DetailState, DetailTab};
+use crate::app::{App, DetailState, DetailTab, Overlay};
 use crate::domain::{Issue, format_relative_time};
 use crate::ui::layout::truncate_to_width;
 use crate::ui::theme::Theme;
@@ -26,6 +27,29 @@ pub fn render_detail(
     app: &App,
     theme: &Theme,
 ) {
+    let composer_on_comments =
+        detail.tab == DetailTab::Comments && matches!(app.overlay, Some(Overlay::Composer(_)));
+
+    if composer_on_comments {
+        // Mockup B4 layout: breadcrumb + tab strip + divider, then Comments Timeline above Compose Comment.
+        let chunks = Layout::vertical([
+            Constraint::Length(1), // Breadcrumb bar
+            Constraint::Length(1), // Tab strip
+            Constraint::Length(1), // Divider line
+            Constraint::Min(6),    // Comments Timeline + Compose Comment split
+        ])
+        .split(area);
+
+        render_breadcrumb(frame, chunks[0], detail, app, theme);
+        render_tab_strip(frame, chunks[1], detail, theme);
+        render_divider(frame, chunks[2], theme);
+        let (timeline_area, _) = composer::composer_split_rect(chunks[3]);
+        if timeline_area.height >= 3 {
+            comments::render_comments(frame, timeline_area, detail, app, theme);
+        }
+        return;
+    }
+
     let chunks = Layout::vertical([
         Constraint::Length(1), // Breadcrumb bar
         Constraint::Length(1), // Tab strip
@@ -87,6 +111,11 @@ fn render_breadcrumb(
             theme.text
         };
         left_spans.push(Span::styled(key, style));
+    }
+
+    if detail.tab == DetailTab::Comments && matches!(app.overlay, Some(Overlay::Composer(_))) {
+        left_spans.push(Span::styled(" ▸ ", theme.muted));
+        left_spans.push(Span::styled("Comments", theme.accent));
     }
 
     if detail.loading {

@@ -1,0 +1,13 @@
+{
+  "id": "dc-c-201",
+  "author": {
+    "name": "minh",
+    "key": "JIRAUSER10001",
+    "displayName": "Minh Pham",
+    "emailAddress": "minh@example.internal",
+    "active": true
+  },
+  "body": "h3. Staging Verification\n\nVerified fix with [~lan].",
+  "created": "2026-12-17T10:19:00.000+0700",
+  "updated": "2026-12-17T10:19:00.000+0700"
+}

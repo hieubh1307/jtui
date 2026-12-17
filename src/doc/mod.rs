@@ -1,5 +1,4 @@
 //! Rich-text document parsing (ADF, Jira wiki markup), rendering, and markdown composition.
-// TODO(M5): implement compose (markdown -> ADF / wiki markup).
 
 pub mod adf;
 pub mod compose;

@@ -1,0 +1,30 @@
+---
+source: tests/compose_snapshot.rs
+expression: wiki
+---
+h3. Staging Verification
+
+Verified *Chrome 131* & _Safari 18_ with -legacy fallback- and {{min-width: 0}} on Vietnamese titles ({{Sửa lỗi hiển thị}}).
+
+* Checked [Table Grid Spec|https://docs.example.internal/ui/table-grid]
+** Nested bullet with [~alice]
+* Keep literal {{@[Not Mention](id)}} and email alice@example.internal intact
+
+# Run {{cargo test --all}}
+# Ping [~lan] for QA sign-off
+
+{code:rust}
+fn truncate_label(s: &str) -> &str {
+    // @[Commented](not-a-mention)
+    s.trim()
+}
+{code}
+
+{quote}
+Confirmed on staging build #418. Ready for release review.
+{quote}
+
+----
+
+Line one
+Line two after hard break.

@@ -21,6 +21,7 @@ use tokio::sync::mpsc;
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::EnvFilter;
 
+use crate::app::composer::{resolve_editor_command, split_editor_command};
 use crate::app::media_state::{EncodeTarget, EncodedImage, ImageLoadState, MediaState};
 use crate::app::{App, Effect, Msg, Toast, ToastLevel, update};
 use crate::backend::{BackendError, DEFAULT_LIST_FIELDS, JiraBackend};
@@ -148,14 +149,17 @@ pub async fn run_tui(mut app: App, backend: Arc<dyn JiraBackend>) -> Result<()> 
 
     while !app.should_quit {
         let mut needs_redraw = false;
+        let mut pending_editor: Option<(u64, String, String)> = None;
 
         tokio::select! {
             maybe_event = events.next() => {
                 match maybe_event {
                     Some(Ok(Event::Key(key))) if key.kind == KeyEventKind::Press => {
                         let effects = update(&mut app, Msg::Key(key));
+                        let (editor_req, async_effects) = split_editor_effects(effects);
+                        pending_editor = editor_req;
                         spawn_effects(
-                            effects,
+                            async_effects,
                             &app.media,
                             &backend,
                             &disk_cache,
@@ -166,8 +170,10 @@ pub async fn run_tui(mut app: App, backend: Arc<dyn JiraBackend>) -> Result<()> 
                     }
                     Some(Ok(Event::Resize(w, h))) => {
                         let effects = update(&mut app, Msg::Resize(w, h));
+                        let (editor_req, async_effects) = split_editor_effects(effects);
+                        pending_editor = editor_req;
                         spawn_effects(
-                            effects,
+                            async_effects,
                             &app.media,
                             &backend,
                             &disk_cache,
@@ -186,8 +192,10 @@ pub async fn run_tui(mut app: App, backend: Arc<dyn JiraBackend>) -> Result<()> 
             }
             Some(msg) = rx.recv() => {
                 let effects = update(&mut app, msg);
+                let (editor_req, async_effects) = split_editor_effects(effects);
+                pending_editor = editor_req;
                 spawn_effects(
-                    effects,
+                    async_effects,
                     &app.media,
                     &backend,
                     &disk_cache,
@@ -211,6 +219,31 @@ pub async fn run_tui(mut app: App, backend: Arc<dyn JiraBackend>) -> Result<()> 
                 tracing::info!("received SIGTERM; shutting down cleanly");
                 let _ = update(&mut app, Msg::Quit);
             }
+        }
+
+        if let Some((seq, issue_key, initial_text)) = pending_editor {
+            // Release stdin from crossterm's EventStream while the external editor owns the TTY.
+            drop(events);
+            let editor_result =
+                run_external_editor_suspended(&mut terminal, &issue_key, seq, &initial_text);
+            events = EventStream::new();
+            let follow_up = update(
+                &mut app,
+                Msg::ExternalEditorFinished {
+                    seq,
+                    result: editor_result,
+                },
+            );
+            let (_, async_effects) = split_editor_effects(follow_up);
+            spawn_effects(
+                async_effects,
+                &app.media,
+                &backend,
+                &disk_cache,
+                &user_search_seqs,
+                &tx,
+            );
+            needs_redraw = true;
         }
 
         if app.should_quit {
@@ -442,9 +475,142 @@ fn spawn_effects(
                         result,
                     });
                 }
+                Effect::AddComment { seq, key, body } => {
+                    let result = backend
+                        .add_comment(&key, &body)
+                        .await
+                        .map_err(|e| e.to_string());
+                    let _ = tx.send(Msg::CommentSubmitted {
+                        seq,
+                        key,
+                        is_edit: false,
+                        result,
+                    });
+                }
+                Effect::UpdateComment {
+                    seq,
+                    key,
+                    comment_id,
+                    body,
+                } => {
+                    let result = backend
+                        .update_comment(&key, &comment_id, &body)
+                        .await
+                        .map_err(|e| e.to_string());
+                    let _ = tx.send(Msg::CommentSubmitted {
+                        seq,
+                        key,
+                        is_edit: true,
+                        result,
+                    });
+                }
+                Effect::DeleteComment { key, comment_id } => {
+                    let result = backend
+                        .delete_comment(&key, &comment_id)
+                        .await
+                        .map_err(|e| e.to_string());
+                    let _ = tx.send(Msg::CommentDeleted {
+                        key,
+                        comment_id,
+                        result,
+                    });
+                }
+                Effect::OpenExternalEditor { .. } => {
+                    // Handled synchronously on the TUI event loop before spawning async effects.
+                }
             }
         });
     }
+}
+
+fn split_editor_effects(effects: Vec<Effect>) -> (Option<(u64, String, String)>, Vec<Effect>) {
+    let mut editor = None;
+    let mut rest = Vec::with_capacity(effects.len());
+    for effect in effects {
+        match effect {
+            Effect::OpenExternalEditor {
+                seq,
+                issue_key,
+                initial_text,
+            } => {
+                editor = Some((seq, issue_key, initial_text));
+            }
+            other => rest.push(other),
+        }
+    }
+    (editor, rest)
+}
+
+fn run_external_editor_suspended(
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    issue_key: &str,
+    seq: u64,
+    initial_text: &str,
+) -> std::result::Result<String, String> {
+    restore_terminal();
+
+    let command = resolve_editor_command();
+    let edit_result = edit_markdown_with_command(&command, issue_key, seq, initial_text);
+
+    // Always restore raw mode + alternate screen even when the editor fails.
+    if let Err(err) = enable_raw_mode() {
+        tracing::error!(error = %err, "failed to re-enable raw mode after $EDITOR");
+    }
+    if let Err(err) = execute!(io::stdout(), EnterAlternateScreen, Hide) {
+        tracing::error!(error = %err, "failed to re-enter alternate screen after $EDITOR");
+    }
+    if let Err(err) = terminal.clear() {
+        tracing::error!(error = %err, "failed to clear terminal after $EDITOR");
+    }
+
+    edit_result
+}
+
+/// Writes `initial_text` to a temporary `.md` file, invokes `command <file>`, reads the updated
+/// contents back, and removes the temporary file.
+pub fn edit_markdown_with_command(
+    command: &str,
+    issue_key: &str,
+    seq: u64,
+    initial_text: &str,
+) -> std::result::Result<String, String> {
+    let parts = split_editor_command(command);
+    let program = parts
+        .first()
+        .ok_or_else(|| "empty external editor command".to_string())?;
+    let safe_key: String = issue_key
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let tmp_path = std::env::temp_dir().join(format!(
+        "jtui-comment-{safe_key}-{}-{seq}.md",
+        std::process::id()
+    ));
+
+    fs::write(&tmp_path, initial_text)
+        .map_err(|err| format!("failed to write temp draft {}: {err}", tmp_path.display()))?;
+
+    let status_res = Command::new(program)
+        .args(&parts[1..])
+        .arg(&tmp_path)
+        .status();
+
+    let read_result = match status_res {
+        Ok(status) if status.success() => fs::read_to_string(&tmp_path)
+            .map(|text| text.replace("\r\n", "\n"))
+            .map_err(|err| format!("failed to read edited draft: {err}")),
+        Ok(status) => Err(format!("editor `{program}` exited with status {status}")),
+        Err(err) => Err(format!("failed to launch `{program}`: {err}")),
+    };
+
+    let _ = fs::remove_file(&tmp_path);
+    read_result
 }
 
 fn backend_error_to_form_error(err: BackendError) -> FormSubmitError {

@@ -8,11 +8,11 @@ use serde_json::json;
 use crate::backend::http::HttpClient;
 use crate::backend::{
     BackendError, DEFAULT_DETAIL_FIELDS, DEFAULT_LIST_FIELDS, DEFAULT_PAGE_SIZE, JiraBackend,
-    RawCommentsResponse, RawIssue, RawTransitionsResponse, RawUser, build_transition_payload,
-    comment_page_params, detect,
+    RawComment, RawCommentsResponse, RawIssue, RawTransitionsResponse, RawUser,
+    build_comment_payload, build_transition_payload, comment_page_params, detect,
 };
 use crate::domain::{
-    Attachment, CommentPage, ComposedBody, DeploymentType, Issue, PageCursor, SearchPage,
+    Attachment, Comment, CommentPage, ComposedBody, DeploymentType, Issue, PageCursor, SearchPage,
     ServerInfo, Transition, User,
 };
 
@@ -154,6 +154,36 @@ impl JiraBackend for DcBackend {
             )
             .await?;
         Ok(resp.into_domain(false, max_results))
+    }
+
+    async fn add_comment(&self, key: &str, body: &ComposedBody) -> Result<Comment, BackendError> {
+        let path = format!("/rest/api/2/issue/{key}/comment");
+        let payload = build_comment_payload(body, false)?;
+        let raw: RawComment = self
+            .http
+            .send_json(Method::POST, &path, &[], Some(&payload))
+            .await?;
+        Ok(raw.into_domain(false))
+    }
+
+    async fn update_comment(
+        &self,
+        key: &str,
+        comment_id: &str,
+        body: &ComposedBody,
+    ) -> Result<Comment, BackendError> {
+        let path = format!("/rest/api/2/issue/{key}/comment/{comment_id}");
+        let payload = build_comment_payload(body, false)?;
+        let raw: RawComment = self
+            .http
+            .send_json(Method::PUT, &path, &[], Some(&payload))
+            .await?;
+        Ok(raw.into_domain(false))
+    }
+
+    async fn delete_comment(&self, key: &str, comment_id: &str) -> Result<(), BackendError> {
+        let path = format!("/rest/api/2/issue/{key}/comment/{comment_id}");
+        self.http.send_empty(Method::DELETE, &path, &[], None).await
     }
 
     async fn attachment_bytes(&self, attachment: &Attachment) -> Result<Vec<u8>, BackendError> {

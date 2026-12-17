@@ -64,6 +64,14 @@ fn page_badge(app: &App) -> String {
     if let Some(overlay) = &app.overlay {
         return match overlay {
             Overlay::Transition(tr) => format!("[MODAL: TRANSITION · {}]", tr.issue_key),
+            Overlay::Composer(c) => {
+                if c.is_edit() {
+                    "[PAGE: COMMENTS · EDIT]".to_string()
+                } else {
+                    "[PAGE: COMMENTS · COMPOSE]".to_string()
+                }
+            }
+            Overlay::Confirm(_) => "[MODAL: CONFIRM]".to_string(),
         };
     }
     match app.active_screen() {
