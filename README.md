@@ -14,7 +14,7 @@ A fast, standalone terminal UI client for **Jira Cloud** and **Jira Data Center 
 - **Markdown Comment Composer**: Inline multi-line editing (`c`) or external `$VISUAL` / `$EDITOR` (`Ctrl+E` / `Ctrl+G`), clipboard image paste (`Ctrl+V`, saving a temporary PNG, uploading as an issue attachment, and inserting an image reference), `@` mention autocomplete (`@[Display Name](id)` → ADF mention on Cloud / `[~username]` on DC), live rendered ADF/Wiki preview (`Ctrl+P`), and edit/delete (`e`/`d`) for your latest own comment.
 - **Kanban / Scrum Board**: Agile board view (`B` / `:board`) using `/rest/agile/1.0` with board-configured columns, WIP indicators, active sprint remaining time, assignee filter chips (`w`), local fuzzy filtering (`/`), interactive board picker (`b`), and `H`/`L` card moves mapped to Jira workflow transitions.
 - **Offline-First Local Cache & Change Highlights**: Per-profile bundled SQLite cache that hydrates issues, comments, and saved filter counts immediately on startup while refreshing in the background, shows an `OFFLINE` banner when Jira is unreachable, and highlights issues and comments updated since you last viewed them (`●` dots and `NEW` badges).
-- **Command Palette, Dynamic Help & Themes**: Fuzzy command palette (`:` / `Ctrl+P`) over actions and recent issues with `open KEY` from anywhere, `?` help overlay generated from your live keymap, configurable `[keys]` overrides with startup validation warnings, and built-in **dark** and **light** themes (`:theme dark|light|toggle`).
+- **Command Palette, Dynamic Help & Themes**: Fuzzy command palette (`:` / `Ctrl+P`) over actions and recent issues with `open KEY` from anywhere, `?` help overlay generated from your live keymap, configurable `[keys]` overrides with startup validation warnings, and built-in **dark** (truecolor blue-slate with automatic xterm-256 and ANSI-16 fallback based on `COLORTERM`/`TERM`) and **light** themes (`:theme dark|light|toggle`).
 
 ## Text UI Preview
 
@@ -161,7 +161,7 @@ theme = "dark"                   # dark | light
 "list.r" = "refresh"
 ```
 
-Invalid `[keys]` chords, scopes, or action names (and unknown `[ui].theme` values) are reported as startup validation warnings on stderr, in the startup footer toast, and inside the `?` help modal.
+Invalid `[keys]` chords, scopes, or action names (and unknown `[ui].theme` values) are reported as startup validation warnings on stderr, in the startup footer toast, and inside the `?` help modal. The built-in **dark** theme automatically adapts to your terminal's advertised colour depth: 24-bit truecolor when `COLORTERM` contains `truecolor` or `24bit`, nearest fixed xterm-256 indices when `TERM` contains `256color` (e.g. older macOS Terminal.app), and an ANSI-16 fallback otherwise.
 
 ## Keybindings
 

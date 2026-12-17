@@ -12,7 +12,7 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
+use ratatui::widgets::{Block, BorderType, Borders, Paragraph, Wrap};
 use serde_json::{Map, Value, json};
 
 use crate::app::{
@@ -23,7 +23,9 @@ use crate::app::{
 use crate::config::IssueTemplate;
 use crate::doc::compose::{doc_to_markdown, markdown_to_adf, markdown_to_wiki};
 use crate::domain::{AllowedValue, DeploymentType, FieldMeta, Issue, IssueTypeMeta, User};
-use crate::ui::layout::{fit_to_width, truncate_tail_to_width, truncate_to_width};
+use crate::ui::layout::{
+    clear_modal_area, fit_to_width, truncate_tail_to_width, truncate_to_width,
+};
 use crate::ui::theme::Theme;
 
 /// Special field key used for the optional transition note/comment field.
@@ -2508,7 +2510,7 @@ pub fn render_transition_overlay(
         TransitionStep::Loading | TransitionStep::LoadError(_) => centered_rect(area, 64, 9, 40, 7),
     };
 
-    frame.render_widget(Clear, modal_area);
+    clear_modal_area(frame, modal_area, theme);
 
     let title_left = format!(" Transition Workflow · {} ", overlay.issue_key);
     let title_right = match &overlay.step {
@@ -2729,7 +2731,7 @@ fn render_transition_picker(
                 theme.text.add_modifier(Modifier::BOLD)
             };
 
-            rows.push(Line::from(vec![
+            let line = Line::from(vec![
                 Span::styled(marker, if is_sel { theme.accent } else { theme.muted }),
                 Span::styled(fit_to_width(&tr.name, name_w), name_style),
                 Span::styled(" ──▶ ", theme.muted),
@@ -2746,7 +2748,12 @@ fn render_transition_picker(
                         theme.muted
                     },
                 ),
-            ]));
+            ]);
+            rows.push(if is_sel {
+                line.style(theme.selected_row)
+            } else {
+                line
+            });
         }
     }
     frame.render_widget(Paragraph::new(rows), list_area);
@@ -2965,7 +2972,7 @@ pub fn render_edit_field_overlay(
         EditFieldStep::Loading | EditFieldStep::LoadError(_) => centered_rect(area, 64, 9, 40, 7),
     };
 
-    frame.render_widget(Clear, modal_area);
+    clear_modal_area(frame, modal_area, theme);
 
     let title_left = match overlay.active_field_name() {
         Some(field_name) => format!(" Edit {field_name} · {} ", overlay.issue_key),
@@ -3171,7 +3178,12 @@ fn render_field_picker(
             }
             spans.push(Span::raw(" "));
             spans.push(Span::styled(kind_badge, theme.info));
-            rows.push(Line::from(spans));
+            let line = Line::from(spans);
+            rows.push(if is_sel {
+                line.style(theme.selected_row)
+            } else {
+                line
+            });
         }
     }
     frame.render_widget(Paragraph::new(rows), list_area);
@@ -3391,7 +3403,7 @@ pub fn render_create_issue_overlay(
         CreateIssueStep::ComposeDescription { .. } => unreachable!(),
     };
 
-    frame.render_widget(Clear, modal_area);
+    clear_modal_area(frame, modal_area, theme);
 
     let title_left = match (&overlay.parent_key, &overlay.step) {
         (Some(parent), CreateIssueStep::Form { issue_type, .. }) => {
@@ -3763,7 +3775,12 @@ fn render_create_issue_type_picker(
                         spans.push(Span::raw(" "));
                     }
                     spans.push(Span::styled(badge, theme.success));
-                    rows.push(Line::from(spans));
+                    let line = Line::from(spans);
+                    rows.push(if is_sel {
+                        line.style(theme.selected_row)
+                    } else {
+                        line
+                    });
                 }
                 CreatePickerItem::IssueType(it) => {
                     let badge = if it.subtask { "[sub-task]" } else { "[type]" };
@@ -3784,7 +3801,12 @@ fn render_create_issue_type_picker(
                         badge,
                         if it.subtask { theme.info } else { theme.muted },
                     ));
-                    rows.push(Line::from(spans));
+                    let line = Line::from(spans);
+                    rows.push(if is_sel {
+                        line.style(theme.selected_row)
+                    } else {
+                        line
+                    });
                 }
             }
         }

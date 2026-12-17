@@ -4,11 +4,11 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
+use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 
 use crate::app::{App, HelpOverlay};
 use crate::ui::detail::clamp_scroll;
-use crate::ui::layout::{fit_to_width, truncate_to_width};
+use crate::ui::layout::{clear_modal_area, fit_to_width, truncate_to_width};
 use crate::ui::palette::centered_modal_rect;
 use crate::ui::theme::Theme;
 
@@ -25,7 +25,7 @@ pub fn render_help_overlay(
     }
 
     let modal_area = centered_modal_rect(area, 96, 28, 38, 10);
-    frame.render_widget(Clear, modal_area);
+    clear_modal_area(frame, modal_area, theme);
 
     let inner_w = modal_area.width.saturating_sub(4) as usize;
     let body_h = modal_area.height.saturating_sub(4) as usize;

@@ -1,7 +1,20 @@
 //! Shared layout and Unicode-width-aware text formatting helpers.
 
+use ratatui::Frame;
+use ratatui::layout::Rect;
+use ratatui::widgets::{Block, Clear};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
+
+use crate::ui::theme::Theme;
+
+/// Clears a modal region and paints the active theme's raised modal surface background when present.
+pub fn clear_modal_area(frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
+    frame.render_widget(Clear, area);
+    if theme.has_explicit_bg() {
+        frame.render_widget(Block::default().style(theme.surface), area);
+    }
+}
 
 /// Truncates `text` to fit within `max_cols` terminal cells, appending `…` when clipped.
 ///

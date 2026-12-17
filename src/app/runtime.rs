@@ -43,6 +43,7 @@ use crate::media::{
 };
 use crate::ui;
 use crate::ui::form::FormSubmitError;
+use crate::ui::theme::detect_color_depth;
 
 /// Initializes structured tracing output to a rolling log file in the platform state/cache dir.
 ///
@@ -165,6 +166,10 @@ pub async fn run_tui_with_cache(
     cache: Option<Arc<CacheStore>>,
 ) -> Result<()> {
     install_panic_hook();
+
+    let color_depth = detect_color_depth();
+    tracing::info!(?color_depth, "detected terminal colour depth");
+    app.color_depth = color_depth;
 
     let mut guard = TerminalGuard::enter_raw()?;
 

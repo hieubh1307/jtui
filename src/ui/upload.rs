@@ -4,12 +4,12 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
+use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::UploadAttachmentOverlay;
 use crate::domain::format_bytes;
-use crate::ui::layout::{truncate_tail_to_width, truncate_to_width};
+use crate::ui::layout::{clear_modal_area, truncate_tail_to_width, truncate_to_width};
 use crate::ui::theme::Theme;
 
 /// Renders the centered Upload Attachment modal with path input and live filesystem completion list.
@@ -28,7 +28,7 @@ pub fn render_upload_overlay(
     let modal_h = area.height.saturating_sub(4).clamp(12, 22);
     let modal = centered_rect(area, modal_w, modal_h);
 
-    frame.render_widget(Clear, modal);
+    clear_modal_area(frame, modal, theme);
 
     let title_left = format!(" Upload Attachment · {} ", upload.issue_key);
     let block = Block::default()
@@ -172,7 +172,7 @@ fn render_candidates_list(
         };
         let marker_style = if is_sel { theme.accent } else { theme.muted };
 
-        lines.push(Line::from(vec![
+        let line = Line::from(vec![
             Span::styled(marker, marker_style),
             Span::styled(name_text, name_style),
             Span::styled(
@@ -192,7 +192,12 @@ fn render_candidates_list(
                     theme.text
                 },
             ),
-        ]));
+        ]);
+        lines.push(if is_sel {
+            line.style(theme.selected_row)
+        } else {
+            line
+        });
     }
 
     frame.render_widget(Paragraph::new(lines), area);

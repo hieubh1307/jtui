@@ -4,7 +4,7 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
+use ratatui::widgets::{Block, BorderType, Borders, Paragraph, Wrap};
 use ratatui_textarea::DataCursor;
 use unicode_width::UnicodeWidthStr;
 
@@ -14,7 +14,7 @@ use crate::app::{
 use crate::doc::compose::preview_doc;
 use crate::doc::render::{flatten_blocks, render_doc};
 use crate::ui::detail::clamp_scroll;
-use crate::ui::layout::truncate_to_width;
+use crate::ui::layout::{clear_modal_area, truncate_to_width};
 use crate::ui::theme::Theme;
 
 /// Minimum composer inner width to show the side-by-side `$EDITOR Workflow` helper panel.
@@ -81,7 +81,7 @@ pub fn render_composer_overlay(
         }
     };
 
-    frame.render_widget(Clear, panel_area);
+    clear_modal_area(frame, panel_area, theme);
 
     let title_left = match &composer.target {
         ComposerTarget::Edit { .. } => format!(" Edit Comment · {} ", composer.issue_key),
@@ -143,7 +143,7 @@ pub fn render_confirm_overlay(
     let modal_w = area.width.min(62).max(34.min(area.width));
     let modal_h = area.height.min(9).max(6.min(area.height));
     let modal = centered_rect(area, modal_w, modal_h);
-    frame.render_widget(Clear, modal);
+    clear_modal_area(frame, modal, theme);
 
     let block = Block::default()
         .borders(Borders::ALL)
@@ -253,7 +253,14 @@ fn render_write_body(frame: &mut Frame<'_>, area: Rect, composer: &ComposerOverl
         (padded, None)
     };
 
-    frame.render_widget(&composer.textarea, editor_area);
+    if composer.textarea.is_empty() {
+        let mut placeholder_view = composer.textarea.clone();
+        placeholder_view.set_style(theme.text);
+        placeholder_view.set_placeholder_style(theme.muted);
+        frame.render_widget(&placeholder_view, editor_area);
+    } else {
+        frame.render_widget(&composer.textarea, editor_area);
+    }
 
     if let Some(helper_rect) = helper_area {
         render_editor_workflow_card(frame, helper_rect, composer, theme);
@@ -387,7 +394,7 @@ fn render_mention_popup(
         height: popup_h,
     };
 
-    frame.render_widget(Clear, popup_rect);
+    clear_modal_area(frame, popup_rect, theme);
 
     let block = Block::default()
         .borders(Borders::ALL)
@@ -448,10 +455,12 @@ fn render_mention_popup(
             } else {
                 theme.text
             };
-            lines.push(Line::from(Span::styled(
-                truncate_to_width(&row_text, inner_w),
-                style,
-            )));
+            let line = Line::from(Span::styled(truncate_to_width(&row_text, inner_w), style));
+            lines.push(if selected {
+                line.style(theme.selected_row)
+            } else {
+                line
+            });
         }
     }
 
@@ -591,7 +600,7 @@ fn render_discard_confirm_modal(
     let modal_w = area.width.min(58).max(34.min(area.width));
     let modal_h = area.height.min(7).max(5.min(area.height));
     let modal = centered_rect(area, modal_w, modal_h);
-    frame.render_widget(Clear, modal);
+    clear_modal_area(frame, modal, theme);
 
     let title = if is_description {
         " Discard Description Changes? "

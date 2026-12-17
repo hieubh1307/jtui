@@ -372,7 +372,10 @@ fn render_quote_lines(children: &[BlockNode], width: usize, theme: &Theme) -> Ve
         .map(|line| {
             let mut spans = vec![Span::styled("▎ ", bar_style)];
             spans.extend(line.spans.into_iter().map(|s| {
-                let style = if s.style.fg.is_none() || s.style.fg == Some(Color::Reset) {
+                let is_plain_text = s.style.fg.is_none()
+                    || s.style.fg == Some(Color::Reset)
+                    || s.style.fg == theme.text.fg;
+                let style = if is_plain_text {
                     s.style.add_modifier(Modifier::ITALIC)
                 } else {
                     s.style
@@ -987,6 +990,53 @@ fn line_display_width(line: &Line<'_>) -> usize {
 mod tests {
     use super::*;
     use crate::doc::wiki::parse_wiki;
+    use crate::ui::theme::{ColorDepth, ThemeKind};
+
+    #[test]
+    fn quote_blocks_italicize_plain_text_for_all_theme_depths() {
+        let doc = parse_wiki("bq. Quoted plain text with [~alice] and {{inline_code}}.");
+        for (kind, depth) in [
+            (ThemeKind::Dark, ColorDepth::Rgb),
+            (ThemeKind::Dark, ColorDepth::Indexed256),
+            (ThemeKind::Dark, ColorDepth::Ansi16),
+            (ThemeKind::Light, ColorDepth::Ansi16),
+        ] {
+            let theme = Theme::for_kind_and_depth(kind, depth);
+            let blocks = render_doc(&doc, 80, &theme);
+            let lines = flatten_blocks(&blocks);
+            let spans: Vec<_> = lines.iter().flat_map(|l| l.spans.iter()).collect();
+
+            let plain_span = spans
+                .iter()
+                .find(|s| s.content.contains("Quoted"))
+                .expect("quote plain text span");
+            assert!(
+                plain_span.style.add_modifier.contains(Modifier::ITALIC),
+                "expected plain quote text to be italic for {kind:?}/{depth:?}: {:?}",
+                plain_span.style
+            );
+
+            let mention_span = spans
+                .iter()
+                .find(|s| s.content.contains("@alice"))
+                .expect("quote mention span");
+            assert_eq!(mention_span.style.fg, theme.mention.fg);
+            assert!(
+                !mention_span.style.add_modifier.contains(Modifier::ITALIC),
+                "colored mention inside quote should keep non-italic mention style for {kind:?}/{depth:?}"
+            );
+
+            let code_span = spans
+                .iter()
+                .find(|s| s.content.contains("inline_code"))
+                .expect("quote code span");
+            assert_eq!(code_span.style.fg, theme.code.fg);
+            assert!(
+                !code_span.style.add_modifier.contains(Modifier::ITALIC),
+                "colored code inside quote should keep non-italic code style for {kind:?}/{depth:?}"
+            );
+        }
+    }
 
     #[test]
     fn wrapped_output_never_exceeds_target_width_with_vietnamese_and_emoji() {

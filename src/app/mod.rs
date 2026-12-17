@@ -73,7 +73,7 @@ use crate::ui::detail::inline_media::{
     overview_pane_inner_size,
 };
 use crate::ui::form::{FormKeyOutcome, FormState, FormSubmitError};
-use crate::ui::theme::{Theme, ThemeKind};
+use crate::ui::theme::{ColorDepth, Theme, ThemeKind};
 
 /// Number of rows/lines moved by `PageUp` / `PageDown` (`Ctrl+U` / `Ctrl+D`).
 const PAGE_JUMP_ROWS: usize = 10;
@@ -368,6 +368,11 @@ pub struct App {
     pub keymap: Keymap,
     /// Active UI theme (`Dark` or `Light`), switchable via `config.toml` or `:theme`.
     pub theme_kind: ThemeKind,
+    /// Detected terminal colour depth controlling RGB, xterm-256, or ANSI-16 dark rendering.
+    ///
+    /// Defaults to [`ColorDepth::Rgb`] in [`App::new`] for deterministic tests; initialized at
+    /// runtime from `COLORTERM` / `TERM` via [`crate::ui::theme::detect_color_depth`].
+    pub color_depth: ColorDepth,
     /// Config/keymap validation warnings collected at startup and surfaced to the user.
     pub startup_warnings: Vec<String>,
     /// Loaded configuration.
@@ -494,6 +499,7 @@ impl App {
             board: BoardState::default(),
             keymap,
             theme_kind: theme.kind,
+            color_depth: ColorDepth::Rgb,
             startup_warnings,
             config,
             profile_name,
@@ -534,10 +540,10 @@ impl App {
         }
     }
 
-    /// Returns the active [`Theme`] palette derived from [`Self::theme_kind`].
+    /// Returns the active [`Theme`] palette derived from [`Self::theme_kind`] and [`Self::color_depth`].
     #[must_use]
     pub const fn theme(&self) -> Theme {
-        Theme::for_kind(self.theme_kind)
+        Theme::for_kind_and_depth(self.theme_kind, self.color_depth)
     }
 
     /// Returns `"Cmd+P"` when macOS enhanced `Cmd+P` hints are active, otherwise `"Ctrl+P"`.

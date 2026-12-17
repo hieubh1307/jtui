@@ -16,7 +16,7 @@ pub mod upload;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
+use ratatui::widgets::{Block, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::{App, DetailTab, Overlay, Screen};
@@ -39,6 +39,9 @@ use crate::ui::upload::render_upload_overlay;
 pub fn view(frame: &mut Frame<'_>, app: &App) {
     let theme = app.theme();
     let area = frame.area();
+    if theme.has_explicit_bg() {
+        frame.render_widget(Block::default().style(theme.bg), area);
+    }
     let (banner_area, main_area, footer_area) = if app.offline.is_offline && area.height >= 8 {
         let rows = Layout::vertical([
             Constraint::Length(1),

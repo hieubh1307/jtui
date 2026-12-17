@@ -4,11 +4,13 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
+use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::{PaletteEntryKind, PaletteOverlay};
-use crate::ui::layout::{fit_to_width, truncate_tail_to_width, truncate_to_width};
+use crate::ui::layout::{
+    clear_modal_area, fit_to_width, truncate_tail_to_width, truncate_to_width,
+};
 use crate::ui::theme::Theme;
 
 /// Renders the centered command palette modal overlay above the active screen.
@@ -24,7 +26,7 @@ pub fn render_palette_overlay(
     }
 
     let modal_area = centered_modal_rect(area, 92, 22, 36, 9);
-    frame.render_widget(Clear, modal_area);
+    clear_modal_area(frame, modal_area, theme);
 
     let palette_key = if show_cmd_p_hint { "Cmd+P" } else { "Ctrl+P" };
     let block = Block::default()
@@ -277,7 +279,13 @@ fn render_entries(
             ));
         }
 
-        display_rows.push((Some(pos), Line::from(spans)));
+        let line = Line::from(spans);
+        let line = if is_selected {
+            line.style(theme.selected_row)
+        } else {
+            line
+        };
+        display_rows.push((Some(pos), line));
     }
 
     let total_rows = display_rows.len();

@@ -20,6 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Pressing `m` (or `:mine`) again restores whichever saved filter or custom JQL was active before; switching via `1`–`9`, `:filter`, `J`, or `:jql` leaves the mode cleanly.
   - Configurable via `[keys]` under the `toggle_mine` action name, shown in `?` help, the command palette, and the List footer hints.
   - Appended a fourth default saved filter `"All my issues"` (same JQL) to `default_filters` for newly generated configurations while keeping filters `1`–`3` in their existing order.
+- **Refined dark theme with automatic colour-depth adaptation**:
+  - Replaced raw ANSI dark theme colours with a calm blue-slate truecolor palette (`#1a1b26` canvas, `#24283b` raised modal surface, `#2b3352` selected row, `#c8d3f5` text, `#969fc7` muted, `#a9b4dd` table header, `#3b4261` border, `#7aa2f7` accent, plus distinct WCAG AA-verified colours for To Do / In Progress / Review / Done, issue types, priorities, panels, status pills, code, links, mentions, and badges).
+  - Added pure, injectable terminal colour-depth detection (`COLORTERM` `truecolor`/`24bit` → RGB; `TERM` containing `256color` → nearest fixed xterm-256 palette index in `16..=255`; otherwise ANSI-16) so RGB escape sequences are never emitted to 256-colour or 16-colour terminals.
+  - Fixed the dark-theme legibility bug where `muted` text disappeared against the `selected_row` highlight across RGB, xterm-256, and ANSI-16 modes while keeping semantic status, priority, and issue-type colours intact on selected rows.
+  - Painted full-frame dark backgrounds and raised modal surfaces in RGB/256 modes (leaving ANSI-16 dark and Light themes on the terminal's own background), kept live `:theme dark|light|toggle` switching free of leftover colours, and preserved blockquote italic rendering when `theme.text` uses explicit RGB/256 foregrounds.
 
 ## [0.1.0] - 2026-12-17
 

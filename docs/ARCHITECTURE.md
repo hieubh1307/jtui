@@ -49,6 +49,10 @@ crossterm EventStream ──Event──▶ update(&mut App, Msg) ──Vec<Effec
   - Enters raw mode (`TerminalGuard::enter_raw`) *before* probing image or keyboard capabilities so `crossterm` snapshots the original shell termios before any startup stdio query runs.
   - Probes Kitty keyboard protocol support (`CSI ? u` + `CSI c`) using a bounded 200 ms poll loop (`KEYBOARD_ENHANCEMENT_QUERY_TIMEOUT`, `detect_keyboard_enhancement_with`) that drains the full Primary Device Attributes reply (never leaking partial replies into `EventStream` and avoiding crossterm's ~2 s stall on silent terminals). When supported, pushes *only* `KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES` on the alternate screen and pops it on every exit path and around `$EDITOR` suspend.
   - Wraps `CrosstermBackend` in `ResilientBackend::fullscreen`, initializing `TerminalOptions { viewport: Viewport::Fullscreen }`. `get_cursor_position()` returns `Position::ORIGIN` without emitting `CSI 6n`, and `size()`/`window_size()` fall back to `80x24` with a warning log if terminal queries fail or report `0x0`.
+- **Theme & colour-depth adaptation (`src/ui/theme.rs`, `src/ui/mod.rs`, `src/ui/layout.rs`)**:
+  - `detect_color_depth` / `detect_color_depth_from_env` selects `ColorDepth::Rgb` when `COLORTERM` advertises `truecolor`/`24bit`, `ColorDepth::Indexed256` when `TERM` contains `256color` (mapping every dark palette colour to its nearest fixed xterm-256 index in `16..=255`), and `ColorDepth::Ansi16` otherwise — never emitting RGB sequences to terminals that did not advertise truecolor.
+  - The dark theme uses a calm blue-slate truecolor palette (`#1a1b26` canvas, `#24283b` raised modal surface, `#2b3352` selected row, `#c8d3f5` primary text, `#969fc7` muted text, `#7aa2f7` accent, distinct semantic hues for To Do / In Progress / Review / Done and priorities/types/panels) meeting WCAG AA/AAA contrast ratios.
+  - On `Rgb` and `Indexed256`, `ui::view` paints the full frame with `theme.bg` and modals clear via `clear_modal_area` onto `theme.surface`, avoiding patches of the terminal's own background; `Ansi16` dark (with `Gray` muted text on `DarkGray` selected rows) and `Light` keep the terminal's own background (`Color::Reset`) so live `:theme dark|light|toggle` switches cleanly in both directions without leftover colours.
 - **Logging**: Structured daily rolling logs (`jtui.log`) are written exclusively to the platform state/cache directory (`default_log_dir()`), never to stdout/stderr.
 
 ---
@@ -145,8 +149,8 @@ src/
 │  └─ upload.rs                  # UploadAttachmentOverlay state and live filesystem Tab path completion
 └─ ui/
    ├─ mod.rs                     # Top-level pure ui::view() dispatcher (offline banner, active screen, overlay, footer)
-   ├─ theme.rs                   # Centralised Dark & Light Theme tokens (status pills, panels, rich text, chrome)
-   ├─ layout.rs                  # Grapheme/unicode-width-safe truncation, wrapping, and modal rect helpers
+   ├─ theme.rs                   # Dark (RGB/xterm-256/ANSI-16) & Light Theme tokens, ColorDepth detection, xterm-256 mapper
+   ├─ layout.rs                  # Grapheme/unicode-width-safe truncation, wrapping, and modal clear/surface helpers
    ├─ footer.rs                  # Footer status bar, keymap hints, active mode badges, and auto-expiring toasts
    ├─ list.rs                    # Issue list screen (breadcrumbs, filter pills, JQL bar, fuzzy input, responsive table)
    ├─ preview.rs                 # Responsive List | Preview split pane rendered when width >= preview_min_width

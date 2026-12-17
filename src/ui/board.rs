@@ -4,14 +4,16 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
+use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::{App, BoardPickerOverlay, BoardPickerStep, Overlay};
 use crate::domain::{BoardColumn, Issue, StatusCategory, format_relative_time};
 use crate::ui::detail::issue_type_glyph;
-use crate::ui::layout::{fit_to_width, truncate_tail_to_width, truncate_to_width};
+use crate::ui::layout::{
+    clear_modal_area, fit_to_width, truncate_tail_to_width, truncate_to_width,
+};
 use crate::ui::palette::centered_modal_rect;
 use crate::ui::theme::Theme;
 
@@ -570,10 +572,13 @@ fn render_board_card(
     } else {
         theme.border
     };
-    let block = Block::default()
+    let mut block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(border_style);
+    if is_selected && theme.has_explicit_bg() {
+        block = block.style(theme.surface);
+    }
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -897,7 +902,7 @@ pub fn render_board_picker_overlay(
     }
 
     let modal_area = centered_modal_rect(area, 76, 20, 36, 10);
-    frame.render_widget(Clear, modal_area);
+    clear_modal_area(frame, modal_area, theme);
 
     let block = Block::default()
         .borders(Borders::ALL)
@@ -1020,14 +1025,19 @@ pub fn render_board_picker_overlay(
                     } else {
                         theme.text
                     };
-                    rows.push(Line::from(vec![
+                    let line = Line::from(vec![
                         Span::styled(marker, if is_sel { theme.accent } else { theme.muted }),
                         Span::styled(id_col, if is_sel { row_style } else { theme.muted }),
                         Span::styled(" ", row_style),
                         Span::styled(name_text, row_style),
                         Span::styled("  ", row_style),
                         Span::styled(right_meta, if is_sel { row_style } else { theme.info }),
-                    ]));
+                    ]);
+                    rows.push(if is_sel {
+                        line.style(theme.selected_row)
+                    } else {
+                        line
+                    });
                 }
                 frame.render_widget(Paragraph::new(rows), chunks[2]);
             }
