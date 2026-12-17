@@ -86,6 +86,12 @@ pub struct Theme {
     pub date: Style,
     /// Selected multi-select pill / chip style.
     pub chip: Style,
+    /// Full-width offline banner style shown when network requests fail.
+    pub offline_banner: Style,
+    /// Highlight style for issues, timestamps, and status transitions changed since last seen.
+    pub changed: Style,
+    /// Compact `NEW` pill badge style for unread comments since last open.
+    pub new_badge: Style,
 }
 
 impl Default for Theme {
@@ -146,6 +152,15 @@ impl Theme {
                 .fg(Color::Black)
                 .bg(Color::Cyan)
                 .add_modifier(Modifier::BOLD),
+            offline_banner: Style::new()
+                .fg(Color::Black)
+                .bg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+            changed: Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
+            new_badge: Style::new()
+                .fg(Color::Black)
+                .bg(Color::Green)
+                .add_modifier(Modifier::BOLD),
         }
     }
 
@@ -184,6 +199,15 @@ impl Theme {
             chip: Style::new()
                 .fg(Color::White)
                 .bg(Color::Blue)
+                .add_modifier(Modifier::BOLD),
+            offline_banner: Style::new()
+                .fg(Color::Black)
+                .bg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+            changed: Style::new().fg(Color::Magenta).add_modifier(Modifier::BOLD),
+            new_badge: Style::new()
+                .fg(Color::White)
+                .bg(Color::Green)
                 .add_modifier(Modifier::BOLD),
         }
     }

@@ -119,6 +119,7 @@ fn render_description_pane(
 
     let mut content = match &detail.issue {
         Some(issue) => {
+            let highlight = detail.change_highlight();
             let mut scrollable = build_scrollable_overview(
                 issue,
                 detail.effective_comments(),
@@ -127,6 +128,7 @@ fn render_description_pane(
                 &app.media,
                 theme,
                 3,
+                Some(&highlight),
             );
             if detail.loading && !detail.full_loaded {
                 scrollable.lines.push(Line::raw(""));

@@ -76,8 +76,13 @@ fn render_header(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) {
     ];
 
     if app.list.loading {
+        let label = if app.list.from_cache && !app.list.issues.is_empty() {
+            "refreshing…"
+        } else {
+            "loading…"
+        };
         left_spans.push(Span::styled(
-            format!("  [{} loading…]", app.spinner_frame()),
+            format!("  [{} {label}]", app.spinner_frame()),
             theme.info,
         ));
     } else if app.list.loading_more {
@@ -263,7 +268,17 @@ fn render_issue_table(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Them
         None if !app.list.issues.is_empty() => format!(" ({})", app.list.issues.len()),
         None => String::new(),
     };
-    let left_title = format!(" Issues · {filter_name}{total_suffix} ");
+    let updated_count = app
+        .list
+        .visible_issues()
+        .filter(|issue| app.is_issue_changed(issue))
+        .count();
+    let updated_suffix = if updated_count > 0 {
+        format!(" · ● {updated_count} updated")
+    } else {
+        String::new()
+    };
+    let left_title = format!(" Issues · {filter_name}{total_suffix}{updated_suffix} ");
     let right_title = " Enter open · : commands ";
 
     let block = Block::default()
@@ -414,9 +429,11 @@ fn render_issue_table(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Them
         let issue_idx = *app.list.filtered_indices.get(vis_idx)?;
         let issue = app.list.issues.get(issue_idx)?;
         let selected = vis_idx == app.list.selected;
+        let changed = app.is_issue_changed(issue);
         Some(build_issue_row(
             issue,
             selected,
+            changed,
             cols,
             app.now_unix_secs,
             theme,
@@ -442,11 +459,20 @@ struct TableColumns {
 fn build_issue_row<'a>(
     issue: &'a Issue,
     selected: bool,
+    changed: bool,
     cols: TableColumns,
     now_unix_secs: i64,
     theme: &Theme,
 ) -> Row<'a> {
-    let marker = if selected { " ▶" } else { "  " };
+    let marker_cell = match (selected, changed) {
+        (true, true) => Cell::from(Line::from(vec![
+            Span::styled("●", theme.changed),
+            Span::styled("▶", theme.accent),
+        ])),
+        (true, false) => Cell::from(Span::styled(" ▶", theme.accent)),
+        (false, true) => Cell::from(Span::styled(" ●", theme.changed)),
+        (false, false) => Cell::from("  "),
+    };
     let type_glyph = issue_type_glyph(&issue.issue_type);
     let type_label = fit_to_width(&format!("{type_glyph} {}", issue.issue_type), 8);
     let status_label = fit_to_width(&issue.status, 18);
@@ -455,7 +481,7 @@ fn build_issue_row<'a>(
     let updated_label = format_relative_time(issue.updated.as_deref(), now_unix_secs);
 
     let mut cells = vec![
-        Cell::from(Span::styled(marker, theme.accent)),
+        marker_cell,
         Cell::from(Span::styled(
             fit_to_width(&issue.key, 11),
             if selected {
@@ -501,7 +527,7 @@ fn build_issue_row<'a>(
 
     cells.push(Cell::from(Span::styled(
         format!("{updated_label:>5}"),
-        theme.muted,
+        if changed { theme.changed } else { theme.muted },
     )));
 
     let row = Row::new(cells).height(1);
@@ -522,6 +548,10 @@ fn render_selected_meta(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Th
     }
 
     if let Some(issue) = app.list.selected_issue() {
+        let diff = app.issue_change_highlight(issue);
+        if let Some(summary) = diff.summary_label(&issue.status) {
+            parts.push(format!("● {summary}"));
+        }
         if let Some(epic_key) = &issue.epic_key {
             let epic_part = match &issue.epic_summary {
                 Some(sum) => format!("Epic: {epic_key} · {sum}"),

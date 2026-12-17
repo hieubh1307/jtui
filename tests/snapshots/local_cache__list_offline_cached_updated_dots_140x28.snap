@@ -1,0 +1,32 @@
+---
+source: tests/local_cache.rs
+expression: offline_list_rendered
+---
+ ⚠ OFFLINE · Showing cached data (last sync 15m ago) · error sending request (connection refused)                                   r retry
+  JIRA   ▸ PROJ ▸ Issues ▸ My issues                                                              :cmd  Ctrl+P palette  │  @minh  │  ? help
+  ● 1 My issues (3)    2 Current sprint (1)
+  JQL: assignee = currentUser() ORDER BY updated DESC                                                      Press 1-2 switch filter · J edit
+╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ / Quick fuzzy filter: press / to filter loaded issues…                                                      3/3 in My issues · Esc clear │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ Issues · My issues (3/3) · ● 1 updated ───────────────────────────────────────────────────────────────────────── Enter open · : commands ╮
+│   KEY         TYPE     STATUS             PRI     SUMMARY                                                ASSIGNEE   MEDIA        UPDATED │
+│                                                                                                                                          │
+│●▶ PROJ-1042   ● Bug    In Review          ▲ High  Sửa lỗi hiển thị danh sách khi tên dài có dấu          @minh      img:1 cmt:3     8m   │
+│   PROJ-1048   ■ Story  In Progress        ═ Med   Add multi-currency rounding for VNĐ & USD              @lan             cmt:1     1h   │
+│   PROJ-1045   ◆ Task   To Do              ▼ Low   Cập nhật bộ lọc tìm kiếm theo ngày nhận phòng          @minh                      2h   │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│  Row 1 of 3  │  ● Status: In Progress → In Review · +1 new comment  │  Epic: PROJ-980 · UX Polish Q4  │  Components: frontend  │  Press …│
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ j/k navigate  Enter open detail  1-2 filters  / fuzzy  t transition  c comment  J JQL  r refresh  : palette  q quit      [PAGE: LIST]  1/3

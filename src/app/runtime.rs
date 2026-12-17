@@ -25,6 +25,7 @@ use crate::app::composer::{resolve_editor_command, split_editor_command};
 use crate::app::media_state::{EncodeTarget, EncodedImage, ImageLoadState, MediaState};
 use crate::app::{App, Effect, Msg, Toast, ToastLevel, update};
 use crate::backend::{BackendError, DEFAULT_LIST_FIELDS, JiraBackend};
+use crate::cache::CacheStore;
 use crate::config::default_log_dir;
 use crate::domain::Attachment;
 use crate::media::{
@@ -93,7 +94,16 @@ impl Drop for TerminalGuard {
 }
 
 /// Runs the interactive TEA event loop until the user quits or a termination signal arrives.
-pub async fn run_tui(mut app: App, backend: Arc<dyn JiraBackend>) -> Result<()> {
+pub async fn run_tui(app: App, backend: Arc<dyn JiraBackend>) -> Result<()> {
+    run_tui_with_cache(app, backend, None).await
+}
+
+/// Runs the interactive TEA event loop with an optional per-profile SQLite [`CacheStore`].
+pub async fn run_tui_with_cache(
+    mut app: App,
+    backend: Arc<dyn JiraBackend>,
+    cache: Option<Arc<CacheStore>>,
+) -> Result<()> {
     install_panic_hook();
 
     // Query terminal image graphics capabilities before entering the alternate screen (PLAN §6).
@@ -141,6 +151,7 @@ pub async fn run_tui(mut app: App, backend: Arc<dyn JiraBackend>) -> Result<()> 
         &app.media,
         &backend,
         &disk_cache,
+        &cache,
         &user_search_seqs,
         &tx,
     );
@@ -167,6 +178,7 @@ pub async fn run_tui(mut app: App, backend: Arc<dyn JiraBackend>) -> Result<()> 
                             &app.media,
                             &backend,
                             &disk_cache,
+                            &cache,
                             &user_search_seqs,
                             &tx,
                         );
@@ -181,6 +193,7 @@ pub async fn run_tui(mut app: App, backend: Arc<dyn JiraBackend>) -> Result<()> 
                             &app.media,
                             &backend,
                             &disk_cache,
+                            &cache,
                             &user_search_seqs,
                             &tx,
                         );
@@ -203,6 +216,7 @@ pub async fn run_tui(mut app: App, backend: Arc<dyn JiraBackend>) -> Result<()> 
                     &app.media,
                     &backend,
                     &disk_cache,
+                    &cache,
                     &user_search_seqs,
                     &tx,
                 );
@@ -259,6 +273,7 @@ pub async fn run_tui(mut app: App, backend: Arc<dyn JiraBackend>) -> Result<()> 
                 &app.media,
                 &backend,
                 &disk_cache,
+                &cache,
                 &user_search_seqs,
                 &tx,
             );
@@ -297,12 +312,14 @@ fn spawn_effects(
     media: &MediaState,
     backend: &Arc<dyn JiraBackend>,
     disk_cache: &Arc<DiskCache>,
+    sqlite_cache: &Option<Arc<CacheStore>>,
     user_search_seqs: &Arc<Mutex<HashMap<String, u64>>>,
     tx: &mpsc::UnboundedSender<Msg>,
 ) {
     for effect in effects {
         let backend = Arc::clone(backend);
         let disk_cache = Arc::clone(disk_cache);
+        let sqlite_cache = sqlite_cache.clone();
         let user_search_seqs = Arc::clone(user_search_seqs);
         let tx = tx.clone();
 
@@ -332,6 +349,16 @@ fn spawn_effects(
             match effect {
                 Effect::FetchMyself => {
                     let result = backend.myself().await.map_err(|e| e.to_string());
+                    if let (Ok(user), Some(store)) = (&result, sqlite_cache) {
+                        let user_clone = user.clone();
+                        let now = current_unix_secs();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            if let Err(err) = store.save_current_user(&user_clone, now) {
+                                tracing::warn!(error = %err, "failed to cache current_user");
+                            }
+                        })
+                        .await;
+                    }
                     let _ = tx.send(Msg::MyselfLoaded(result));
                 }
                 Effect::Search {
@@ -344,6 +371,27 @@ fn spawn_effects(
                         .search(&jql, DEFAULT_LIST_FIELDS, cursor.as_ref())
                         .await
                         .map_err(|e| e.to_string());
+                    if let (Ok(page), Some(store)) = (&result, sqlite_cache) {
+                        let jql_clone = jql.clone();
+                        let issues = page.issues.clone();
+                        let total = page.total;
+                        let is_last = page.is_last;
+                        let now = current_unix_secs();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            let res = if append {
+                                store
+                                    .append_search_results(&jql_clone, &issues, total, is_last, now)
+                            } else {
+                                store.save_search_results(
+                                    None, &jql_clone, &issues, total, is_last, now,
+                                )
+                            };
+                            if let Err(err) = res {
+                                tracing::warn!(error = %err, "failed to cache search results");
+                            }
+                        })
+                        .await;
+                    }
                     let _ = tx.send(Msg::SearchLoaded {
                         seq,
                         append,
@@ -352,6 +400,16 @@ fn spawn_effects(
                 }
                 Effect::FetchIssue { seq, key } => {
                     let result = backend.issue(&key).await.map_err(|e| e.to_string());
+                    if let (Ok(issue), Some(store)) = (&result, sqlite_cache) {
+                        let issue_clone = issue.clone();
+                        let now = current_unix_secs();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            if let Err(err) = store.upsert_issue_full(&issue_clone, now) {
+                                tracing::warn!(error = %err, key = %issue_clone.key, "failed to cache issue");
+                            }
+                        })
+                        .await;
+                    }
                     let _ = tx.send(Msg::IssueLoaded { seq, key, result });
                 }
                 Effect::FetchComments {
@@ -364,6 +422,23 @@ fn spawn_effects(
                         .comments(&key, cursor.as_ref())
                         .await
                         .map_err(|e| e.to_string());
+                    if let (Ok(page), Some(store)) = (&result, sqlite_cache) {
+                        let key_clone = key.clone();
+                        let comments = page.comments.clone();
+                        let total = page.total;
+                        let now = current_unix_secs();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            let res = if append {
+                                store.append_comments(&key_clone, &comments, total, now)
+                            } else {
+                                store.save_comments(&key_clone, &comments, total, now)
+                            };
+                            if let Err(err) = res {
+                                tracing::warn!(error = %err, key = %key_clone, "failed to cache comments");
+                            }
+                        })
+                        .await;
+                    }
                     let _ = tx.send(Msg::CommentsLoaded {
                         seq,
                         key,
@@ -373,6 +448,16 @@ fn spawn_effects(
                 }
                 Effect::FetchPreview { key } => {
                     let result = backend.issue(&key).await.map_err(|e| e.to_string());
+                    if let (Ok(issue), Some(store)) = (&result, sqlite_cache) {
+                        let issue_clone = issue.clone();
+                        let now = current_unix_secs();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            if let Err(err) = store.upsert_issue_full(&issue_clone, now) {
+                                tracing::warn!(error = %err, key = %issue_clone.key, "failed to cache preview issue");
+                            }
+                        })
+                        .await;
+                    }
                     let _ = tx.send(Msg::PreviewLoaded { key, result });
                 }
                 Effect::LoadAttachmentImage { attachment } => {
@@ -717,9 +802,30 @@ fn spawn_effects(
                         result,
                     });
                 }
+                Effect::PersistLastSeen(record) => {
+                    if let Some(store) = sqlite_cache {
+                        let _ = tokio::task::spawn_blocking(move || {
+                            if let Err(err) = store.upsert_last_seen(&record) {
+                                tracing::warn!(
+                                    error = %err,
+                                    key = %record.issue_key,
+                                    "failed to persist last_seen record"
+                                );
+                            }
+                        })
+                        .await;
+                    }
+                }
             }
         });
     }
+}
+
+fn current_unix_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 fn split_editor_effects(effects: Vec<Effect>) -> (Option<(u64, String, String)>, Vec<Effect>) {

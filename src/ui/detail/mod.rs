@@ -15,6 +15,7 @@ use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::{App, DetailState, DetailTab, Overlay};
+use crate::cache::DetailChangeHighlight;
 use crate::domain::{Issue, format_relative_time};
 use crate::ui::layout::truncate_to_width;
 use crate::ui::theme::Theme;
@@ -129,8 +130,13 @@ fn render_breadcrumb(
     }
 
     if detail.loading {
+        let label = if detail.from_cache && detail.issue.is_some() {
+            "refreshing…"
+        } else {
+            "loading…"
+        };
         left_spans.push(Span::styled(
-            format!("  [{} loading…]", app.spinner_frame()),
+            format!("  [{} {label}]", app.spinner_frame()),
             theme.info,
         ));
     }
@@ -159,12 +165,19 @@ fn render_breadcrumb(
 }
 
 fn render_tab_strip(frame: &mut Frame<'_>, area: Rect, detail: &DetailState, theme: &Theme) {
+    let highlight = detail.change_highlight();
+    let comments_label = if highlight.new_comment_count > 0 {
+        format!(
+            "2 Comments ({} · +{} new)",
+            detail.effective_comment_count(),
+            highlight.new_comment_count
+        )
+    } else {
+        format!("2 Comments ({})", detail.effective_comment_count())
+    };
     let tabs = [
         (DetailTab::Overview, "1 Overview".to_string()),
-        (
-            DetailTab::Comments,
-            format!("2 Comments ({})", detail.effective_comment_count()),
-        ),
+        (DetailTab::Comments, comments_label),
         (
             DetailTab::Attachments,
             format!("3 Attachments ({})", detail.attachment_count()),
@@ -180,6 +193,9 @@ fn render_tab_strip(frame: &mut Frame<'_>, area: Rect, detail: &DetailState, the
         if *tab == detail.tab {
             spans.push(Span::styled("● ", theme.accent));
             spans.push(Span::styled(label.as_str(), theme.accent));
+        } else if *tab == DetailTab::Comments && highlight.new_comment_count > 0 {
+            spans.push(Span::styled("● ", theme.changed));
+            spans.push(Span::styled(label.as_str(), theme.changed));
         } else {
             spans.push(Span::styled(label.as_str(), theme.muted));
         }
@@ -257,23 +273,33 @@ fn render_header_card(
     };
 
     let width = inner.width as usize;
-    let lines = build_header_card_lines(issue, width, app.now_unix_secs, theme);
+    let highlight = detail.change_highlight();
+    let lines = build_header_card_lines(issue, &highlight, width, app.now_unix_secs, theme);
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
 fn build_header_card_lines(
     issue: &Issue,
+    highlight: &DetailChangeHighlight,
     width: usize,
     now_unix_secs: i64,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
-    // Line 1: `● PROJ-1042  Summary ...` + right-aligned Status badge.
+    // Line 1: `● PROJ-1042  Summary ...` + optional `● PrevStatus → ` + right-aligned Status badge.
     let glyph = issue_type_glyph(&issue.issue_type);
     let status_text = format!(" {} ", issue.status);
+    let prev_status_prefix = highlight
+        .previous_status
+        .as_deref()
+        .map(|prev| format!("● {prev} → "));
+    let prev_w = prev_status_prefix
+        .as_deref()
+        .map_or(0, UnicodeWidthStr::width);
     let status_w = UnicodeWidthStr::width(status_text.as_str());
+    let right_badge_w = prev_w + status_w;
     let prefix = format!(" {glyph} {}  ", issue.key);
     let prefix_w = UnicodeWidthStr::width(prefix.as_str());
-    let max_summary = width.saturating_sub(prefix_w + status_w + 2);
+    let max_summary = width.saturating_sub(prefix_w + right_badge_w + 2);
     let summary = truncate_to_width(&issue.summary, max_summary);
     let summary_w = UnicodeWidthStr::width(summary.as_str());
 
@@ -286,7 +312,16 @@ fn build_header_card_lines(
         Span::styled(summary, theme.text.add_modifier(Modifier::BOLD)),
     ];
     let used1 = prefix_w + summary_w;
-    if used1 + status_w < width {
+    if used1 + right_badge_w < width {
+        line1.push(Span::raw(" ".repeat(width - used1 - right_badge_w)));
+        if let Some(prev_prefix) = prev_status_prefix {
+            line1.push(Span::styled(prev_prefix, theme.changed));
+        }
+        line1.push(Span::styled(
+            status_text,
+            theme.status_badge(issue.status_category),
+        ));
+    } else if used1 + status_w < width {
         line1.push(Span::raw(" ".repeat(width - used1 - status_w)));
         line1.push(Span::styled(
             status_text,
@@ -318,7 +353,7 @@ fn build_header_card_lines(
     }
     let meta2 = truncate_to_width(&format!(" {}", meta2_parts.join("    ")), width);
 
-    // Line 3: Components, Epic/Parent, Updated, Labels.
+    // Line 3: Components, Epic/Parent, Updated, Labels, plus non-redundant change note.
     let mut meta3_parts = Vec::new();
     if !issue.components.is_empty() {
         meta3_parts.push(format!("Components: {}", issue.components.join(", ")));
@@ -335,12 +370,45 @@ fn build_header_card_lines(
     if !issue.labels.is_empty() {
         meta3_parts.push(format!("Labels: {}", issue.labels.join(", ")));
     }
-    let meta3 = truncate_to_width(&format!(" {}", meta3_parts.join("   │   ")), width);
+    let extra_change = if highlight.new_comment_count > 0 {
+        let noun = if highlight.new_comment_count == 1 {
+            "comment"
+        } else {
+            "comments"
+        };
+        Some(format!("● +{} new {noun}", highlight.new_comment_count))
+    } else if highlight.updated_changed && highlight.previous_status.is_none() {
+        Some("● Updated since last seen".to_string())
+    } else {
+        None
+    };
+
+    let meta3_line = if let Some(change_note) = extra_change {
+        let base = format!(" {}", meta3_parts.join("   │   "));
+        let sep = "   │   ";
+        let note_w = UnicodeWidthStr::width(sep) + UnicodeWidthStr::width(change_note.as_str());
+        if width > note_w + 10 {
+            let base_trunc = truncate_to_width(&base, width - note_w);
+            Line::from(vec![
+                Span::styled(base_trunc, theme.muted),
+                Span::styled(sep, theme.muted),
+                Span::styled(change_note, theme.changed),
+            ])
+        } else {
+            Line::from(Span::styled(
+                truncate_to_width(&format!("{base}{sep}{change_note}"), width),
+                theme.changed,
+            ))
+        }
+    } else {
+        let meta3 = truncate_to_width(&format!(" {}", meta3_parts.join("   │   ")), width);
+        Line::from(Span::styled(meta3, theme.muted))
+    };
 
     vec![
         Line::from(line1),
         Line::from(Span::styled(meta2, theme.text)),
-        Line::from(Span::styled(meta3, theme.muted)),
+        meta3_line,
     ]
 }
 

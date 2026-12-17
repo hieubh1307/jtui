@@ -1,5 +1,6 @@
 //! State model and helpers for stacked issue detail screens.
 
+use crate::cache::{DetailChangeHighlight, LastSeenRecord, detect_detail_changes};
 use crate::domain::{Comment, Issue, IssueStub, PageCursor};
 
 /// Active tab inside a [`DetailState`] screen.
@@ -94,10 +95,14 @@ pub struct DetailState {
     pub issue: Option<Issue>,
     /// True once a full `backend.issue(key)` response has been applied.
     pub full_loaded: bool,
+    /// True when currently displaying disk-cached issue data awaiting a background network refresh.
+    pub from_cache: bool,
     /// True while `backend.issue(key)` is in flight.
     pub loading: bool,
     /// Last issue fetch error message, if any.
     pub error: Option<String>,
+    /// Baseline `last_seen` snapshot captured before opening this detail screen (for diff highlights).
+    pub previous_seen: Option<LastSeenRecord>,
     /// Loaded comments for the Comments tab.
     pub comments: Vec<Comment>,
     /// Optional total comment count reported by Jira.
@@ -124,18 +129,48 @@ impl DetailState {
     /// Creates a new detail screen state, optionally seeded with cached or list-summary data.
     #[must_use]
     pub fn new(key: String, seed: Option<Issue>, full_loaded: bool, seq: u64) -> Self {
-        let comments = seed
-            .as_ref()
-            .map(|i| i.comments.clone())
-            .unwrap_or_default();
-        let comments_total = seed.as_ref().map(|i| i.comment_count as u32);
+        Self::new_with_cache(key, seed, full_loaded, false, None, None, seq)
+    }
+
+    /// Creates a new detail screen state with explicit cache-refresh and `previous_seen` baseline.
+    #[must_use]
+    pub fn new_with_cache(
+        key: String,
+        seed: Option<Issue>,
+        full_loaded: bool,
+        from_cache: bool,
+        cached_comments: Option<(Vec<Comment>, Option<u32>)>,
+        previous_seen: Option<LastSeenRecord>,
+        seq: u64,
+    ) -> Self {
+        let (comments, comments_total) = match cached_comments {
+            Some((c, total)) if !c.is_empty() => {
+                let seed_total = seed.as_ref().map(|i| i.comment_count as u32);
+                let best_total = total
+                    .into_iter()
+                    .chain(seed_total)
+                    .chain(std::iter::once(c.len() as u32))
+                    .max();
+                (c, best_total)
+            }
+            _ => {
+                let c = seed
+                    .as_ref()
+                    .map(|i| i.comments.clone())
+                    .unwrap_or_default();
+                let total = seed.as_ref().map(|i| i.comment_count as u32);
+                (c, total)
+            }
+        };
         Self {
             key,
             tab: DetailTab::Overview,
             issue: seed,
             full_loaded,
-            loading: !full_loaded,
+            from_cache,
+            loading: !full_loaded || from_cache,
             error: None,
+            previous_seen,
             comments,
             comments_total,
             comments_next: None,
@@ -149,13 +184,27 @@ impl DetailState {
         }
     }
 
+    /// Computes change highlights (changed status and new comments) relative to `previous_seen`.
+    #[must_use]
+    pub fn change_highlight(&self) -> DetailChangeHighlight {
+        match &self.issue {
+            Some(issue) => detect_detail_changes(
+                issue,
+                self.effective_comments(),
+                self.previous_seen.as_ref(),
+            ),
+            None => DetailChangeHighlight::default(),
+        }
+    }
+
     /// Applies a freshly loaded full [`Issue`] payload to this detail screen.
     pub fn apply_loaded_issue(&mut self, issue: Issue) {
         self.loading = false;
         self.full_loaded = true;
+        self.from_cache = false;
         self.error = None;
         self.comments_error = None;
-        if !issue.comments.is_empty() || self.comments.is_empty() {
+        if !issue.comments.is_empty() || self.comments.is_empty() || issue.comment_count == 0 {
             self.comments = issue.comments.clone();
         }
         let total = issue.comment_count.max(self.comments.len()) as u32;

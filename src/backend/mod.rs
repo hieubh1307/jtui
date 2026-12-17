@@ -138,6 +138,18 @@ pub enum BackendError {
     },
 }
 
+impl BackendError {
+    /// Returns `true` when this error represents a transport/connectivity outage (offline mode).
+    #[must_use]
+    pub fn is_network_error(&self) -> bool {
+        matches!(self, Self::Http(_))
+            || matches!(
+                self,
+                Self::HttpStatus { status, .. } if (502..=504).contains(status)
+            )
+    }
+}
+
 /// Backend abstraction implemented by Jira Cloud (REST v3) and Jira Data Center / Server (REST v2).
 #[async_trait]
 pub trait JiraBackend: Send + Sync {
@@ -313,26 +325,65 @@ pub async fn connect_profile(
     connect_with_http_config(http_cfg, profile.deployment).await
 }
 
+/// Builds a [`JiraBackend`] for a profile with offline fallback to a cached [`DeploymentType`].
+///
+/// Returns `(backend, offline_reason)`. When `profile.deployment == DeploymentMode::Auto` and
+/// `/rest/api/2/serverInfo` fails due to a network error while `cached_deployment` is available,
+/// falls back to the cached deployment and returns `Some(reason)` so the UI can enter offline mode.
+pub async fn connect_profile_with_cache(
+    profile: &ProfileConfig,
+    token: SecretString,
+    cached_deployment: Option<DeploymentType>,
+) -> Result<(Arc<dyn JiraBackend>, Option<String>), BackendError> {
+    let auth = AuthScheme::from_profile(profile, token)?;
+    let http_cfg = HttpClientConfig::new(profile.base_url.clone(), auth);
+    connect_with_http_config_and_cache(http_cfg, profile.deployment, cached_deployment).await
+}
+
 /// Builds and connects a [`JiraBackend`] from an explicit [`HttpClientConfig`] and [`DeploymentMode`].
 pub async fn connect_with_http_config(
     http_cfg: HttpClientConfig,
     deployment_mode: DeploymentMode,
 ) -> Result<Arc<dyn JiraBackend>, BackendError> {
+    let (backend, _) = connect_with_http_config_and_cache(http_cfg, deployment_mode, None).await?;
+    Ok(backend)
+}
+
+/// Builds a [`JiraBackend`] from an explicit [`HttpClientConfig`], falling back to
+/// `cached_deployment` when auto-detection fails due to a network error.
+pub async fn connect_with_http_config_and_cache(
+    http_cfg: HttpClientConfig,
+    deployment_mode: DeploymentMode,
+    cached_deployment: Option<DeploymentType>,
+) -> Result<(Arc<dyn JiraBackend>, Option<String>), BackendError> {
     let http = HttpClient::new(http_cfg)?;
-    let deployment = match deployment_mode {
-        DeploymentMode::Cloud => DeploymentType::Cloud,
-        DeploymentMode::DataCenter => DeploymentType::DataCenter,
-        DeploymentMode::Auto => {
-            let info = detect(&http).await?;
-            info.deployment_type.unwrap_or(DeploymentType::Server)
-        }
+    let (deployment, offline_reason) = match deployment_mode {
+        DeploymentMode::Cloud => (DeploymentType::Cloud, None),
+        DeploymentMode::DataCenter => (DeploymentType::DataCenter, None),
+        DeploymentMode::Auto => match detect(&http).await {
+            Ok(info) => (info.deployment_type.unwrap_or(DeploymentType::Server), None),
+            Err(err) if err.is_network_error() => {
+                if let Some(dep) = cached_deployment {
+                    tracing::warn!(
+                        error = %err,
+                        cached_deployment = ?dep,
+                        "serverInfo unreachable at startup; starting offline with cached deployment"
+                    );
+                    (dep, Some(err.to_string()))
+                } else {
+                    return Err(err);
+                }
+            }
+            Err(err) => return Err(err),
+        },
     };
 
-    if deployment.is_cloud() {
-        Ok(Arc::new(CloudBackend::new(http)))
+    let backend: Arc<dyn JiraBackend> = if deployment.is_cloud() {
+        Arc::new(CloudBackend::new(http))
     } else {
-        Ok(Arc::new(DcBackend::new(http, deployment)))
-    }
+        Arc::new(DcBackend::new(http, deployment))
+    };
+    Ok((backend, offline_reason))
 }
 
 #[derive(Debug, Default, Deserialize)]

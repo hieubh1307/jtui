@@ -11,7 +11,7 @@ pub mod palette;
 pub mod runtime;
 pub mod upload;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -49,6 +49,11 @@ pub use crate::app::palette::{
 };
 pub use crate::app::upload::{
     PathCandidate, UploadAttachmentOverlay, UploadKeyOutcome, UploadSource, resolve_local_path,
+};
+use crate::cache::{
+    CacheHydration, CachedComments, CachedSearchResult, DetailChangeHighlight, LastSeenRecord,
+    detect_detail_changes, is_issue_changed_since_seen, is_timestamp_newer,
+    merge_summary_into_full, normalize_jql_key,
 };
 use crate::config::{Config, IssueTemplate, ProfileConfig, SavedFilter};
 use crate::doc::compose::{compose_body, doc_to_markdown};
@@ -123,6 +128,17 @@ pub struct Toast {
     pub level: ToastLevel,
 }
 
+/// Network connectivity state powering the offline banner and sync status indicators.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct OfflineState {
+    /// `true` when the latest Jira network request failed due to connectivity issues.
+    pub is_offline: bool,
+    /// Short human-readable description of the connectivity error.
+    pub reason: Option<String>,
+    /// Unix timestamp (seconds) of the most recent successful Jira sync.
+    pub last_synced_at: Option<i64>,
+}
+
 /// State backing the issue list screen.
 #[derive(Debug, Clone)]
 pub struct ListState {
@@ -152,6 +168,8 @@ pub struct ListState {
     pub total: Option<u32>,
     /// Whether the final page has been reached.
     pub is_last: bool,
+    /// `true` while currently displaying disk-cached rows awaiting a live refresh.
+    pub from_cache: bool,
     /// True while loading page 1 of a search.
     pub loading: bool,
     /// True while fetching an additional page on scroll-to-end.
@@ -187,6 +205,7 @@ impl ListState {
             next_cursor: None,
             total: None,
             is_last: true,
+            from_cache: false,
             loading: false,
             loading_more: false,
             search_seq: 0,
@@ -331,6 +350,18 @@ pub struct App {
     pub current_user: Option<User>,
     /// In-memory cache of fully loaded issues (used by responsive List preview & revisited details).
     pub issue_cache: HashMap<String, Issue>,
+    /// Issue keys in `issue_cache` hydrated from SQLite that have not yet refreshed live this session.
+    pub disk_cached_issue_keys: HashSet<String>,
+    /// Cached per-filter/JQL search results keyed by normalized JQL string.
+    pub cached_searches: HashMap<String, CachedSearchResult>,
+    /// Cached comments per issue key hydrated from SQLite and updated on live comment fetches.
+    pub cached_comments: HashMap<String, CachedComments>,
+    /// Per-issue last-seen records driving list updated dots and detail change highlights.
+    pub last_seen: HashMap<String, LastSeenRecord>,
+    /// Whether a persistent SQLite cache is active for this session (emits persistence effects).
+    pub cache_enabled: bool,
+    /// Network connectivity state for the offline banner.
+    pub offline: OfflineState,
     /// Recently opened/viewed issues ordered most-recent-first for Command Palette search.
     pub recent_issues: Vec<RecentIssue>,
     /// Decoded images, encoded graphics protocols, and terminal image picker state.
@@ -424,6 +455,12 @@ impl App {
             deployment,
             current_user: None,
             issue_cache: HashMap::new(),
+            disk_cached_issue_keys: HashSet::new(),
+            cached_searches: HashMap::new(),
+            cached_comments: HashMap::new(),
+            last_seen: HashMap::new(),
+            cache_enabled: false,
+            offline: OfflineState::default(),
             recent_issues: Vec::new(),
             media,
             preview_loading_key: None,
@@ -449,6 +486,139 @@ impl App {
     #[must_use]
     pub const fn theme(&self) -> Theme {
         Theme::for_kind(self.theme_kind)
+    }
+
+    /// Hydrates list, filter counts, issue/comment caches, user metadata, and last-seen state from SQLite.
+    ///
+    /// Called synchronously on startup so the UI renders cached data immediately while background
+    /// network refresh effects run asynchronously.
+    pub fn hydrate_from_cache(&mut self, hydration: CacheHydration) {
+        self.cache_enabled = true;
+        if hydration.last_synced_at.is_some() {
+            self.offline.last_synced_at = hydration.last_synced_at;
+        }
+        if self.current_user.is_none() {
+            self.current_user = hydration.current_user;
+        }
+        self.last_seen = hydration.last_seen;
+
+        for (key, mut issue) in hydration.full_issues {
+            if issue.comments.is_empty()
+                && let Some(cached_c) = hydration.comments_by_issue.get(&key)
+            {
+                issue.comments = cached_c.comments.clone();
+                if let Some(total) = cached_c.total {
+                    issue.comment_count = issue.comment_count.max(total as usize);
+                }
+            }
+            self.disk_cached_issue_keys.insert(key.clone());
+            self.issue_cache.insert(key, issue);
+        }
+
+        self.cached_comments = hydration.comments_by_issue;
+        self.cached_searches = hydration.filter_searches;
+
+        // Populate filter count pills from cached search results.
+        for (idx, filter) in self.list.filters.iter().enumerate() {
+            let norm = normalize_jql_key(&filter.jql);
+            if let Some(cached) = self.cached_searches.get(&norm) {
+                let count = cached
+                    .total
+                    .map(|t| t as usize)
+                    .unwrap_or(cached.issues.len());
+                if let Some(slot) = self.list.filter_counts.get_mut(idx) {
+                    *slot = Some(count);
+                }
+            }
+        }
+
+        if let Some(active) = hydration.active_search {
+            self.apply_cached_search_result(&active);
+        } else {
+            self.apply_cached_search_for_active_jql();
+        }
+    }
+
+    /// Populates the list view immediately from cached search results matching `self.list.active_jql`.
+    ///
+    /// Returns `true` when cached rows were applied.
+    pub fn apply_cached_search_for_active_jql(&mut self) -> bool {
+        let norm = normalize_jql_key(&self.list.active_jql);
+        let Some(cached) = self.cached_searches.get(&norm).cloned() else {
+            return false;
+        };
+        self.apply_cached_search_result(&cached);
+        true
+    }
+
+    fn apply_cached_search_result(&mut self, cached: &CachedSearchResult) {
+        self.list.issues = cached.issues.clone();
+        self.list.total = cached.total;
+        self.list.is_last = cached.is_last;
+        self.list.next_cursor = None;
+        self.list.selected = 0;
+        self.list.from_cache = true;
+        self.list.last_error = None;
+
+        let count = cached
+            .total
+            .map(|t| t as usize)
+            .unwrap_or(cached.issues.len());
+        if let Some(idx) = self.list.active_filter
+            && let Some(slot) = self.list.filter_counts.get_mut(idx)
+        {
+            *slot = Some(count);
+        }
+        self.list.recompute_fuzzy();
+    }
+
+    /// Marks the app offline with a human-readable connectivity failure reason.
+    pub fn mark_offline(&mut self, reason: impl Into<String>) {
+        let clean = compact_error_reason(&reason.into());
+        self.offline.is_offline = true;
+        self.offline.reason = (!clean.is_empty()).then_some(clean);
+    }
+
+    /// Marks the app online after a successful Jira response and updates `last_synced_at`.
+    pub fn mark_online(&mut self) {
+        let was_offline = self.offline.is_offline;
+        self.offline.is_offline = false;
+        self.offline.reason = None;
+        self.offline.last_synced_at = Some(self.now_unix_secs);
+        if was_offline {
+            self.set_toast(Toast {
+                message: "Back online — synced with Jira.".to_string(),
+                level: ToastLevel::Info,
+            });
+        }
+    }
+
+    /// Returns `true` when `issue` has changed since the user last opened it.
+    #[must_use]
+    pub fn is_issue_changed(&self, issue: &Issue) -> bool {
+        self.last_seen
+            .get(&issue.key)
+            .is_some_and(|seen| is_issue_changed_since_seen(issue, seen))
+    }
+
+    /// Computes change highlights for `issue` against its stored `last_seen` record.
+    #[must_use]
+    pub fn issue_change_highlight(&self, issue: &Issue) -> DetailChangeHighlight {
+        detect_detail_changes(issue, &issue.comments, self.last_seen.get(&issue.key))
+    }
+
+    /// Updates `self.last_seen` for `issue` and emits [`Effect::PersistLastSeen`] when cache is enabled.
+    pub fn record_issue_seen(&mut self, issue: &Issue, comments: &[Comment]) -> Option<Effect> {
+        if issue.key.is_empty() {
+            return None;
+        }
+        let mut record = LastSeenRecord::from_issue(issue, comments, self.now_unix_secs);
+        if let Some(prev) = self.last_seen.get(&issue.key) {
+            record.merge_previous(prev);
+        }
+        self.last_seen.insert(issue.key.clone(), record.clone());
+        self.cache_enabled
+            .then_some(Effect::PersistLastSeen(record))
     }
 
     /// Returns a human-readable label for the connected Jira deployment.
@@ -1336,6 +1506,7 @@ impl App {
                     .iter()
                     .position(|f| f.jql == self.list.active_jql);
                 self.list.fuzzy_query.clear();
+                self.apply_cached_search_for_active_jql();
                 vec![start_fresh_search(&mut self.list)]
             }
             PaletteCommand::Jql(None) => {
@@ -1357,6 +1528,7 @@ impl App {
                 self.list.active_filter = Some(idx);
                 self.list.active_jql = self.list.filters[idx].jql.clone();
                 self.list.fuzzy_query.clear();
+                self.apply_cached_search_for_active_jql();
                 vec![start_fresh_search(&mut self.list)]
             }
             PaletteCommand::Filter(None) => {
@@ -1979,6 +2151,8 @@ pub enum Effect {
         /// Whether results append to existing board issues.
         append: bool,
     },
+    /// Persist an updated [`LastSeenRecord`] to the local per-profile SQLite cache.
+    PersistLastSeen(LastSeenRecord),
 }
 
 /// Pure TEA state transition: applies `msg` to `app` and returns async [`Effect`]s to run.
@@ -2017,13 +2191,18 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Effect> {
         Msg::MyselfLoaded(result) => {
             match result {
                 Ok(user) => {
+                    app.mark_online();
                     app.current_user = Some(user);
                 }
                 Err(err) => {
-                    app.toast = Some(Toast {
-                        message: format!("Could not load current user: {err}"),
-                        level: ToastLevel::Error,
-                    });
+                    if is_likely_network_error(&err) {
+                        app.mark_offline(&err);
+                    } else {
+                        app.toast = Some(Toast {
+                            message: format!("Could not load current user: {err}"),
+                            level: ToastLevel::Error,
+                        });
+                    }
                 }
             }
             Vec::new()
@@ -2041,7 +2220,26 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Effect> {
 
             match result {
                 Ok(page) => {
+                    app.mark_online();
+                    app.list.from_cache = false;
                     app.list.last_error = None;
+
+                    // Keep cached full issues fresh when search reveals a newer updated timestamp.
+                    for summary in &page.issues {
+                        if let Some(existing) = app.issue_cache.get(&summary.key).cloned() {
+                            let newer = is_timestamp_newer(
+                                summary.updated.as_deref(),
+                                existing.updated.as_deref(),
+                            ) || existing.status != summary.status
+                                || summary.comment_count > existing.comment_count;
+                            if newer {
+                                app.disk_cached_issue_keys.insert(summary.key.clone());
+                            }
+                            let merged = merge_summary_into_full(&existing, summary);
+                            app.issue_cache.insert(summary.key.clone(), merged);
+                        }
+                    }
+
                     if append {
                         app.list.issues.extend(page.issues);
                     } else {
@@ -2062,15 +2260,42 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Effect> {
                         *slot = Some(observed_count);
                     }
 
+                    let norm_jql = normalize_jql_key(&app.list.active_jql);
+                    app.cached_searches.insert(
+                        norm_jql,
+                        CachedSearchResult {
+                            filter_name: app
+                                .list
+                                .active_filter
+                                .and_then(|idx| app.list.filters.get(idx))
+                                .map(|f| f.name.clone()),
+                            jql: app.list.active_jql.clone(),
+                            issues: app.list.issues.clone(),
+                            total: app.list.total,
+                            is_last: app.list.is_last,
+                            cached_at: app.now_unix_secs,
+                        },
+                    );
+
                     app.list.recompute_fuzzy();
                     return maybe_fetch_preview(app);
                 }
                 Err(err) => {
                     app.list.last_error = Some(err.clone());
-                    app.toast = Some(Toast {
-                        message: format!("Search failed: {err}"),
-                        level: ToastLevel::Error,
-                    });
+                    if is_likely_network_error(&err) {
+                        app.mark_offline(&err);
+                        if app.list.issues.is_empty() {
+                            app.set_toast(Toast {
+                                message: format!("Offline: {err}"),
+                                level: ToastLevel::Error,
+                            });
+                        }
+                    } else {
+                        app.toast = Some(Toast {
+                            message: format!("Search failed: {err}"),
+                            level: ToastLevel::Error,
+                        });
+                    }
                 }
             }
             Vec::new()
@@ -2078,6 +2303,8 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Effect> {
         Msg::IssueLoaded { seq, key, result } => {
             match result {
                 Ok(issue) => {
+                    app.mark_online();
+                    app.disk_cached_issue_keys.remove(&issue.key);
                     app.record_recent_issue(
                         &issue.key,
                         &issue.summary,
@@ -2085,17 +2312,39 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Effect> {
                         issue.status_category,
                     );
                     app.issue_cache.insert(issue.key.clone(), issue.clone());
+                    if !issue.comments.is_empty() {
+                        app.cached_comments.insert(
+                            issue.key.clone(),
+                            CachedComments {
+                                comments: issue.comments.clone(),
+                                total: Some(issue.comment_count.max(issue.comments.len()) as u32),
+                                cached_at: app.now_unix_secs,
+                            },
+                        );
+                    }
+                    let mut effective_comments = issue.comments.clone();
                     for screen in &mut app.screens {
                         if let Screen::Detail(detail) = screen
                             && detail.key == key
                             && detail.seq == seq
                         {
                             detail.apply_loaded_issue(issue.clone());
+                            effective_comments = detail.effective_comments().to_vec();
                         }
                     }
-                    return plan_visible_media_effects(app);
+                    let mut effects = Vec::new();
+                    if let Some(persist) = app.record_issue_seen(&issue, &effective_comments) {
+                        effects.push(persist);
+                    }
+                    effects.extend(plan_visible_media_effects(app));
+                    return effects;
                 }
                 Err(err) => {
+                    let is_net = is_likely_network_error(&err);
+                    if is_net {
+                        app.mark_offline(&err);
+                    }
+                    let mut showing_cached = false;
                     for screen in &mut app.screens {
                         if let Screen::Detail(detail) = screen
                             && detail.key == key
@@ -2103,12 +2352,17 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Effect> {
                         {
                             detail.loading = false;
                             detail.error = Some(err.clone());
+                            if detail.issue.is_some() && detail.full_loaded {
+                                showing_cached = true;
+                            }
                         }
                     }
-                    app.toast = Some(Toast {
-                        message: format!("Failed to load {key}: {err}"),
-                        level: ToastLevel::Error,
-                    });
+                    if !(is_net && showing_cached) {
+                        app.toast = Some(Toast {
+                            message: format!("Failed to load {key}: {err}"),
+                            level: ToastLevel::Error,
+                        });
+                    }
                 }
             }
             Vec::new()
@@ -2121,6 +2375,8 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Effect> {
         } => {
             match result {
                 Ok(page) => {
+                    app.mark_online();
+                    let mut latest_comments: Option<(Vec<Comment>, Option<u32>)> = None;
                     for screen in &mut app.screens {
                         if let Screen::Detail(detail) = screen
                             && detail.key == key
@@ -2137,11 +2393,38 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Effect> {
                             if page.total.is_some() {
                                 detail.comments_total = page.total;
                             }
+                            latest_comments =
+                                Some((detail.comments.clone(), detail.comments_total));
                         }
                     }
-                    return plan_visible_media_effects(app);
+                    let mut effects = Vec::new();
+                    if let Some((all_comments, total)) = latest_comments {
+                        app.cached_comments.insert(
+                            key.clone(),
+                            CachedComments {
+                                comments: all_comments.clone(),
+                                total,
+                                cached_at: app.now_unix_secs,
+                            },
+                        );
+                        if let Some(rec) = app.last_seen.get_mut(&key) {
+                            rec.merge_comments(
+                                &all_comments,
+                                total.map(|t| t as usize),
+                                app.now_unix_secs,
+                            );
+                            if app.cache_enabled {
+                                effects.push(Effect::PersistLastSeen(rec.clone()));
+                            }
+                        }
+                    }
+                    effects.extend(plan_visible_media_effects(app));
+                    return effects;
                 }
                 Err(err) => {
+                    if is_likely_network_error(&err) {
+                        app.mark_offline(&err);
+                    }
                     for screen in &mut app.screens {
                         if let Screen::Detail(detail) = screen
                             && detail.key == key
@@ -2165,6 +2448,8 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Effect> {
             }
             match result {
                 Ok(issue) => {
+                    app.mark_online();
+                    app.disk_cached_issue_keys.remove(&issue.key);
                     if app
                         .preview_error
                         .as_ref()
@@ -2175,6 +2460,9 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Effect> {
                     app.issue_cache.insert(issue.key.clone(), issue);
                 }
                 Err(err) => {
+                    if is_likely_network_error(&err) {
+                        app.mark_offline(&err);
+                    }
                     app.preview_error = Some((key, err));
                 }
             }
@@ -2423,6 +2711,7 @@ fn handle_jql_input(app: &mut App, key: KeyEvent) -> Vec<Effect> {
                 .iter()
                 .position(|f| f.jql == app.list.active_jql);
             app.list.fuzzy_query.clear();
+            app.apply_cached_search_for_active_jql();
             vec![start_fresh_search(&mut app.list)]
         }
         KeyCode::Backspace => {
@@ -2610,6 +2899,7 @@ fn apply_list_action(app: &mut App, action: Action) -> Vec<Effect> {
                 app.list.active_filter = Some(idx);
                 app.list.active_jql = filter.jql.clone();
                 app.list.fuzzy_query.clear();
+                app.apply_cached_search_for_active_jql();
                 vec![start_fresh_search(&mut app.list)]
             } else {
                 Vec::new()
@@ -2624,7 +2914,13 @@ fn apply_list_action(app: &mut App, action: Action) -> Vec<Effect> {
             app.list.input_mode = ListInputMode::JqlEdit;
             Vec::new()
         }
-        Action::Refresh => vec![start_fresh_search(&mut app.list)],
+        Action::Refresh => {
+            let mut effects = vec![start_fresh_search(&mut app.list)];
+            if app.offline.is_offline && app.current_user.is_none() {
+                effects.push(Effect::FetchMyself);
+            }
+            effects
+        }
         _ => Vec::new(),
     }
 }
@@ -2845,6 +3141,7 @@ fn first_visible_inline_image_id(detail: &DetailState, app: &App) -> Option<Stri
     match detail.tab {
         DetailTab::Overview => {
             let (inner_w, inner_h) = overview_pane_inner_size(app.terminal_size);
+            let highlight = detail.change_highlight();
             let content = build_scrollable_overview(
                 issue,
                 detail.effective_comments(),
@@ -2853,6 +3150,7 @@ fn first_visible_inline_image_id(detail: &DetailState, app: &App) -> Option<Stri
                 &app.media,
                 &theme,
                 3,
+                Some(&highlight),
             );
             content
                 .visible_slots(detail.overview_scroll, usize::from(inner_h), 0)
@@ -2912,7 +3210,14 @@ fn push_detail_screen(app: &mut App, key: String, fallback_seed: Option<Issue>) 
     app.next_detail_seq = app.next_detail_seq.saturating_add(1);
     let seq = app.next_detail_seq;
 
+    let previous_seen = app.last_seen.get(&key).cloned();
     let cached = app.issue_cache.get(&key).cloned();
+    let from_disk_cache = cached.is_some() && app.disk_cached_issue_keys.contains(&key);
+    let cached_comments = app
+        .cached_comments
+        .get(&key)
+        .map(|c| (c.comments.clone(), c.total));
+
     let (seed, full_loaded) = match cached {
         Some(full) => (Some(full), true),
         None => (fallback_seed, false),
@@ -2929,18 +3234,33 @@ fn push_detail_screen(app: &mut App, key: String, fallback_seed: Option<Issue>) 
         app.record_recent_issue(&key, "", "", StatusCategory::Unknown);
     }
 
-    app.screens.push(Screen::Detail(Box::new(DetailState::new(
+    let detail = DetailState::new_with_cache(
         key.clone(),
-        seed,
+        seed.clone(),
         full_loaded,
+        from_disk_cache,
+        cached_comments,
+        previous_seen,
         seq,
-    ))));
+    );
+    let effective_comments = detail.effective_comments().to_vec();
+    app.screens.push(Screen::Detail(Box::new(detail)));
 
+    let mut effects = Vec::new();
     if full_loaded {
-        plan_visible_media_effects(app)
+        if let Some(issue) = &seed
+            && let Some(persist) = app.record_issue_seen(issue, &effective_comments)
+        {
+            effects.push(persist);
+        }
+        effects.extend(plan_visible_media_effects(app));
+        if from_disk_cache {
+            effects.push(Effect::FetchIssue { seq, key });
+        }
     } else {
-        vec![Effect::FetchIssue { seq, key }]
+        effects.push(Effect::FetchIssue { seq, key });
     }
+    effects
 }
 
 /// Plans lazy image download and off-thread protocol encode effects for the currently visible screen.
@@ -2959,6 +3279,7 @@ pub fn plan_visible_media_effects(app: &mut App) -> Vec<Effect> {
             DetailTab::Overview => {
                 if let Some(issue) = &detail.issue {
                     let (inner_w, inner_h) = overview_pane_inner_size(app.terminal_size);
+                    let highlight = detail.change_highlight();
                     let content = build_scrollable_overview(
                         issue,
                         detail.effective_comments(),
@@ -2967,6 +3288,7 @@ pub fn plan_visible_media_effects(app: &mut App) -> Vec<Effect> {
                         &app.media,
                         &theme,
                         3,
+                        Some(&highlight),
                     );
                     let index = AttachmentIndex::from_attachments(&issue.attachments);
                     for slot in content.visible_slots(
@@ -5870,6 +6192,7 @@ fn handle_boards_loaded(app: &mut App, seq: u64, result: Result<BoardPage, Strin
 
     match result {
         Ok(page) => {
+            app.mark_online();
             if page.boards.is_empty() {
                 app.overlay = None;
                 app.set_toast(Toast {
@@ -5887,6 +6210,9 @@ fn handle_boards_loaded(app: &mut App, seq: u64, result: Result<BoardPage, Strin
             Vec::new()
         }
         Err(err) => {
+            if is_likely_network_error(&err) {
+                app.mark_offline(&err);
+            }
             if let Some(Overlay::BoardPicker(bp)) = app.overlay.as_mut() {
                 bp.step = BoardPickerStep::LoadError(err);
             }
@@ -5907,6 +6233,7 @@ fn handle_board_config_loaded(
 
     match result {
         Ok(config) => {
+            app.mark_online();
             let is_kanban = config.board_type.eq_ignore_ascii_case("kanban");
             app.board.apply_config(config);
             app.board.ensure_focused_column_visible(app.terminal_size.0);
@@ -5928,6 +6255,9 @@ fn handle_board_config_loaded(
             app.board.loading_config = false;
             app.board.loading_issues = false;
             app.board.error = Some(err.clone());
+            if is_likely_network_error(&err) {
+                app.mark_offline(&err);
+            }
             app.set_toast(Toast {
                 message: format!("Failed to load board #{board_id}: {err}"),
                 level: ToastLevel::Error,
@@ -5990,6 +6320,7 @@ fn handle_board_issues_loaded(
 
     match result {
         Ok(page) => {
+            app.mark_online();
             app.board.error = None;
             if append {
                 for issue in page.issues {
@@ -6029,6 +6360,9 @@ fn handle_board_issues_loaded(
         }
         Err(err) => {
             app.board.error = Some(err.clone());
+            if is_likely_network_error(&err) {
+                app.mark_offline(&err);
+            }
             app.set_toast(Toast {
                 message: format!("Failed to load board issues: {err}"),
                 level: ToastLevel::Error,
@@ -6079,6 +6413,50 @@ fn next_board_issues_effect(
             cursor,
             append,
         }
+    }
+}
+
+/// Returns `true` when an async error string indicates a network/connectivity failure.
+#[must_use]
+pub fn is_likely_network_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    lower.contains("http request error")
+        || lower.contains("error sending request")
+        || lower.contains("connection refused")
+        || lower.contains("connection reset")
+        || lower.contains("dns error")
+        || lower.contains("failed to lookup address")
+        || lower.contains("timed out")
+        || lower.contains("timeout")
+        || lower.contains("network is unreachable")
+        || lower.contains("host is unreachable")
+        || lower.contains("no route to host")
+        || lower.contains("broken pipe")
+        || lower.contains("offline")
+        || lower.contains("http 502")
+        || lower.contains("http 503")
+        || lower.contains("http 504")
+}
+
+/// Condenses a verbose reqwest/backend error into a compact single-line reason for the offline banner.
+#[must_use]
+pub fn compact_error_reason(err: &str) -> String {
+    let stripped = err
+        .trim()
+        .strip_prefix("HTTP request error:")
+        .unwrap_or(err)
+        .trim();
+    let single_line = stripped
+        .lines()
+        .next()
+        .unwrap_or(stripped)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if single_line.len() > 80 {
+        format!("{}…", single_line.chars().take(79).collect::<String>())
+    } else {
+        single_line
     }
 }
 

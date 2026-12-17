@@ -455,3 +455,48 @@
 
 ### Notes for P1e
 - `App` now keeps both `app.list` and `app.board` in memory alongside `app.issue_cache`; P1e's SQLite cache can hydrate both list and detail views offline-first and compute "changed since last seen" highlights cleanly.
+
+
+## P1e — Local cache + change highlights
+
+### What was built
+- **Per-profile SQLite cache & versioned migrations (`Cargo.toml`, `src/cache/{mod,migrations,changes}.rs`)**:
+  - Added `rusqlite = { version = "0.44.0", features = ["bundled"] }` so release binaries bundle SQLite without external system library dependencies.
+  - Implemented `CacheStore` backed by `<platform cache dir>/jtui/cache/<profile>-<site-hash>.sqlite` (WAL mode, `busy_timeout`, typed `CacheError` via `thiserror`, thread-safe `Mutex<Connection>` for off-UI `spawn_blocking` writes) storing:
+    - `profile_meta` (`deployment_type`, `current_user`, `last_synced_at`),
+    - `issues` (`issue_json`, `updated`, `is_full`, `cached_at` — smart `merge_summary_into_full` ensures list search summaries never wipe cached full descriptions/attachments/subtasks/links),
+    - `search_results` per normalized JQL/filter (page 1 save + pagination append),
+    - `comments` + `comment_meta` per issue (ordered replace + paginated append),
+    - `last_seen` per issue (`seen_at`, `last_updated`, `last_status`, `last_comment_count`, `seen_comment_ids_json`).
+  - Implemented `PRAGMA user_version`-driven forward migrations (`SCHEMA_VERSION = 2`: `v0 → v1` base tables, `v1 → v2` adding `seen_comment_ids_json`, `comment_meta`, and lookup indices, plus typed `CacheError::UnsupportedSchemaVersion` rejection on future schema versions).
+  - Implemented pure change detection (`src/cache/changes.rs`): `LastSeenRecord`, `DetailChangeHighlight`, `is_issue_changed_since_seen` (comparing Jira timestamps across timezones, status changes, and comment counts/IDs), and `detect_detail_changes` (exact comment-ID diffing with timestamp/count fallback for migrated v1 records).
+- **Offline-first startup, background refresh, and connectivity banner (`src/backend/mod.rs`, `src/main.rs`, `src/app/{mod,detail,runtime}.rs`, `src/ui/{mod,theme}.rs`)**:
+  - Added `BackendError::is_network_error()` and `connect_profile_with_cache()` / `connect_with_http_config_and_cache()` so `deployment = "auto"` falls back cleanly to the cached `DeploymentType` when `/rest/api/2/serverInfo` is unreachable at startup.
+  - Wired `main.rs` to open the profile's `CacheStore`, hydrate `App` synchronously (`App::hydrate_from_cache`) before the first frame (populating cached active filter rows, all saved filter counts, `current_user`, cached full issues/comments, and `last_seen`), kick off background network refresh (`[⠋ refreshing…]`), and persist subsequent `FetchMyself`, `Search`, `FetchIssue`, `FetchPreview`, `FetchComments`, and `PersistLastSeen` updates asynchronously in `src/app/runtime.rs`.
+  - Added `OfflineState` (`App::mark_offline` / `App::mark_online`), instant cached filter switching (`1`–`9` / `:filter` / `:jql`), and a full-width top `⚠ OFFLINE · Showing cached data (last sync …) · r retry` banner in `src/ui/mod.rs` whenever network requests fail, clearing with a `"Back online — synced with Jira."` toast upon recovery.
+- **"Changed since last seen" UI highlights (`src/ui/{list,theme}.rs`, `src/ui/detail/{mod,inline_media,overview}.rs`)**:
+  - List screen marks issues updated since last seen with a highlighted `●` dot (` ●` / `●▶`), highlights their `UPDATED` age, appends `· ● N updated` to the table header when updates exist, and shows the change summary (`● Status: … · +N new comment`) in the selected-row metadata bar.
+  - Detail screen captures `DetailState::previous_seen` on open so highlights remain visible while reading while `App::last_seen` updates and persists: header card shows `● <PrevStatus> →  <CurrentStatus> ` and `● +N new comment(s)`, the Comments tab pill shows `2 Comments (total · +N new)`, and both Overview `RECENT COMMENTS` and Comments Timeline mark unread comments with a `NEW` badge. Closing back to List immediately clears the updated dot.
+- **Tests & snapshots (`tests/local_cache.rs`, `tests/backend_wiremock.rs`, `src/cache/{mod,changes}.rs`)**:
+  - Unit tests in `src/cache/{mod,changes}.rs` covering profile path isolation, summary-over-full preservation, timezone-aware timestamp diffs, status & comment-ID change detection, v1 timestamp fallback, and first-open non-highlighting.
+  - Integration & `TestBackend` `insta` snapshot tests in `tests/local_cache.rs` covering full on-disk SQLite round-trip across reopen, genuine `v1 → v2` schema migration & future-version rejection, startup hydration + background refresh + offline filter switching + offline banner, and full changed-since-last-seen List & Detail lifecycle (`list_offline_cached_updated_dots_140x28`, `detail_changed_overview_140x32`, `detail_changed_comments_140x26`).
+  - Wiremock test `auto_detect_falls_back_to_cached_deployment_when_network_fails` in `tests/backend_wiremock.rs`.
+
+### Files touched
+- `Cargo.toml`, `Cargo.lock`
+- `src/cache/{mod,migrations,changes}.rs`
+- `src/backend/mod.rs`
+- `src/app/{mod,detail,runtime}.rs`
+- `src/main.rs`
+- `src/ui/{mod,theme,list}.rs`, `src/ui/detail/{mod,inline_media,overview}.rs`
+- `tests/local_cache.rs`, `tests/backend_wiremock.rs`
+- `tests/snapshots/local_cache__*.snap`
+- `docs/PROGRESS.md`
+
+### Known gaps / TODOs
+- Board configuration/sprint issues are still fetched live on `B` / `:board` (List, Detail, Comments, and `last_seen` are fully SQLite-cached offline-first).
+- Packaging (`cargo install`, cargo-dist release binaries, Homebrew tap) remains for the final milestone `P1f`.
+
+### Notes for P1f
+- `rusqlite` is configured with the `bundled` feature so release artifacts built via `cargo-dist` across macOS/Linux targets do not require a preinstalled system `libsqlite3`.
+- All Definition of Done checks (`cargo fmt --all -- --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test --all`, `cargo build --release`) pass cleanly.

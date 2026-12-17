@@ -1,0 +1,36 @@
+---
+source: tests/local_cache.rs
+expression: overview_rendered
+---
+  JIRA   ▸ PROJ ▸ My issues ▸ PROJ-1042                                                           :cmd  Ctrl+P palette  │  @minh  │  ? help
+  ● 1 Overview    ● 2 Comments (3 · +1 new)    3 Attachments (1)    4 Links & Subtasks (3)               Tab / [ ] switch tabs  ·  Esc back
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ ● PROJ-1042  Sửa lỗi hiển thị danh sách khi tên dài có dấu                                                    ● In Progress →  In Review │
+│ Type: Bug    Priority: ▲ High    Assignee: Minh Pham (@minh)    Reporter: Alice Nguyen (@alice)    Sprint: Sprint 24                     │
+│ Components: frontend   │   Epic/Parent: ◈ PROJ-980 · UX Polish Q4   │   Updated: 8m ago   │   Labels: cache, vi-i…   │   ● +1 new comment│
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ Description & Activity ────────────────────────────────────────── j/k scroll · i images ╮╭ Attachments (1) ─────────────────────── 3 tab ╮
+│ ## Summary                                                                              ││ ▸ 1. trace.png                                │
+│                                                                                         ││     IMG · 62 KB · Alice Nguyen (1d)           │
+│ Cached rich description supporting Vietnamese diacritics: Sửa lỗi hiển thị.             ││                                               │
+│                                                                                         ││ Press i to open full-screen Image Viewer      │
+│ ─────────────────────────────────────────────────────────────────────────────────────── ││                                               │
+│ RECENT COMMENTS (3)  ·  ● +1 new  ·  press 2 for full Comments tab                      ││                                               │
+│ @alice 1h ago:                                                                          ││                                               │
+│   Initial stack trace from mobile viewport.                                             ││                                               │
+│ @lan 1h ago:                                                                            ││                                               │
+│   Reproduced on 120-column terminal as well.                                            │╰───────────────────────────────────────────────╯
+│ ● @alice 8m ago:  NEW                                                                   │╭ Subtasks & Linked Issues (3) ────────── 4 tab ╮
+│   Status moved to In Review — please verify the updated truncation logic.               ││ Parent       PROJ-980  In Progress            │
+│                                                                                         ││   UX Polish Q4                                │
+│                                                                                         ││ ············································  │
+│                                                                                         ││ Subtask      PROJ-1043  Done                  │
+│                                                                                         ││   Add cache migration tests                   │
+│                                                                                         ││ ············································  │
+│                                                                                         ││ Blocks       PROJ-1045  To Do                 │
+│                                                                                         ││   Ship offline-first startup                  │
+│                                                                                         ││                                               │
+│                                                                                         ││ Press 4 then Enter to open linked issue       │
+╰─────────────────────────────────────────────────────────────────────────────────────────╯╰───────────────────────────────────────────────╯
+ 1-4/Tab tabs  j/k scroll  i images  t transition  c comment  e edit  o open  y/Y copy  r refresh  Esc back       [PAGE: DETAIL · OVERVIEW]

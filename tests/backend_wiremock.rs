@@ -3,7 +3,9 @@
 use std::time::Duration;
 
 use jtui::backend::http::{AuthScheme, HttpClientConfig};
-use jtui::backend::{BackendError, DEFAULT_LIST_FIELDS, connect_with_http_config};
+use jtui::backend::{
+    BackendError, DEFAULT_LIST_FIELDS, connect_with_http_config, connect_with_http_config_and_cache,
+};
 use jtui::config::{DeploymentMode, SecretString};
 use jtui::doc::compose::compose_body;
 use jtui::domain::{ComposedBody, DeploymentType, PageCursor, StatusCategory};
@@ -2129,4 +2131,38 @@ async fn dc_agile_kanban_board_handles_400_sprint_and_fetches_board_issues() {
     assert_eq!(issues.issues[0].status_id.as_deref(), Some("1"));
     assert_eq!(issues.issues[1].key, "PROJ-2002");
     assert_eq!(issues.issues[1].status_id.as_deref(), Some("3"));
+}
+
+#[tokio::test]
+async fn auto_detect_falls_back_to_cached_deployment_when_network_fails() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/rest/api/2/serverInfo"))
+        .respond_with(ResponseTemplate::new(503).set_body_string("service unavailable"))
+        .mount(&server)
+        .await;
+
+    let mut cfg = fast_http_config(
+        server.uri(),
+        AuthScheme::Basic {
+            username: "minh@example.com".to_string(),
+            secret: SecretString::new("fake-cloud-token"),
+        },
+    );
+    cfg.max_retries = 0;
+
+    // Without a cached deployment, auto-detect returns a network error.
+    let err = connect_with_http_config_and_cache(cfg.clone(), DeploymentMode::Auto, None)
+        .await
+        .err()
+        .expect("503 without cache should error");
+    assert!(err.is_network_error());
+
+    // With a cached deployment, startup succeeds in offline mode using the cached backend type.
+    let (backend, offline_reason) =
+        connect_with_http_config_and_cache(cfg, DeploymentMode::Auto, Some(DeploymentType::Cloud))
+            .await
+            .expect("cached deployment allows offline startup");
+    assert_eq!(backend.deployment_type(), DeploymentType::Cloud);
+    assert!(offline_reason.as_deref().is_some_and(|r| r.contains("503")));
 }

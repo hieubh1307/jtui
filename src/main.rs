@@ -2,13 +2,16 @@
 
 use std::io::{self, BufReader};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::Parser;
 use color_eyre::eyre::{Context, Result};
 
 use jtui::app::App;
-use jtui::app::runtime::{init_logging, run_tui};
-use jtui::backend::connect_profile;
+use jtui::app::runtime::{init_logging, run_tui_with_cache};
+use jtui::backend::connect_profile_with_cache;
+use jtui::cache::CacheStore;
 use jtui::config::{Config, default_config_path, run_first_run_setup};
 
 /// Terminal UI client for Jira Cloud and Jira Data Center / Server.
@@ -53,28 +56,80 @@ async fn main() -> Result<()> {
         .resolve_token()
         .with_context(|| format!("failed to load credentials for profile `{profile_name}`"))?;
 
-    let backend = connect_profile(&profile_clone, token)
-        .await
-        .with_context(|| {
-            format!(
-                "failed to connect to Jira at `{}` for profile `{profile_name}`",
-                profile_clone.base_url
-            )
-        })?;
+    let cache = match CacheStore::open_for_profile(&profile_name, &profile_clone.base_url) {
+        Ok(store) => {
+            tracing::info!(
+                profile = %profile_name,
+                path = ?store.path(),
+                "opened per-profile SQLite cache"
+            );
+            Some(Arc::new(store))
+        }
+        Err(err) => {
+            tracing::warn!(
+                profile = %profile_name,
+                error = %err,
+                "failed to open local SQLite cache; continuing without disk cache"
+            );
+            None
+        }
+    };
+
+    let cached_deployment = cache
+        .as_ref()
+        .and_then(|store| store.get_deployment_type().ok().flatten());
+
+    let (backend, offline_reason) =
+        connect_profile_with_cache(&profile_clone, token, cached_deployment)
+            .await
+            .with_context(|| {
+                format!(
+                    "failed to connect to Jira at `{}` for profile `{profile_name}`",
+                    profile_clone.base_url
+                )
+            })?;
+
+    if offline_reason.is_none()
+        && let Some(store) = &cache
+    {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        if let Err(err) = store.save_deployment_type(backend.deployment_type(), now) {
+            tracing::warn!(error = %err, "failed to persist deployment_type in SQLite cache");
+        }
+    }
 
     tracing::info!(
         profile = %profile_name,
         deployment = ?backend.deployment_type(),
         base_url = %backend.base_url(),
-        "connected Jira backend"
+        offline = offline_reason.is_some(),
+        "initialized Jira backend"
     );
 
-    let app = App::new(
+    let mut app = App::new(
         config,
         profile_name,
         &profile_clone,
         backend.deployment_type(),
     );
+
+    if let Some(store) = &cache {
+        match store.load_hydration(&app.list.filters, &app.list.active_jql) {
+            Ok(hydration) => {
+                app.hydrate_from_cache(hydration);
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "failed to hydrate startup cache");
+            }
+        }
+    }
+
+    if let Some(reason) = offline_reason {
+        app.mark_offline(reason);
+    }
 
     if !app.startup_warnings.is_empty() {
         for warn in &app.startup_warnings {
@@ -82,7 +137,7 @@ async fn main() -> Result<()> {
         }
     }
 
-    run_tui(app, backend).await
+    run_tui_with_cache(app, backend, cache).await
 }
 
 #[cfg(test)]

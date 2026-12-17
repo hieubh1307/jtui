@@ -12,6 +12,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::app::DetailState;
 use crate::app::media_state::{ImageLoadState, MediaState};
+use crate::cache::DetailChangeHighlight;
 use crate::doc::render::{RenderedBlock, render_doc};
 use crate::domain::{Comment, Issue, format_relative_time};
 use crate::media::AttachmentIndex;
@@ -204,6 +205,7 @@ pub fn image_viewer_canvas_for_screen(screen_area: Rect) -> (u16, u16) {
 
 /// Builds scrollable Overview content (description + recent comments) with inline image slots.
 #[must_use]
+#[allow(clippy::too_many_arguments)] // Shared layout builder mirroring view parameters cleanly.
 pub fn build_scrollable_overview(
     issue: &Issue,
     comments: &[Comment],
@@ -212,6 +214,7 @@ pub fn build_scrollable_overview(
     media: &MediaState,
     theme: &Theme,
     max_recent_comments: usize,
+    change_highlight: Option<&DetailChangeHighlight>,
 ) -> ScrollableContent {
     let content_w = width.max(12);
     let index = AttachmentIndex::from_attachments(&issue.attachments);
@@ -247,10 +250,22 @@ pub fn build_scrollable_overview(
             "─".repeat(usize::from(content_w)),
             theme.border,
         )));
-        out.lines.push(Line::from(vec![
-            Span::styled(format!("RECENT COMMENTS ({total_comments})"), theme.accent),
-            Span::styled("  ·  press 2 for full Comments tab", theme.muted),
-        ]));
+        let new_count = change_highlight.map_or(0, |h| h.new_comment_count);
+        let mut header_spans = vec![Span::styled(
+            format!("RECENT COMMENTS ({total_comments})"),
+            theme.accent,
+        )];
+        if new_count > 0 {
+            header_spans.push(Span::styled(
+                format!("  ·  ● +{new_count} new"),
+                theme.changed,
+            ));
+        }
+        header_spans.push(Span::styled(
+            "  ·  press 2 for full Comments tab",
+            theme.muted,
+        ));
+        out.lines.push(Line::from(header_spans));
 
         if comments.is_empty() {
             out.lines.push(Line::from(Span::styled(
@@ -267,11 +282,19 @@ pub fn build_scrollable_overview(
                     .map(|u| format!("@{}", u.short_handle()))
                     .unwrap_or_else(|| "@unknown".to_string());
                 let age = format_relative_time(comment.created.as_deref(), now_unix_secs);
+                let is_new = change_highlight.is_some_and(|h| h.is_new_comment(&comment.id));
 
-                out.lines.push(Line::from(vec![
-                    Span::styled(handle, theme.accent),
-                    Span::styled(format!(" {age} ago:"), theme.muted),
-                ]));
+                let mut c_spans = Vec::new();
+                if is_new {
+                    c_spans.push(Span::styled("● ", theme.changed));
+                }
+                c_spans.push(Span::styled(handle, theme.accent));
+                c_spans.push(Span::styled(format!(" {age} ago:"), theme.muted));
+                if is_new {
+                    c_spans.push(Span::raw(" "));
+                    c_spans.push(Span::styled(" NEW ", theme.new_badge));
+                }
+                out.lines.push(Line::from(c_spans));
 
                 let blocks = render_doc(&comment.body, body_w, theme);
                 let mut comment_content = ScrollableContent::default();
@@ -356,6 +379,23 @@ pub fn build_scrollable_comments(
         return out;
     }
 
+    let highlight = detail.change_highlight();
+    if highlight.new_comment_count > 0 {
+        let noun = if highlight.new_comment_count == 1 {
+            "comment"
+        } else {
+            "comments"
+        };
+        out.lines.push(Line::from(Span::styled(
+            format!(
+                "● {} new {noun} since last open",
+                highlight.new_comment_count
+            ),
+            theme.changed,
+        )));
+        out.lines.push(Line::raw(""));
+    }
+
     let body_w = inner_w.saturating_sub(2).max(10);
     for (idx, comment) in comments.iter().enumerate() {
         if idx > 0 {
@@ -370,9 +410,10 @@ pub fn build_scrollable_comments(
             None => ("@unknown".to_string(), "Unknown".to_string()),
         };
         let age = format_relative_time(comment.created.as_deref(), now_unix_secs);
+        let is_new = highlight.is_new_comment(&comment.id);
 
-        out.lines.push(Line::from(vec![
-            Span::styled("● ", theme.accent),
+        let mut header = vec![
+            Span::styled("● ", if is_new { theme.changed } else { theme.accent }),
             Span::styled(handle, theme.accent),
             Span::raw(" "),
             Span::styled(
@@ -380,7 +421,12 @@ pub fn build_scrollable_comments(
                 theme.text.add_modifier(ratatui::style::Modifier::BOLD),
             ),
             Span::styled(format!(" · {age} ago"), theme.muted),
-        ]));
+        ];
+        if is_new {
+            header.push(Span::raw("  "));
+            header.push(Span::styled(" NEW ", theme.new_badge));
+        }
+        out.lines.push(Line::from(header));
 
         if comment.body.is_empty() {
             out.lines

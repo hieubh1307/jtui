@@ -1,0 +1,30 @@
+---
+source: tests/local_cache.rs
+expression: comments_rendered
+---
+  JIRA   ▸ PROJ ▸ My issues ▸ PROJ-1042                                                           :cmd  Ctrl+P palette  │  @minh  │  ? help
+  1 Overview    ● 2 Comments (3 · +1 new)    3 Attachments (1)    4 Links & Subtasks (3)                 Tab / [ ] switch tabs  ·  Esc back
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ ● PROJ-1042  Sửa lỗi hiển thị danh sách khi tên dài có dấu                                                    ● In Progress →  In Review │
+│ Type: Bug    Priority: ▲ High    Assignee: Minh Pham (@minh)    Reporter: Alice Nguyen (@alice)    Sprint: Sprint 24                     │
+│ Components: frontend   │   Epic/Parent: ◈ PROJ-980 · UX Polish Q4   │   Updated: 8m ago   │   Labels: cache, vi-i…   │   ● +1 new comment│
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ Comments Timeline · PROJ-1042 (3) ──────────────────────────────────────────────────────────────────── j/k scroll · c comment · i images ╮
+│ ● 1 new comment since last open                                                                                                          │
+│                                                                                                                                          │
+│ ● @alice Alice Nguyen · 1h ago                                                                                                           │
+│   Initial stack trace from mobile viewport.                                                                                              │
+│ ········································································································································ │
+│ ● @lan Lan Tran · 1h ago                                                                                                                 │
+│   Reproduced on 120-column terminal as well.                                                                                             │
+│ ········································································································································ │
+│ ● @alice Alice Nguyen · 8m ago   NEW                                                                                                     │
+│   Status moved to In Review — please verify the updated truncation logic.                                                                │
+│                                                                                                                                          │
+│   ─── 3 of 3 comments shown ───                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ 1-4/Tab tabs  j/k scroll  i images  t transition  c comment  e edit  o open  y/Y copy  r refresh  Esc back       [PAGE: DETAIL · COMMENTS]
