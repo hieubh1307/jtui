@@ -567,32 +567,42 @@ fn live_theme_switching_in_both_directions_leaves_no_leftover_colours() {
             &format!("{depth:?} initial dark"),
         );
 
-        // 2. Switch to Light via `:theme light` -> zero RGB/Indexed cells, terminal bg restored.
+        // 2. Switch to Light via `:theme light` -> full-frame light bg painted, zero dark-bg leftovers.
+        let dark_bg = app.theme().bg.bg.expect("dark theme has explicit bg");
         update(&mut app, key(KeyCode::Char(':')));
         for ch in "theme light".chars() {
             update(&mut app, key(KeyCode::Char(ch)));
         }
         update(&mut app, key(KeyCode::Enter));
         assert_eq!(app.theme_kind, ThemeKind::Light);
-        assert_eq!(app.theme(), Theme::light());
+        assert_eq!(app.theme(), Theme::light_for_depth(depth));
+        let light_bg = app.theme().bg.bg.expect("light RGB/256 has explicit bg");
+        assert_ne!(dark_bg, light_bg);
 
         terminal
             .draw(|frame| ui::view(frame, &app))
             .expect("draw light frame");
-        assert_no_rgb_or_indexed_cells(
+        assert_full_frame_bg_painted(
             terminal.backend().buffer(),
             &format!("{depth:?} switched to light"),
         );
-        let light_reset_bg = (0..28)
-            .flat_map(|y| (0..132).map(move |x| (x, y)))
-            .filter(|&(x, y)| terminal.backend().buffer()[(x, y)].bg == Color::Reset)
-            .count();
-        assert!(
-            light_reset_bg > 500,
-            "{depth:?}: light theme should restore Reset background across canvas"
-        );
+        if depth == ColorDepth::Indexed256 {
+            assert_no_rgb_cells(
+                terminal.backend().buffer(),
+                "256 switched to light must not emit RGB",
+            );
+        }
+        for y in 0..28 {
+            for x in 0..132 {
+                assert_ne!(
+                    terminal.backend().buffer()[(x, y)].bg,
+                    dark_bg,
+                    "{depth:?}: leftover dark bg at ({x}, {y}) after switching to light"
+                );
+            }
+        }
 
-        // 3. Switch back to Dark via `:theme toggle` -> full-frame dark bg restored with no leftovers.
+        // 3. Switch back to Dark via `:theme toggle` -> full-frame dark bg restored with no light leftovers.
         update(&mut app, key(KeyCode::Char(':')));
         for ch in "theme toggle".chars() {
             update(&mut app, key(KeyCode::Char(ch)));
@@ -612,6 +622,15 @@ fn live_theme_switching_in_both_directions_leaves_no_leftover_colours() {
                 terminal.backend().buffer(),
                 "256 toggled back to dark must not emit RGB",
             );
+        }
+        for y in 0..28 {
+            for x in 0..132 {
+                assert_ne!(
+                    terminal.backend().buffer()[(x, y)].bg,
+                    light_bg,
+                    "{depth:?}: leftover light bg at ({x}, {y}) after toggling back to dark"
+                );
+            }
         }
     }
 }

@@ -15,7 +15,7 @@ use crate::app::{
 use crate::doc::compose::preview_doc;
 use crate::doc::render::{flatten_blocks, render_doc};
 use crate::ui::detail::clamp_scroll;
-use crate::ui::layout::{clear_modal_area, truncate_to_width};
+use crate::ui::layout::{clear_modal_area, render_themed_textarea, truncate_to_width};
 use crate::ui::theme::Theme;
 
 /// Minimum composer inner width to show the side-by-side `$EDITOR Workflow` helper panel.
@@ -284,17 +284,7 @@ fn render_write_body(frame: &mut Frame<'_>, area: Rect, composer: &ComposerOverl
         (padded, None)
     };
 
-    if composer.textarea.is_empty() {
-        let mut placeholder_view = composer.textarea.clone();
-        placeholder_view.set_style(theme.text);
-        placeholder_view.set_placeholder_style(theme.muted);
-        frame.render_widget(&placeholder_view, editor_area);
-    } else {
-        // Paint editor area with theme text style and render the live TextArea directly so
-        // its viewport scroll tracks the cursor across frames.
-        frame.render_widget(Block::default().style(theme.text), editor_area);
-        frame.render_widget(&composer.textarea, editor_area);
-    }
+    render_themed_textarea(frame, editor_area, &composer.textarea, true, theme);
 
     if let Some(helper_rect) = helper_area {
         render_editor_workflow_card(frame, helper_rect, composer, theme);

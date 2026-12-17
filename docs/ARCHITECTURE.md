@@ -52,9 +52,11 @@ crossterm EventStream ──Event──▶ update(&mut App, Msg) ──Vec<Effec
   - Wraps `CrosstermBackend` in `ResilientBackend::fullscreen`, initializing `TerminalOptions { viewport: Viewport::Fullscreen }`. `get_cursor_position()` returns `Position::ORIGIN` without emitting `CSI 6n`, and `size()`/`window_size()` fall back to `80x24` with a warning log if terminal queries fail or report `0x0`.
 - **Theme & colour-depth adaptation (`src/ui/theme.rs`, `src/ui/mod.rs`, `src/ui/layout.rs`)**:
   - `detect_color_depth` / `detect_color_depth_from_env` selects `ColorDepth::Rgb` when `COLORTERM` advertises `truecolor`/`24bit`, `ColorDepth::Indexed256` when `TERM` contains `256color`, and `ColorDepth::Ansi16` otherwise — never emitting RGB sequences to terminals that did not advertise truecolor.
-  - One shared conversion function (`rgb_to_color_for_depth` / `quantize_color_for_depth`, backed by O(1) `rgb_to_xterm256` for fixed indices `16..=255` and `rgb_to_ansi16` for named ANSI-16 colours) drives both the dark UI palette and non-truecolor half-block image quantization.
+  - One shared conversion function (`rgb_to_color_for_depth` / `quantize_color_for_depth`, backed by O(1) `rgb_to_xterm256` for fixed indices `16..=255` and `rgb_to_ansi16` for named ANSI-16 colours) drives both the dark and light UI palettes and non-truecolor half-block image quantization.
   - The dark theme uses a calm blue-slate truecolor palette (`#1a1b26` canvas, `#24283b` raised modal surface, `#2b3352` selected row, `#c8d3f5` primary text, `#969fc7` muted text, `#7aa2f7` accent, distinct semantic hues for To Do / In Progress / Review / Done and priorities/types/panels) meeting WCAG AA/AAA contrast ratios.
-  - On `Rgb` and `Indexed256`, `ui::view` paints the full frame with `theme.bg` and modals clear via `clear_modal_area` onto `theme.surface`, avoiding patches of the terminal's own background; `Ansi16` dark (with `Gray` muted text on `DarkGray` selected rows) and `Light` keep the terminal's own background (`Color::Reset`) so live `:theme dark|light|toggle` switches cleanly in both directions without leftover colours.
+  - The light theme uses a crisp cool-paper truecolor palette (`#f5f7fc` canvas, `#ffffff` raised modal surface, `#d9ecfd` selected row, `#1f2540` primary text, `#565e7d` muted text, `#3b4366` table header, `#c3c9dd` border, `#2a56c6` accent/focused border, distinct semantic hues for To Do / In Progress / Review / Done, priorities/types/panels, and `#1f2540` on `#ffd479` offline banner) meeting WCAG AA/AAA contrast ratios across both RGB and xterm-256.
+  - On `Rgb` and `Indexed256`, `ui::view` paints the full frame with `theme.bg` and modals clear via `clear_modal_area` onto `theme.surface` for both dark and light themes, avoiding patches of the terminal's own background; `Ansi16` dark (with `Gray` muted text on `DarkGray` selected rows) and `Ansi16` light (keeping every text token without its own background free of fixed `Black`/`White` foregrounds, using `Black` on `Gray` for selected rows and text selections) keep the terminal's own background (`Color::Reset`) so live `:theme dark|light|toggle` switches cleanly in both directions without leftover colours across List, Detail, Board, Image Viewer, and open modals.
+  - Multi-line `ratatui-textarea` editors (`render_themed_textarea` in `src/ui/layout.rs`) apply `theme.text`, `theme.muted` placeholders, `theme.text_cursor()`, and `theme.text_selection()` so cursors and text selections remain legible on both dark and light surfaces without leaking raw ANSI defaults.
 - **Logging**: Structured daily rolling logs (`jtui.log`) are written exclusively to the platform state/cache directory (`default_log_dir()`), never to stdout/stderr.
 
 ---
@@ -162,8 +164,8 @@ src/
 │  └─ upload.rs                  # UploadAttachmentOverlay state and live filesystem Tab path completion
 └─ ui/
    ├─ mod.rs                     # Top-level pure ui::view() dispatcher (offline banner, active screen, overlay, footer)
-   ├─ theme.rs                   # Dark (RGB/xterm-256/ANSI-16) & Light Theme tokens, ColorDepth detection, xterm-256 mapper
-   ├─ layout.rs                  # Grapheme/unicode-width-safe truncation, wrapping, text_input_spans, and modal clear helpers
+   ├─ theme.rs                   # Dark & Light (RGB/xterm-256/ANSI-16) Theme tokens, ColorDepth detection, xterm-256 mapper
+   ├─ layout.rs                  # Grapheme/unicode-width-safe truncation, wrapping, text_input_spans, themed textarea & modal clear helpers
    ├─ link_picker.rs             # Rich-text hyperlink picker modal overlay (`f` / `:link`) with control-char escaping
    ├─ footer.rs                  # Footer status bar, keymap hints, active mode badges, and auto-expiring toasts
    ├─ list.rs                    # Issue list screen (breadcrumbs, filter pills, JQL bar, fuzzy input, responsive table)

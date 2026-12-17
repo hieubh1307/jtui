@@ -11,7 +11,7 @@ pub enum ThemeKind {
     /// Default dark terminal theme (truecolor blue-slate, xterm-256 map, or ANSI-16 fallback).
     #[default]
     Dark,
-    /// Light terminal theme tuned for high contrast on light backgrounds.
+    /// Light terminal theme (truecolor, xterm-256 map, or ANSI-16 fallback).
     Light,
 }
 
@@ -207,7 +207,7 @@ pub const fn rgb_to_ansi16(r: u8, g: u8, b: u8) -> Color {
 
 /// Maps an sRGB triple to the nearest [`Color`] representable at `depth`.
 ///
-/// Shared by both the dark UI theme palette and half-block image quantization.
+/// Shared by both the UI theme palettes (dark and light) and half-block image quantization.
 #[must_use]
 pub const fn rgb_to_color_for_depth(rgb: (u8, u8, u8), depth: ColorDepth) -> Color {
     match depth {
@@ -247,6 +247,27 @@ const DARK_ERROR_RGB: (u8, u8, u8) = (0xf7, 0x76, 0x8e);
 const DARK_EPIC_RGB: (u8, u8, u8) = (0xbb, 0x9a, 0xf7);
 const DARK_CODE_RGB: (u8, u8, u8) = (0xff, 0x9e, 0x64);
 
+// Crisp cool-paper light palette (truecolor sRGB; mapped via `rgb_to_color_for_depth` for 256-colour terminals).
+const LIGHT_BG_RGB: (u8, u8, u8) = (0xf5, 0xf7, 0xfc);
+const LIGHT_SURFACE_RGB: (u8, u8, u8) = (0xff, 0xff, 0xff);
+// Adjusted green from #d9e3fd to #d9ecfd so xterm-256 maps to index 195 (215, 255, 255) and every
+// text-bearing foreground clears WCAG AA (>= 4.5:1) on selected rows in both RGB and 256 modes.
+const LIGHT_SELECTED_BG_RGB: (u8, u8, u8) = (0xd9, 0xec, 0xfd);
+const LIGHT_TEXT_RGB: (u8, u8, u8) = (0x1f, 0x25, 0x40);
+const LIGHT_MUTED_RGB: (u8, u8, u8) = (0x56, 0x5e, 0x7d);
+const LIGHT_TABLE_HEADER_RGB: (u8, u8, u8) = (0x3b, 0x43, 0x66);
+const LIGHT_BORDER_RGB: (u8, u8, u8) = (0xc3, 0xc9, 0xdd);
+const LIGHT_ACCENT_RGB: (u8, u8, u8) = (0x2a, 0x56, 0xc6);
+const LIGHT_INFO_RGB: (u8, u8, u8) = (0x0a, 0x6a, 0x8f);
+const LIGHT_SUCCESS_RGB: (u8, u8, u8) = (0x35, 0x69, 0x1c);
+const LIGHT_WARNING_RGB: (u8, u8, u8) = (0x85, 0x50, 0x00);
+const LIGHT_ERROR_RGB: (u8, u8, u8) = (0xb8, 0x21, 0x3f);
+const LIGHT_EPIC_RGB: (u8, u8, u8) = (0x73, 0x38, 0xbd);
+// Adjusted slightly darker than #9c410a so xterm-256 maps to index 94 (135, 95, 0) and clears
+// WCAG AA (>= 4.5:1) on background, modal surface, and selected rows in both RGB and 256 modes.
+const LIGHT_CODE_RGB: (u8, u8, u8) = (0x94, 0x3c, 0x08);
+const LIGHT_OFFLINE_BG_RGB: (u8, u8, u8) = (0xff, 0xd4, 0x79);
+
 /// Semantic style tokens used across all `jtui` views and rich-text rendering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Theme {
@@ -254,9 +275,9 @@ pub struct Theme {
     pub kind: ThemeKind,
     /// Colour depth used to construct this theme.
     pub color_depth: ColorDepth,
-    /// Full-frame canvas background style (`bg` is `None` for ANSI-16 / Light so terminal bg shows through).
+    /// Full-frame canvas background style (`bg` is `None` for ANSI-16 so terminal bg shows through).
     pub bg: Style,
-    /// Raised surface style for modals and floating overlays (`bg` is `None` for ANSI-16 / Light).
+    /// Raised surface style for modals and floating overlays (`bg` is `None` for ANSI-16).
     pub surface: Style,
     /// Brand pill style (`JIRA`).
     pub brand_badge: Style,
@@ -309,10 +330,32 @@ impl Default for Theme {
 }
 
 impl Theme {
-    /// Returns `true` when this theme paints an explicit full-frame background (Dark RGB / 256).
+    /// Returns `true` when this theme paints an explicit full-frame background (RGB / 256).
     #[must_use]
     pub const fn has_explicit_bg(&self) -> bool {
         matches!(self.bg.bg, Some(Color::Rgb(_, _, _) | Color::Indexed(_)))
+    }
+
+    /// Returns the cursor style for multi-line text editors (visible on both dark and light surfaces).
+    #[must_use]
+    pub const fn text_cursor(&self) -> Style {
+        Style::new().add_modifier(Modifier::REVERSED)
+    }
+
+    /// Returns the text-selection highlight style for multi-line text editors.
+    ///
+    /// Matches [`Self::selected_row`] without bold so selected text stays legible across dark/light
+    /// RGB, xterm-256, and ANSI-16 terminals without leaking raw ANSI defaults.
+    #[must_use]
+    pub const fn text_selection(&self) -> Style {
+        let mut style = Style::new();
+        if let Some(fg) = self.selected_row.fg {
+            style = style.fg(fg);
+        }
+        if let Some(bg) = self.selected_row.bg {
+            style = style.bg(bg);
+        }
+        style
     }
 
     /// Returns the opaque canvas background sRGB triple used for compositing transparent images.
@@ -339,7 +382,7 @@ impl Theme {
     pub const fn for_kind_and_depth(kind: ThemeKind, depth: ColorDepth) -> Self {
         match kind {
             ThemeKind::Dark => Self::dark_for_depth(depth),
-            ThemeKind::Light => Self::light(),
+            ThemeKind::Light => Self::light_for_depth(depth),
         }
     }
 
@@ -463,9 +506,82 @@ impl Theme {
         }
     }
 
-    /// Light terminal palette tuned for readability on light terminal backgrounds.
+    /// Default light terminal palette using truecolor tokens.
     #[must_use]
     pub const fn light() -> Self {
+        Self::light_for_depth(ColorDepth::Rgb)
+    }
+
+    /// Light terminal palette adapted for `depth` (`Rgb`, `Indexed256`, or `Ansi16`).
+    #[must_use]
+    pub const fn light_for_depth(depth: ColorDepth) -> Self {
+        match depth {
+            ColorDepth::Rgb | ColorDepth::Indexed256 => Self::light_palette(depth),
+            ColorDepth::Ansi16 => Self::light_ansi16(),
+        }
+    }
+
+    const fn light_palette(depth: ColorDepth) -> Self {
+        let bg = rgb_to_color_for_depth(LIGHT_BG_RGB, depth);
+        let surface = rgb_to_color_for_depth(LIGHT_SURFACE_RGB, depth);
+        let selected_bg = rgb_to_color_for_depth(LIGHT_SELECTED_BG_RGB, depth);
+        let text = rgb_to_color_for_depth(LIGHT_TEXT_RGB, depth);
+        let muted = rgb_to_color_for_depth(LIGHT_MUTED_RGB, depth);
+        let table_header = rgb_to_color_for_depth(LIGHT_TABLE_HEADER_RGB, depth);
+        let border = rgb_to_color_for_depth(LIGHT_BORDER_RGB, depth);
+        let accent = rgb_to_color_for_depth(LIGHT_ACCENT_RGB, depth);
+        let info = rgb_to_color_for_depth(LIGHT_INFO_RGB, depth);
+        let success = rgb_to_color_for_depth(LIGHT_SUCCESS_RGB, depth);
+        let warning = rgb_to_color_for_depth(LIGHT_WARNING_RGB, depth);
+        let error = rgb_to_color_for_depth(LIGHT_ERROR_RGB, depth);
+        let code = rgb_to_color_for_depth(LIGHT_CODE_RGB, depth);
+        let offline_bg = rgb_to_color_for_depth(LIGHT_OFFLINE_BG_RGB, depth);
+
+        Self {
+            kind: ThemeKind::Light,
+            color_depth: depth,
+            bg: Style::new().fg(text).bg(bg),
+            surface: Style::new().fg(text).bg(surface),
+            brand_badge: Style::new()
+                .fg(surface)
+                .bg(accent)
+                .add_modifier(Modifier::BOLD),
+            accent: Style::new().fg(accent).add_modifier(Modifier::BOLD),
+            border: Style::new().fg(border),
+            border_focused: Style::new().fg(accent),
+            text: Style::new().fg(text),
+            muted: Style::new().fg(muted),
+            selected_row: Style::new()
+                .fg(text)
+                .bg(selected_bg)
+                .add_modifier(Modifier::BOLD),
+            table_header: Style::new().fg(table_header).add_modifier(Modifier::BOLD),
+            keycap: Style::new().fg(accent).add_modifier(Modifier::BOLD),
+            error: Style::new().fg(error).add_modifier(Modifier::BOLD),
+            info: Style::new().fg(info),
+            success: Style::new().fg(success).add_modifier(Modifier::BOLD),
+            code: Style::new().fg(code),
+            quote_bar: Style::new().fg(accent),
+            link: Style::new().fg(info).add_modifier(Modifier::UNDERLINED),
+            mention: Style::new().fg(accent).add_modifier(Modifier::BOLD),
+            date: Style::new().fg(table_header).add_modifier(Modifier::BOLD),
+            chip: Style::new()
+                .fg(surface)
+                .bg(accent)
+                .add_modifier(Modifier::BOLD),
+            offline_banner: Style::new()
+                .fg(text)
+                .bg(offline_bg)
+                .add_modifier(Modifier::BOLD),
+            changed: Style::new().fg(warning).add_modifier(Modifier::BOLD),
+            new_badge: Style::new()
+                .fg(surface)
+                .bg(success)
+                .add_modifier(Modifier::BOLD),
+        }
+    }
+
+    const fn light_ansi16() -> Self {
         Self {
             kind: ThemeKind::Light,
             color_depth: ColorDepth::Ansi16,
@@ -476,23 +592,25 @@ impl Theme {
                 .bg(Color::Blue)
                 .add_modifier(Modifier::BOLD),
             accent: Style::new().fg(Color::Blue).add_modifier(Modifier::BOLD),
-            border: Style::new().fg(Color::Gray),
+            border: Style::new().fg(Color::DarkGray),
             border_focused: Style::new().fg(Color::Blue),
             text: Style::new().fg(Color::Reset),
+            // DarkGray (not Gray) so secondary columns remain distinct on the Gray selected row.
             muted: Style::new().fg(Color::DarkGray),
             selected_row: Style::new()
                 .fg(Color::Black)
                 .bg(Color::Gray)
                 .add_modifier(Modifier::BOLD),
-            table_header: Style::new().fg(Color::Black).add_modifier(Modifier::BOLD),
+            // Uses Reset (never fixed Black/White without bg) so headers stay legible on any terminal bg.
+            table_header: Style::new().fg(Color::Reset).add_modifier(Modifier::BOLD),
             keycap: Style::new().fg(Color::Blue).add_modifier(Modifier::BOLD),
             error: Style::new().fg(Color::Red).add_modifier(Modifier::BOLD),
-            info: Style::new().fg(Color::Magenta),
+            info: Style::new().fg(Color::Cyan),
             success: Style::new().fg(Color::Green).add_modifier(Modifier::BOLD),
-            code: Style::new().fg(Color::Magenta),
+            code: Style::new().fg(Color::Yellow),
             quote_bar: Style::new().fg(Color::Blue),
             link: Style::new()
-                .fg(Color::Blue)
+                .fg(Color::Cyan)
                 .add_modifier(Modifier::UNDERLINED),
             mention: Style::new().fg(Color::Blue).add_modifier(Modifier::BOLD),
             date: Style::new()
@@ -506,7 +624,7 @@ impl Theme {
                 .fg(Color::Black)
                 .bg(Color::Yellow)
                 .add_modifier(Modifier::BOLD),
-            changed: Style::new().fg(Color::Magenta).add_modifier(Modifier::BOLD),
+            changed: Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD),
             new_badge: Style::new()
                 .fg(Color::White)
                 .bg(Color::Green)
@@ -553,19 +671,40 @@ impl Theme {
             (ThemeKind::Dark, ColorDepth::Ansi16, StatusCategory::Unknown) => {
                 Style::new().fg(Color::Gray)
             }
-            (ThemeKind::Light, _, StatusCategory::ToDo) => Style::new()
+            (ThemeKind::Light, depth @ (ColorDepth::Rgb | ColorDepth::Indexed256), cat) => {
+                match cat {
+                    StatusCategory::ToDo => Style::new()
+                        .fg(rgb_to_color_for_depth(LIGHT_TABLE_HEADER_RGB, depth))
+                        .add_modifier(Modifier::BOLD),
+                    StatusCategory::InProgress => Style::new()
+                        .fg(rgb_to_color_for_depth(LIGHT_INFO_RGB, depth))
+                        .add_modifier(Modifier::BOLD),
+                    StatusCategory::Review => Style::new()
+                        .fg(rgb_to_color_for_depth(LIGHT_WARNING_RGB, depth))
+                        .add_modifier(Modifier::BOLD),
+                    StatusCategory::Done => Style::new()
+                        .fg(rgb_to_color_for_depth(LIGHT_SUCCESS_RGB, depth))
+                        .add_modifier(Modifier::BOLD),
+                    StatusCategory::Unknown => {
+                        Style::new().fg(rgb_to_color_for_depth(LIGHT_MUTED_RGB, depth))
+                    }
+                }
+            }
+            (ThemeKind::Light, ColorDepth::Ansi16, StatusCategory::ToDo) => Style::new()
                 .fg(Color::DarkGray)
                 .add_modifier(Modifier::BOLD),
-            (ThemeKind::Light, _, StatusCategory::InProgress) => {
-                Style::new().fg(Color::Blue).add_modifier(Modifier::BOLD)
+            (ThemeKind::Light, ColorDepth::Ansi16, StatusCategory::InProgress) => {
+                Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD)
             }
-            (ThemeKind::Light, _, StatusCategory::Review) => {
-                Style::new().fg(Color::Magenta).add_modifier(Modifier::BOLD)
+            (ThemeKind::Light, ColorDepth::Ansi16, StatusCategory::Review) => {
+                Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD)
             }
-            (ThemeKind::Light, _, StatusCategory::Done) => {
+            (ThemeKind::Light, ColorDepth::Ansi16, StatusCategory::Done) => {
                 Style::new().fg(Color::Green).add_modifier(Modifier::BOLD)
             }
-            (ThemeKind::Light, _, StatusCategory::Unknown) => Style::new().fg(Color::DarkGray),
+            (ThemeKind::Light, ColorDepth::Ansi16, StatusCategory::Unknown) => {
+                Style::new().fg(Color::DarkGray)
+            }
         }
     }
 
@@ -589,11 +728,20 @@ impl Theme {
                 "epic" => Style::new().fg(Color::LightMagenta),
                 _ => Style::new().fg(Color::Cyan),
             },
-            (ThemeKind::Light, _) => match lower.as_str() {
+            (ThemeKind::Light, depth @ (ColorDepth::Rgb | ColorDepth::Indexed256)) => {
+                let rgb = match lower.as_str() {
+                    "bug" | "defect" => LIGHT_ERROR_RGB,
+                    "story" | "feature" => LIGHT_SUCCESS_RGB,
+                    "epic" => LIGHT_EPIC_RGB,
+                    _ => LIGHT_INFO_RGB,
+                };
+                Style::new().fg(rgb_to_color_for_depth(rgb, depth))
+            }
+            (ThemeKind::Light, ColorDepth::Ansi16) => match lower.as_str() {
                 "bug" | "defect" => Style::new().fg(Color::Red),
                 "story" | "feature" => Style::new().fg(Color::Green),
                 "epic" => Style::new().fg(Color::Magenta),
-                _ => Style::new().fg(Color::Blue),
+                _ => Style::new().fg(Color::Cyan),
             },
         }
     }
@@ -623,10 +771,24 @@ impl Theme {
                 "low" | "lowest" | "minor" => Style::new().fg(Color::Cyan),
                 _ => self.muted,
             },
-            (ThemeKind::Light, _) => match lower.as_str() {
+            (ThemeKind::Light, depth @ (ColorDepth::Rgb | ColorDepth::Indexed256)) => {
+                match lower.as_str() {
+                    "highest" | "blocker" | "critical" | "high" => {
+                        Style::new().fg(rgb_to_color_for_depth(LIGHT_ERROR_RGB, depth))
+                    }
+                    "medium" | "normal" => {
+                        Style::new().fg(rgb_to_color_for_depth(LIGHT_WARNING_RGB, depth))
+                    }
+                    "low" | "lowest" | "minor" => {
+                        Style::new().fg(rgb_to_color_for_depth(LIGHT_INFO_RGB, depth))
+                    }
+                    _ => self.muted,
+                }
+            }
+            (ThemeKind::Light, ColorDepth::Ansi16) => match lower.as_str() {
                 "highest" | "blocker" | "critical" | "high" => Style::new().fg(Color::Red),
-                "medium" | "normal" => Style::new().fg(Color::Magenta),
-                "low" | "lowest" | "minor" => Style::new().fg(Color::Blue),
+                "medium" | "normal" => Style::new().fg(Color::Yellow),
+                "low" | "lowest" | "minor" => Style::new().fg(Color::Cyan),
                 _ => self.muted,
             },
         }
@@ -655,9 +817,21 @@ impl Theme {
                 PanelKind::Success => Color::Green,
                 PanelKind::Custom(_) => Color::Gray,
             },
-            (ThemeKind::Light, _) => match kind {
-                PanelKind::Info => Color::Blue,
-                PanelKind::Note | PanelKind::Warning => Color::Magenta,
+            (ThemeKind::Light, depth @ (ColorDepth::Rgb | ColorDepth::Indexed256)) => {
+                let rgb = match kind {
+                    PanelKind::Info => LIGHT_INFO_RGB,
+                    PanelKind::Note => LIGHT_EPIC_RGB,
+                    PanelKind::Warning => LIGHT_WARNING_RGB,
+                    PanelKind::Error => LIGHT_ERROR_RGB,
+                    PanelKind::Success => LIGHT_SUCCESS_RGB,
+                    PanelKind::Custom(_) => LIGHT_TABLE_HEADER_RGB,
+                };
+                rgb_to_color_for_depth(rgb, depth)
+            }
+            (ThemeKind::Light, ColorDepth::Ansi16) => match kind {
+                PanelKind::Info => Color::Cyan,
+                PanelKind::Note => Color::Magenta,
+                PanelKind::Warning => Color::Yellow,
                 PanelKind::Error => Color::Red,
                 PanelKind::Success => Color::Green,
                 PanelKind::Custom(_) => Color::DarkGray,
@@ -690,11 +864,23 @@ impl Theme {
                 "purple" => Color::LightMagenta,
                 _ => Color::Gray,
             },
-            (ThemeKind::Light, _) => match lower.as_str() {
+            (ThemeKind::Light, depth @ (ColorDepth::Rgb | ColorDepth::Indexed256)) => {
+                let rgb = match lower.as_str() {
+                    "green" => LIGHT_SUCCESS_RGB,
+                    "blue" => LIGHT_INFO_RGB,
+                    "yellow" => LIGHT_WARNING_RGB,
+                    "red" => LIGHT_ERROR_RGB,
+                    "purple" => LIGHT_EPIC_RGB,
+                    _ => LIGHT_TABLE_HEADER_RGB,
+                };
+                rgb_to_color_for_depth(rgb, depth)
+            }
+            (ThemeKind::Light, ColorDepth::Ansi16) => match lower.as_str() {
                 "green" => Color::Green,
-                "blue" => Color::Blue,
-                "yellow" | "purple" => Color::Magenta,
+                "blue" => Color::Cyan,
+                "yellow" => Color::Yellow,
                 "red" => Color::Red,
+                "purple" => Color::Magenta,
                 _ => Color::DarkGray,
             },
         };
@@ -744,27 +930,70 @@ mod tests {
     }
 
     #[test]
-    fn light_theme_differs_from_dark_theme_tokens_and_is_depth_independent() {
-        let dark = Theme::dark();
-        let light = Theme::light();
-        assert_ne!(dark.brand_badge, light.brand_badge);
-        assert_ne!(dark.accent, light.accent);
-        assert_ne!(dark.selected_row, light.selected_row);
+    fn light_theme_adapts_by_color_depth_and_differs_from_dark() {
+        let dark_rgb = Theme::dark();
+        let light_rgb = Theme::light();
+        let light_256 = Theme::light_for_depth(ColorDepth::Indexed256);
+        let light_ansi = Theme::light_for_depth(ColorDepth::Ansi16);
+
+        assert_eq!(Theme::default(), dark_rgb);
+        assert_eq!(ThemeKind::default(), ThemeKind::Dark);
+        assert_ne!(dark_rgb.brand_badge, light_rgb.brand_badge);
+        assert_ne!(dark_rgb.accent, light_rgb.accent);
+        assert_ne!(dark_rgb.selected_row, light_rgb.selected_row);
+        assert_ne!(dark_rgb.bg, light_rgb.bg);
         assert_eq!(ThemeKind::Dark.toggle(), ThemeKind::Light);
         assert_eq!(ThemeKind::Light.toggle(), ThemeKind::Dark);
 
         assert_eq!(
             Theme::for_kind_and_depth(ThemeKind::Light, ColorDepth::Rgb),
-            light
+            light_rgb
         );
         assert_eq!(
             Theme::for_kind_and_depth(ThemeKind::Light, ColorDepth::Indexed256),
-            light
+            light_256
         );
         assert_eq!(
             Theme::for_kind_and_depth(ThemeKind::Light, ColorDepth::Ansi16),
-            light
+            light_ansi
         );
+        assert_ne!(light_rgb, light_256);
+        assert_ne!(light_rgb, light_ansi);
+        assert_ne!(light_256, light_ansi);
+        assert!(light_rgb.has_explicit_bg());
+        assert!(light_256.has_explicit_bg());
+        assert!(!light_ansi.has_explicit_bg());
+    }
+
+    #[test]
+    fn dark_theme_values_are_unchanged() {
+        let rgb = Theme::dark_for_depth(ColorDepth::Rgb);
+        assert_eq!(rgb.bg.bg, Some(Color::Rgb(0x1a, 0x1b, 0x26)));
+        assert_eq!(rgb.surface.bg, Some(Color::Rgb(0x24, 0x28, 0x3b)));
+        assert_eq!(rgb.selected_row.bg, Some(Color::Rgb(0x2b, 0x33, 0x52)));
+        assert_eq!(rgb.text.fg, Some(Color::Rgb(0xc8, 0xd3, 0xf5)));
+        assert_eq!(rgb.muted.fg, Some(Color::Rgb(0x96, 0x9f, 0xc7)));
+        assert_eq!(rgb.table_header.fg, Some(Color::Rgb(0xa9, 0xb4, 0xdd)));
+        assert_eq!(rgb.border.fg, Some(Color::Rgb(0x3b, 0x42, 0x61)));
+        assert_eq!(rgb.accent.fg, Some(Color::Rgb(0x7a, 0xa2, 0xf7)));
+        assert_eq!(rgb.info.fg, Some(Color::Rgb(0x7d, 0xcf, 0xff)));
+        assert_eq!(rgb.success.fg, Some(Color::Rgb(0x9e, 0xce, 0x6a)));
+        assert_eq!(rgb.changed.fg, Some(Color::Rgb(0xe0, 0xaf, 0x68)));
+        assert_eq!(rgb.error.fg, Some(Color::Rgb(0xf7, 0x76, 0x8e)));
+        assert_eq!(rgb.code.fg, Some(Color::Rgb(0xff, 0x9e, 0x64)));
+        assert_eq!(
+            rgb.issue_type_style("Epic").fg,
+            Some(Color::Rgb(0xbb, 0x9a, 0xf7))
+        );
+
+        let ansi = Theme::dark_for_depth(ColorDepth::Ansi16);
+        assert_eq!(ansi.bg.bg, None);
+        assert_eq!(ansi.surface.bg, None);
+        assert_eq!(ansi.text.fg, Some(Color::Reset));
+        assert_eq!(ansi.muted.fg, Some(Color::Gray));
+        assert_eq!(ansi.selected_row.bg, Some(Color::DarkGray));
+        assert_eq!(ansi.table_header.fg, Some(Color::White));
+        assert_eq!(ansi.accent.fg, Some(Color::Cyan));
     }
 
     #[test]
@@ -1221,6 +1450,366 @@ mod tests {
         );
     }
 
+    fn assert_light_palette_wcag(depth: ColorDepth) {
+        let theme = Theme::light_for_depth(depth);
+        let bg_color = theme.bg.bg.expect("light RGB/256 theme sets explicit bg");
+        let surface_color = theme
+            .surface
+            .bg
+            .expect("light RGB/256 theme sets explicit surface bg");
+        let sel_color = theme
+            .selected_row
+            .bg
+            .expect("light RGB/256 theme sets selected row bg");
+
+        if depth == ColorDepth::Indexed256 {
+            for (name, c) in [
+                ("bg", bg_color),
+                ("surface", surface_color),
+                ("selected_row", sel_color),
+                ("border", theme.border.fg.expect("border fg")),
+                (
+                    "border_focused",
+                    theme.border_focused.fg.expect("border_focused fg"),
+                ),
+            ] {
+                match c {
+                    Color::Indexed(idx) => {
+                        assert!(idx >= 16, "{name} must not map to ANSI 0..15: {idx}");
+                    }
+                    other => panic!("{name}: expected Indexed colour, got {other:?}"),
+                }
+            }
+        } else {
+            assert_ne!(
+                bg_color, surface_color,
+                "RGB light surface must differ from bg"
+            );
+            assert_ne!(bg_color, sel_color);
+            assert_ne!(surface_color, sel_color);
+        }
+
+        let bg = color_to_rgb(bg_color);
+        let surface = color_to_rgb(surface_color);
+        let sel_bg = color_to_rgb(sel_color);
+
+        let text_fg = color_to_rgb(theme.text.fg.expect("text fg"));
+        assert!(
+            contrast_ratio(text_fg, bg) >= 7.0,
+            "{depth:?} light text on bg contrast {:.2} < 7.0",
+            contrast_ratio(text_fg, bg)
+        );
+        assert!(
+            contrast_ratio(text_fg, surface) >= 7.0,
+            "{depth:?} light text on surface contrast {:.2} < 7.0",
+            contrast_ratio(text_fg, surface)
+        );
+        assert!(
+            contrast_ratio(text_fg, sel_bg) >= 7.0,
+            "{depth:?} light text on selected_row contrast {:.2} < 7.0",
+            contrast_ratio(text_fg, sel_bg)
+        );
+
+        // Every text-bearing token >= 4.5:1 on background, raised surface, and selected row.
+        for (name, style) in [
+            ("text", theme.text),
+            ("muted", theme.muted),
+            ("table_header", theme.table_header),
+            ("accent", theme.accent),
+            ("keycap", theme.keycap),
+            ("error", theme.error),
+            ("info", theme.info),
+            ("success", theme.success),
+            ("code", theme.code),
+            ("quote_bar", theme.quote_bar),
+            ("link", theme.link),
+            ("mention", theme.mention),
+            ("date", theme.date),
+            ("changed", theme.changed),
+        ] {
+            let color = style.fg.expect("token has fg");
+            if depth == ColorDepth::Indexed256 {
+                match color {
+                    Color::Indexed(idx) => {
+                        assert!(idx >= 16, "{name} must not map to ANSI 0..15: {idx}");
+                    }
+                    other => panic!("{name}: expected Indexed colour, got {other:?}"),
+                }
+            }
+            let fg = color_to_rgb(color);
+            for (bg_name, bg_rgb) in [("bg", bg), ("surface", surface), ("selected_row", sel_bg)] {
+                let cr = contrast_ratio(fg, bg_rgb);
+                assert!(
+                    cr >= 4.5,
+                    "{depth:?} light {name} on {bg_name} contrast {cr:.2} < 4.5"
+                );
+            }
+        }
+
+        // Status badges >= 4.5:1 on bg, surface, and selected row, and 4 main categories distinct.
+        for cat in [
+            StatusCategory::ToDo,
+            StatusCategory::InProgress,
+            StatusCategory::Review,
+            StatusCategory::Done,
+            StatusCategory::Unknown,
+        ] {
+            let color = theme.status_badge(cat).fg.expect("status fg");
+            if depth == ColorDepth::Indexed256 {
+                assert!(matches!(color, Color::Indexed(16..=255)));
+            }
+            let fg = color_to_rgb(color);
+            for (bg_name, bg_rgb) in [("bg", bg), ("surface", surface), ("selected_row", sel_bg)] {
+                let cr = contrast_ratio(fg, bg_rgb);
+                assert!(
+                    cr >= 4.5,
+                    "{depth:?} light status {cat:?} on {bg_name} contrast {cr:.2} < 4.5"
+                );
+            }
+        }
+        let distinct_statuses = [
+            theme.status_badge(StatusCategory::ToDo).fg,
+            theme.status_badge(StatusCategory::InProgress).fg,
+            theme.status_badge(StatusCategory::Review).fg,
+            theme.status_badge(StatusCategory::Done).fg,
+        ];
+        for i in 0..distinct_statuses.len() {
+            for j in (i + 1)..distinct_statuses.len() {
+                assert_ne!(
+                    distinct_statuses[i], distinct_statuses[j],
+                    "{depth:?} light status categories {i} and {j} must be clearly distinct"
+                );
+            }
+        }
+
+        for pri in [
+            Some("Highest"),
+            Some("High"),
+            Some("Medium"),
+            Some("Low"),
+            Some("Lowest"),
+            None,
+        ] {
+            let color = theme.priority_style(pri).fg.expect("priority fg");
+            if depth == ColorDepth::Indexed256 {
+                assert!(matches!(color, Color::Indexed(16..=255)));
+            }
+            let fg = color_to_rgb(color);
+            for (bg_name, bg_rgb) in [("bg", bg), ("surface", surface), ("selected_row", sel_bg)] {
+                let cr = contrast_ratio(fg, bg_rgb);
+                assert!(
+                    cr >= 4.5,
+                    "{depth:?} light priority {pri:?} on {bg_name} contrast {cr:.2} < 4.5"
+                );
+            }
+        }
+
+        for itype in [
+            "Bug", "Defect", "Story", "Feature", "Epic", "Task", "Sub-task",
+        ] {
+            let color = theme.issue_type_style(itype).fg.expect("issue type fg");
+            if depth == ColorDepth::Indexed256 {
+                assert!(matches!(color, Color::Indexed(16..=255)));
+            }
+            let fg = color_to_rgb(color);
+            for (bg_name, bg_rgb) in [("bg", bg), ("surface", surface), ("selected_row", sel_bg)] {
+                let cr = contrast_ratio(fg, bg_rgb);
+                assert!(
+                    cr >= 4.5,
+                    "{depth:?} light issue type {itype} on {bg_name} contrast {cr:.2} < 4.5"
+                );
+            }
+        }
+
+        for panel in [
+            PanelKind::Info,
+            PanelKind::Note,
+            PanelKind::Warning,
+            PanelKind::Error,
+            PanelKind::Success,
+            PanelKind::Custom("custom".to_string()),
+        ] {
+            let color = theme.panel_border_style(&panel).fg.expect("panel fg");
+            if depth == ColorDepth::Indexed256 {
+                assert!(matches!(color, Color::Indexed(16..=255)));
+            }
+            let fg = color_to_rgb(color);
+            for (bg_name, bg_rgb) in [("bg", bg), ("surface", surface), ("selected_row", sel_bg)] {
+                let cr = contrast_ratio(fg, bg_rgb);
+                assert!(
+                    cr >= 4.5,
+                    "{depth:?} light panel {panel:?} on {bg_name} contrast {cr:.2} < 4.5"
+                );
+            }
+        }
+
+        for pill in [
+            Some("green"),
+            Some("blue"),
+            Some("yellow"),
+            Some("red"),
+            Some("purple"),
+            None,
+        ] {
+            let color = theme.status_pill_style(pill).fg.expect("pill fg");
+            if depth == ColorDepth::Indexed256 {
+                assert!(matches!(color, Color::Indexed(16..=255)));
+            }
+            let fg = color_to_rgb(color);
+            for (bg_name, bg_rgb) in [("bg", bg), ("surface", surface), ("selected_row", sel_bg)] {
+                let cr = contrast_ratio(fg, bg_rgb);
+                assert!(
+                    cr >= 4.5,
+                    "{depth:?} light status pill {pill:?} on {bg_name} contrast {cr:.2} < 4.5"
+                );
+            }
+        }
+
+        // Badges and text selection >= 4.5:1 on their own background.
+        for (name, style) in [
+            ("brand_badge", theme.brand_badge),
+            ("chip", theme.chip),
+            ("offline_banner", theme.offline_banner),
+            ("new_badge", theme.new_badge),
+            ("selected_row", theme.selected_row),
+            ("text_selection", theme.text_selection()),
+        ] {
+            let fg_c = style.fg.expect("badge fg");
+            let bg_c = style.bg.expect("badge bg");
+            if depth == ColorDepth::Indexed256 {
+                assert!(matches!(fg_c, Color::Indexed(16..=255)));
+                assert!(matches!(bg_c, Color::Indexed(16..=255)));
+            }
+            let cr = contrast_ratio(color_to_rgb(fg_c), color_to_rgb(bg_c));
+            assert!(cr >= 4.5, "{depth:?} light {name} contrast {cr:.2} < 4.5");
+        }
+    }
+
+    #[test]
+    fn rgb_light_theme_meets_wcag_contrast_requirements() {
+        assert_light_palette_wcag(ColorDepth::Rgb);
+    }
+
+    #[test]
+    fn indexed_256_light_theme_meets_wcag_contrast_requirements() {
+        assert_light_palette_wcag(ColorDepth::Indexed256);
+    }
+
+    #[test]
+    fn ansi16_light_theme_keeps_terminal_bg_and_avoids_bare_black_or_white_text() {
+        let theme = Theme::light_for_depth(ColorDepth::Ansi16);
+        assert!(!theme.has_explicit_bg());
+        assert_eq!(theme.bg.bg, None);
+        assert_eq!(theme.surface.bg, None);
+        assert_ne!(
+            theme.muted.fg, theme.selected_row.bg,
+            "ANSI-16 light muted fg must not equal selected_row bg"
+        );
+
+        let check_style = |label: &str, style: Style| {
+            if style.bg.is_none() {
+                assert_ne!(
+                    style.fg,
+                    Some(Color::Black),
+                    "ANSI-16 light {label} must not set Color::Black fg without an explicit bg"
+                );
+                assert_ne!(
+                    style.fg,
+                    Some(Color::White),
+                    "ANSI-16 light {label} must not set Color::White fg without an explicit bg"
+                );
+            }
+            assert!(!matches!(
+                style.fg,
+                Some(Color::Rgb(_, _, _) | Color::Indexed(_))
+            ));
+            assert!(!matches!(
+                style.bg,
+                Some(Color::Rgb(_, _, _) | Color::Indexed(_))
+            ));
+        };
+
+        for (name, style) in [
+            ("bg", theme.bg),
+            ("surface", theme.surface),
+            ("brand_badge", theme.brand_badge),
+            ("accent", theme.accent),
+            ("border", theme.border),
+            ("border_focused", theme.border_focused),
+            ("text", theme.text),
+            ("muted", theme.muted),
+            ("selected_row", theme.selected_row),
+            ("table_header", theme.table_header),
+            ("keycap", theme.keycap),
+            ("error", theme.error),
+            ("info", theme.info),
+            ("success", theme.success),
+            ("code", theme.code),
+            ("quote_bar", theme.quote_bar),
+            ("link", theme.link),
+            ("mention", theme.mention),
+            ("date", theme.date),
+            ("chip", theme.chip),
+            ("offline_banner", theme.offline_banner),
+            ("changed", theme.changed),
+            ("new_badge", theme.new_badge),
+            ("text_selection", theme.text_selection()),
+        ] {
+            check_style(name, style);
+        }
+
+        for cat in [
+            StatusCategory::ToDo,
+            StatusCategory::InProgress,
+            StatusCategory::Review,
+            StatusCategory::Done,
+            StatusCategory::Unknown,
+        ] {
+            check_style(&format!("status_badge({cat:?})"), theme.status_badge(cat));
+        }
+        let distinct_statuses = [
+            theme.status_badge(StatusCategory::ToDo).fg,
+            theme.status_badge(StatusCategory::InProgress).fg,
+            theme.status_badge(StatusCategory::Review).fg,
+            theme.status_badge(StatusCategory::Done).fg,
+        ];
+        for i in 0..distinct_statuses.len() {
+            for j in (i + 1)..distinct_statuses.len() {
+                assert_ne!(distinct_statuses[i], distinct_statuses[j]);
+            }
+        }
+
+        for itype in ["Bug", "Story", "Epic", "Task"] {
+            check_style(itype, theme.issue_type_style(itype));
+        }
+        for pri in [Some("High"), Some("Medium"), Some("Low"), None] {
+            check_style(&format!("priority({pri:?})"), theme.priority_style(pri));
+        }
+        for panel in [
+            PanelKind::Info,
+            PanelKind::Note,
+            PanelKind::Warning,
+            PanelKind::Error,
+            PanelKind::Success,
+            PanelKind::Custom("x".to_string()),
+        ] {
+            check_style(
+                &format!("panel({panel:?})"),
+                theme.panel_border_style(&panel),
+            );
+        }
+        for pill in [
+            Some("green"),
+            Some("blue"),
+            Some("yellow"),
+            Some("red"),
+            Some("purple"),
+            None,
+        ] {
+            check_style(&format!("pill({pill:?})"), theme.status_pill_style(pill));
+        }
+    }
+
     #[test]
     fn theme_canvas_bg_rgb_matches_theme_background() {
         assert_eq!(
@@ -1236,6 +1825,18 @@ mod tests {
             Theme::dark_for_depth(ColorDepth::Ansi16).canvas_bg_rgb(),
             (0, 0, 0)
         );
-        assert_eq!(Theme::light().canvas_bg_rgb(), (255, 255, 255));
+        assert_eq!(
+            Theme::light_for_depth(ColorDepth::Rgb).canvas_bg_rgb(),
+            LIGHT_BG_RGB
+        );
+        let light_256 = Theme::light_for_depth(ColorDepth::Indexed256);
+        let Color::Indexed(light_bg_idx) = light_256.bg.bg.expect("light 256 bg") else {
+            panic!("expected indexed light bg");
+        };
+        assert_eq!(light_256.canvas_bg_rgb(), xterm256_to_rgb(light_bg_idx));
+        assert_eq!(
+            Theme::light_for_depth(ColorDepth::Ansi16).canvas_bg_rgb(),
+            (255, 255, 255)
+        );
     }
 }

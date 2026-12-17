@@ -417,7 +417,7 @@ pub struct App {
     pub keymap: Keymap,
     /// Active UI theme (`Dark` or `Light`), switchable via `config.toml` or `:theme`.
     pub theme_kind: ThemeKind,
-    /// Detected terminal colour depth controlling RGB, xterm-256, or ANSI-16 dark rendering.
+    /// Detected terminal colour depth controlling RGB, xterm-256, or ANSI-16 theme rendering.
     ///
     /// Defaults to [`ColorDepth::Rgb`] in [`App::new`] for deterministic tests; initialized at
     /// runtime from `COLORTERM` / `TERM` via [`crate::ui::theme::detect_color_depth`].

@@ -468,7 +468,11 @@ fn transparent_png_composites_onto_theme_background_across_themes_and_depths() {
             Color::Indexed(rgb_to_xterm256(0x1a, 0x1b, 0x26)),
         ),
         (ThemeKind::Dark, ColorDepth::Ansi16, Color::Black),
-        (ThemeKind::Light, ColorDepth::Rgb, Color::Rgb(255, 255, 255)),
+        (
+            ThemeKind::Light,
+            ColorDepth::Rgb,
+            Color::Rgb(0xf5, 0xf7, 0xfc),
+        ),
         (
             ThemeKind::Light,
             ColorDepth::Indexed256,

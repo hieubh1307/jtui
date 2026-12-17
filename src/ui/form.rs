@@ -24,7 +24,9 @@ use crate::app::{
 use crate::config::IssueTemplate;
 use crate::doc::compose::{doc_to_markdown, markdown_to_adf, markdown_to_wiki};
 use crate::domain::{AllowedValue, DeploymentType, FieldMeta, Issue, IssueTypeMeta, User};
-use crate::ui::layout::{clear_modal_area, fit_to_width, text_input_spans, truncate_to_width};
+use crate::ui::layout::{
+    clear_modal_area, fit_to_width, render_themed_textarea, text_input_spans, truncate_to_width,
+};
 use crate::ui::theme::Theme;
 
 /// Special field key used for the optional transition note/comment field.
@@ -2808,16 +2810,8 @@ fn render_field_control(
                     )),
                     inner,
                 );
-            } else if focused {
-                // Paint area with theme text style and render the live TextArea widget directly
-                // (without cloning) so viewport scrolling follows the cursor across frames.
-                frame.render_widget(Block::default().style(theme.text), inner);
-                frame.render_widget(ta.widget(), inner);
             } else {
-                let mut unfocused = ta.widget().clone();
-                unfocused.set_style(theme.text);
-                unfocused.set_cursor_style(Style::default());
-                frame.render_widget(&unfocused, inner);
+                render_themed_textarea(frame, inner, ta.widget(), focused, theme);
             }
         }
         FieldControl::UserPicker(picker) => {

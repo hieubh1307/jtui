@@ -129,7 +129,11 @@ pub fn render_links(
             )),
             Cell::from(Span::styled(
                 truncate_to_width(&item.target.summary, summary_w),
-                theme.text,
+                if is_sel {
+                    theme.selected_row
+                } else {
+                    theme.text
+                },
             )),
         ])
         .height(1);

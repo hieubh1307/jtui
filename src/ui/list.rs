@@ -680,7 +680,14 @@ fn build_issue_row<'a>(
             pri_label,
             theme.priority_style(issue.priority.as_deref()),
         )),
-        Cell::from(Span::styled(summary_label, theme.text)),
+        Cell::from(Span::styled(
+            summary_label,
+            if selected {
+                theme.selected_row
+            } else {
+                theme.text
+            },
+        )),
     ];
 
     if cols.show_assignee {

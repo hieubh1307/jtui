@@ -999,6 +999,8 @@ mod tests {
             (ThemeKind::Dark, ColorDepth::Rgb),
             (ThemeKind::Dark, ColorDepth::Indexed256),
             (ThemeKind::Dark, ColorDepth::Ansi16),
+            (ThemeKind::Light, ColorDepth::Rgb),
+            (ThemeKind::Light, ColorDepth::Indexed256),
             (ThemeKind::Light, ColorDepth::Ansi16),
         ] {
             let theme = Theme::for_kind_and_depth(kind, depth);

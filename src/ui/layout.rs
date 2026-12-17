@@ -5,6 +5,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
 use ratatui::widgets::{Block, Clear};
+use ratatui_textarea::TextArea;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -16,6 +17,69 @@ pub fn clear_modal_area(frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
     frame.render_widget(Clear, area);
     if theme.has_explicit_bg() {
         frame.render_widget(Block::default().style(theme.surface), area);
+    }
+}
+
+/// Renders a `ratatui_textarea::TextArea` styled with `theme` (`text`, `muted` placeholder,
+/// `text_cursor`, and `text_selection`), keeping live viewport scroll synced when `focused`.
+pub fn render_themed_textarea(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    textarea: &TextArea<'static>,
+    focused: bool,
+    theme: &Theme,
+) {
+    let text_style = theme.text;
+    let cursor_style = if focused {
+        theme.text_cursor()
+    } else {
+        Style::default()
+    };
+    let selection_style = theme.text_selection();
+
+    if textarea.is_empty() {
+        let mut view = textarea.clone();
+        view.set_style(text_style);
+        view.set_placeholder_style(theme.muted);
+        view.set_cursor_style(cursor_style);
+        view.set_selection_style(selection_style);
+        frame.render_widget(&view, area);
+        return;
+    }
+
+    if focused {
+        // Render the live TextArea first so its interior-mutable viewport and wrap area stay
+        // synced across frames as the cursor moves.
+        frame.render_widget(Block::default().style(text_style), area);
+        frame.render_widget(textarea, area);
+
+        // When a text selection is active or the live widget's styles differ from the active
+        // theme (e.g. after `:theme` switching), re-render from a clone carrying the freshly
+        // updated viewport so cursor and selection cells always match `theme` cleanly.
+        if textarea.selection_range().is_some()
+            || textarea.style() != text_style
+            || textarea.cursor_style() != cursor_style
+        {
+            let mut themed = textarea.clone();
+            themed.set_style(text_style);
+            themed.set_placeholder_style(theme.muted);
+            themed.set_cursor_style(cursor_style);
+            themed.set_selection_style(selection_style);
+            if theme.has_explicit_bg() {
+                frame.render_widget(Block::default().style(theme.surface), area);
+            } else {
+                frame.render_widget(Clear, area);
+                frame.render_widget(Block::default().style(text_style), area);
+            }
+            frame.render_widget(&themed, area);
+        }
+    } else {
+        let mut unfocused = textarea.clone();
+        unfocused.set_style(text_style);
+        unfocused.set_placeholder_style(theme.muted);
+        unfocused.set_cursor_style(Style::default());
+        unfocused.set_selection_style(selection_style);
+        frame.render_widget(&unfocused, area);
     }
 }
 

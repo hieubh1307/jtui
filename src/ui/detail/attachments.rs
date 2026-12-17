@@ -201,7 +201,11 @@ fn render_attachments_table(
             )),
             Cell::from(Span::styled(
                 format!("{:>8}", format_bytes(att.size_bytes)),
-                theme.text,
+                if is_sel {
+                    theme.selected_row
+                } else {
+                    theme.text
+                },
             )),
         ];
         if show_author_date {
