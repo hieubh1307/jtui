@@ -76,6 +76,12 @@ async fn main() -> Result<()> {
         backend.deployment_type(),
     );
 
+    if !app.startup_warnings.is_empty() {
+        for warn in &app.startup_warnings {
+            eprintln!("jtui warning: {warn}");
+        }
+    }
+
     run_tui(app, backend).await
 }
 

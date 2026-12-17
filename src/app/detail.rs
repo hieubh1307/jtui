@@ -106,6 +106,8 @@ pub struct DetailState {
     pub comments_next: Option<PageCursor>,
     /// True while fetching comments from `backend.comments(...)`.
     pub comments_loading: bool,
+    /// Last comments fetch error message, if any.
+    pub comments_error: Option<String>,
     /// Vertical line scroll offset on the Overview tab (`usize::MAX` snaps to bottom).
     pub overview_scroll: usize,
     /// Vertical line scroll offset on the Comments tab (`usize::MAX` snaps to bottom).
@@ -138,6 +140,7 @@ impl DetailState {
             comments_total,
             comments_next: None,
             comments_loading: false,
+            comments_error: None,
             overview_scroll: 0,
             comments_scroll: 0,
             attachment_selected: 0,
@@ -151,6 +154,7 @@ impl DetailState {
         self.loading = false;
         self.full_loaded = true;
         self.error = None;
+        self.comments_error = None;
         if !issue.comments.is_empty() || self.comments.is_empty() {
             self.comments = issue.comments.clone();
         }

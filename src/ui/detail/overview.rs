@@ -131,7 +131,7 @@ fn render_description_pane(
             if detail.loading && !detail.full_loaded {
                 scrollable.lines.push(Line::raw(""));
                 scrollable.lines.push(Line::from(Span::styled(
-                    "Loading full issue description…",
+                    format!("{} Loading full issue description…", app.spinner_frame()),
                     theme.info,
                 )));
             }
@@ -141,12 +141,16 @@ fn render_description_pane(
             let mut fallback = crate::ui::detail::inline_media::ScrollableContent::default();
             if let Some(err) = &detail.error {
                 fallback.lines.push(Line::from(Span::styled(
-                    format!("Failed to load issue {}: {err}", detail.key),
+                    format!("✗ Failed to load issue {}: {err}", detail.key),
                     theme.error,
+                )));
+                fallback.lines.push(Line::from(Span::styled(
+                    "Press r to retry · Esc to go back.",
+                    theme.muted,
                 )));
             } else {
                 fallback.lines.push(Line::from(Span::styled(
-                    format!("Loading {} from Jira…", detail.key),
+                    format!("{} Loading {} from Jira…", app.spinner_frame(), detail.key),
                     theme.info,
                 )));
             }

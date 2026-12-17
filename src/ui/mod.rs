@@ -20,13 +20,14 @@ use crate::ui::detail::composer::{render_composer_overlay, render_confirm_overla
 use crate::ui::detail::render_detail;
 use crate::ui::footer::render_footer;
 use crate::ui::form::render_transition_overlay;
+use crate::ui::help::render_help_overlay;
 use crate::ui::image_viewer::render_image_viewer;
 use crate::ui::list::render_list;
-use crate::ui::theme::Theme;
+use crate::ui::palette::render_palette_overlay;
 
 /// Top-level pure TEA view function: renders the active screen, optional overlay, and footer bar without I/O.
 pub fn view(frame: &mut Frame<'_>, app: &App) {
-    let theme = Theme::default();
+    let theme = app.theme();
     let root = Layout::vertical([Constraint::Min(8), Constraint::Length(1)]).split(frame.area());
 
     match app.active_screen() {
@@ -52,6 +53,8 @@ pub fn view(frame: &mut Frame<'_>, app: &App) {
                 );
             }
             Overlay::Confirm(confirm) => render_confirm_overlay(frame, root[0], confirm, &theme),
+            Overlay::Palette(palette) => render_palette_overlay(frame, root[0], palette, &theme),
+            Overlay::Help(help) => render_help_overlay(frame, root[0], help, app, &theme),
         }
     }
 

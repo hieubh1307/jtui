@@ -161,16 +161,25 @@ fn render_canvas(
     } else {
         let (msg, style) = match app.media.image_state(&att.id) {
             Some(ImageLoadState::Failed(err)) => (
-                format!("Failed to load {}: {err}", att.filename),
+                format!(
+                    "✗ Failed to load {}: {err} (press o open · s save · Esc back)",
+                    att.filename
+                ),
                 theme.error,
             ),
             Some(ImageLoadState::Ready(_)) => (
-                format!("Rendering {} ({})…", att.filename, viewer.zoom.label()),
+                format!(
+                    "{} Rendering {} ({})…",
+                    app.spinner_frame(),
+                    att.filename,
+                    viewer.zoom.label()
+                ),
                 theme.info,
             ),
-            Some(ImageLoadState::Loading) | None => {
-                (format!("Loading {}…", att.filename), theme.info)
-            }
+            Some(ImageLoadState::Loading) | None => (
+                format!("{} Loading {}…", app.spinner_frame(), att.filename),
+                theme.info,
+            ),
         };
         render_centered_message(frame, padded, &msg, style);
     }

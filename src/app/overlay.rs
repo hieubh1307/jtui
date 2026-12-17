@@ -4,6 +4,8 @@ use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config as MatcherConfig, Matcher, Utf32Str};
 
 use crate::app::composer::ComposerOverlay;
+use crate::app::keymap::KeyContext;
+use crate::app::palette::PaletteOverlay;
 use crate::domain::{StatusCategory, Transition};
 use crate::ui::form::FormState;
 
@@ -32,6 +34,26 @@ pub struct ConfirmOverlay {
     pub action: ConfirmAction,
 }
 
+/// Scrollable keyboard shortcuts help overlay generated from the live [`crate::app::keymap::Keymap`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HelpOverlay {
+    /// Context that was active when `?` was pressed (highlighted first in the help list).
+    pub origin_context: KeyContext,
+    /// Vertical line scroll offset inside the help modal body.
+    pub scroll: usize,
+}
+
+impl HelpOverlay {
+    /// Creates a new [`HelpOverlay`] anchored to `origin_context` at scroll offset 0.
+    #[must_use]
+    pub const fn new(origin_context: KeyContext) -> Self {
+        Self {
+            origin_context,
+            scroll: 0,
+        }
+    }
+}
+
 /// Active modal overlay rendered above the topmost screen.
 #[derive(Debug, Clone)]
 pub enum Overlay {
@@ -41,6 +63,10 @@ pub enum Overlay {
     Composer(Box<ComposerOverlay>),
     /// Generic confirmation dialog (e.g. delete own comment).
     Confirm(ConfirmOverlay),
+    /// Fuzzy command palette over actions and recent issues (`:` / `Ctrl+P`) (M6).
+    Palette(Box<PaletteOverlay>),
+    /// Keymap-driven keyboard shortcuts help modal (`?`) (M6).
+    Help(HelpOverlay),
 }
 
 /// Fuzzy-filterable transition list state.

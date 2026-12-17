@@ -58,15 +58,29 @@ pub fn render_attachments(
     let sections = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).split(inner);
 
     if attachments.is_empty() {
-        let msg = if detail.loading {
-            "  Loading attachments…"
+        let lines = if let Some(err) = &detail.error {
+            vec![
+                Line::from(Span::styled(
+                    truncate_to_width(
+                        &format!("  ✗ Failed to load attachments: {err}"),
+                        sections[0].width as usize,
+                    ),
+                    theme.error,
+                )),
+                Line::from(Span::styled("  Press r to retry.", theme.muted)),
+            ]
+        } else if detail.loading {
+            vec![Line::from(Span::styled(
+                format!("  {} Loading attachments…", app.spinner_frame()),
+                theme.info,
+            ))]
         } else {
-            "  No attachments on this issue."
+            vec![Line::from(Span::styled(
+                "  No attachments on this issue.",
+                theme.muted,
+            ))]
         };
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(msg, theme.muted))),
-            sections[0],
-        );
+        frame.render_widget(Paragraph::new(lines), sections[0]);
         return;
     }
 

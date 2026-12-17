@@ -27,6 +27,10 @@ pub fn render_detail(
     app: &App,
     theme: &Theme,
 ) {
+    if area.width < 12 || area.height < 6 {
+        return;
+    }
+
     let composer_on_comments =
         detail.tab == DetailTab::Comments && matches!(app.overlay, Some(Overlay::Composer(_)));
 
@@ -50,12 +54,13 @@ pub fn render_detail(
         return;
     }
 
+    let header_card_h = if area.height < 13 { 3 } else { 5 };
     let chunks = Layout::vertical([
-        Constraint::Length(1), // Breadcrumb bar
-        Constraint::Length(1), // Tab strip
-        Constraint::Length(1), // Divider line
-        Constraint::Length(5), // Metadata header card
-        Constraint::Min(6),    // Active tab body
+        Constraint::Length(1),             // Breadcrumb bar
+        Constraint::Length(1),             // Tab strip
+        Constraint::Length(1),             // Divider line
+        Constraint::Length(header_card_h), // Metadata header card
+        Constraint::Min(2),                // Active tab body
     ])
     .split(area);
 
@@ -86,7 +91,12 @@ fn render_breadcrumb(
         .as_ref()
         .map(|u| format!("@{}", u.short_handle()))
         .unwrap_or_else(|| "@...".to_string());
-    let right_text = format!(":cmd  Ctrl+P palette  │  {user_handle}  │  ? help ");
+    let palette_active = matches!(app.overlay, Some(Overlay::Palette(_)));
+    let right_text = if palette_active {
+        "Command Palette Active ".to_string()
+    } else {
+        format!(":cmd  Ctrl+P palette  │  {user_handle}  │  ? help ")
+    };
     let right_width = UnicodeWidthStr::width(right_text.as_str());
 
     let mut left_spans = vec![
@@ -119,7 +129,10 @@ fn render_breadcrumb(
     }
 
     if detail.loading {
-        left_spans.push(Span::styled("  [loading…]", theme.info));
+        left_spans.push(Span::styled(
+            format!("  [{} loading…]", app.spinner_frame()),
+            theme.info,
+        ));
     }
 
     let left_width: usize = left_spans
@@ -132,7 +145,14 @@ fn render_breadcrumb(
         left_spans.push(Span::raw(
             " ".repeat(total_width - left_width - right_width),
         ));
-        left_spans.push(Span::styled(right_text, theme.muted));
+        left_spans.push(Span::styled(
+            right_text,
+            if palette_active {
+                theme.accent
+            } else {
+                theme.muted
+            },
+        ));
     }
 
     frame.render_widget(Paragraph::new(Line::from(left_spans)), area);
@@ -208,18 +228,31 @@ fn render_header_card(
     }
 
     let Some(issue) = &detail.issue else {
-        let msg = if let Some(err) = &detail.error {
-            Line::from(Span::styled(
-                format!(" {} — Failed to load: {err}", detail.key),
-                theme.error,
-            ))
+        let lines = if let Some(err) = &detail.error {
+            vec![
+                Line::from(Span::styled(
+                    truncate_to_width(
+                        &format!(" ✗ {} — Failed to load: {err}", detail.key),
+                        inner.width as usize,
+                    ),
+                    theme.error,
+                )),
+                Line::from(Span::styled(
+                    " Press r to retry · Esc to go back",
+                    theme.muted,
+                )),
+            ]
         } else {
-            Line::from(Span::styled(
-                format!(" {} — Loading issue details…", detail.key),
+            vec![Line::from(Span::styled(
+                format!(
+                    " {} {} — Loading issue details…",
+                    app.spinner_frame(),
+                    detail.key
+                ),
                 theme.info,
-            ))
+            ))]
         };
-        frame.render_widget(Paragraph::new(msg), inner);
+        frame.render_widget(Paragraph::new(lines), inner);
         return;
     };
 

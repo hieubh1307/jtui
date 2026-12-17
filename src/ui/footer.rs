@@ -72,6 +72,8 @@ fn page_badge(app: &App) -> String {
                 }
             }
             Overlay::Confirm(_) => "[MODAL: CONFIRM]".to_string(),
+            Overlay::Palette(_) => "[COMMAND PALETTE]".to_string(),
+            Overlay::Help(_) => "[HELP]".to_string(),
         };
     }
     match app.active_screen() {

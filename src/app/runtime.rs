@@ -129,6 +129,10 @@ pub async fn run_tui(mut app: App, backend: Arc<dyn JiraBackend>) -> Result<()> 
     let mut events = EventStream::new();
     let mut tick = tokio::time::interval(Duration::from_secs(30));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut toast_tick = tokio::time::interval(Duration::from_secs(1));
+    toast_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut spinner_tick = tokio::time::interval(Duration::from_millis(120));
+    spinner_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     // Kick off initial API requests (`myself` + default filter search).
     let initial_effects = app.startup_effects();
@@ -210,6 +214,21 @@ pub async fn run_tui(mut app: App, backend: Arc<dyn JiraBackend>) -> Result<()> 
                     .map(|d| d.as_secs() as i64)
                     .unwrap_or(app.now_unix_secs);
                 let _ = update(&mut app, Msg::Tick { now_unix_secs });
+                needs_redraw = true;
+            }
+            _ = toast_tick.tick(), if app.toast_expires_at.is_some() => {
+                let had_toast = app.toast.is_some();
+                let now_unix_secs = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(app.now_unix_secs);
+                let _ = update(&mut app, Msg::Tick { now_unix_secs });
+                if had_toast && app.toast.is_none() {
+                    needs_redraw = true;
+                }
+            }
+            _ = spinner_tick.tick(), if app.is_loading() => {
+                let _ = update(&mut app, Msg::SpinnerTick);
                 needs_redraw = true;
             }
             _ = tokio::signal::ctrl_c() => {

@@ -1,0 +1,40 @@
+---
+source: tests/palette_help_snapshot.rs
+expression: "render_to_string(&app, 140, 36)"
+---
+  JIRA   ▸ PROJ ▸ Issues ▸ Current sprint                                                                            Command Palette Active
+  1 My issues (6)    2 In progress (4)    ● 3 Current sprint (12)
+  JQL: project = PROJ AND sprint in openSprints() ORDER BY updated DESC                                    Press 1-3 switch filter · J edit
+╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ / Quick fuzzy filter: press / to filter loaded issues…                                                 3/3 in Current sprint · Esc clear │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ Issues · Current sprin╭ Command Palette (Ctrl+P / :) ─────────────────────────────────────────────── fuzzy match ╮nter open · : commands ╮
+│   KEY         TYPE    │ : █                                                             type command or :jql ... │  MEDIA        UPDATED │
+│                       │ ──────────────────────────────────────────────────────────────────────────────────────── │                       │
+│ ▶ PROJ-1042   ● Bug   │ MATCHING ACTIONS (context: PROJ-1042)                                              19/19 │  img:2 cmt:3    12m   │
+│   PROJ-1048   ■ Story │ ▸ :transition           Change status of PROJ-1042 (opens required fields)             t │  img:1 cmt:2    28m   │
+│   PROJ-1045   ◆ Task  │   :open                 Jump directly to any issue by key (e.g. open PROJ-1042)    Enter │        cmt:4     1h   │
+│                       │   :comment              Write new comment on PROJ-1042 (inline or $EDITOR)             c │                       │
+│                       │   :jql                  Run custom JQL query across Jira (Jira Cloud)                  J │                       │
+│                       │   :filter               Switch saved filter (My issues, In progress, Current sprin…  1-3 │                       │
+│                       │   :image                Open full-screen image viewer for attachments (2 images)       i │                       │
+│                       │   :open-browser         Open https://proj.atlassian.net/browse/PROJ-1042               o │                       │
+│                       │   :copy key             Copy PROJ-1042 key to system clipboard                         y │                       │
+│                       │   :copy url             Copy PROJ-1042 browse URL to system clipboard                  Y │                       │
+│                       │   :theme                Switch colour theme (current: dark, toggle → light)              │                       │
+│                       │   :refresh              Reload active list or issue from Jira                          r │                       │
+│                       │   :assign               Reassign issue (assign me | <user> — scheduled for P1a)          │                       │
+│                       │   :board                Switch to Kanban board view (scheduled for P1d)                  │                       │
+│                       │   :help                 Show keyboard shortcuts generated from active keymap           ? │                       │
+│                       │   :quit                 Exit jtui cleanly                                              q │                       │
+│                       │ ──────────────────────────────────────────────────────────────────────────────────────── │                       │
+│                       │ Tip: Prefix with ':jql ' for arbitrary JQL, or type 'open PROJ-123' from any page.       │                       │
+│                       ╰──────────────────────────────────────────────────────────────────────────────────────────╯                       │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│  Row 1 of 3  │  Epic: PROJ-980 · UX Polish Q4  │  Components: frontend, ui-table  │  Press Enter for detail                              │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ ↑/↓ select  Enter execute  Tab autocomplete  Esc close palette                                                           [COMMAND PALETTE]

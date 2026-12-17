@@ -7,7 +7,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Cell, Paragraph, Row, Table};
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{App, ListInputMode};
+use crate::app::{App, ListInputMode, Overlay};
 use crate::domain::{Issue, format_relative_time};
 use crate::ui::detail::{format_priority, issue_type_glyph};
 use crate::ui::layout::{fit_to_width, truncate_tail_to_width, truncate_to_width};
@@ -19,6 +19,10 @@ use crate::ui::theme::Theme;
 /// When terminal width is at least `app.config.ui.preview_min_width` (default 160),
 /// splits the main area horizontally with a live issue preview pane on the right.
 pub fn render_list(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) {
+    if area.width < 10 || area.height < 6 {
+        return;
+    }
+
     let chunks = Layout::vertical([
         Constraint::Length(1), // Breadcrumb header
         Constraint::Length(1), // Saved filter pills
@@ -51,7 +55,12 @@ fn render_header(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) {
         .map(|u| format!("@{}", u.short_handle()))
         .unwrap_or_else(|| "@...".to_string());
 
-    let right_text = format!(":cmd  Ctrl+P palette  │  {user_handle}  │  ? help ");
+    let palette_active = matches!(app.overlay, Some(Overlay::Palette(_)));
+    let right_text = if palette_active {
+        "Command Palette Active ".to_string()
+    } else {
+        format!(":cmd  Ctrl+P palette  │  {user_handle}  │  ? help ")
+    };
     let right_width = UnicodeWidthStr::width(right_text.as_str());
 
     let mut left_spans = vec![
@@ -67,9 +76,15 @@ fn render_header(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) {
     ];
 
     if app.list.loading {
-        left_spans.push(Span::styled("  [loading…]", theme.info));
+        left_spans.push(Span::styled(
+            format!("  [{} loading…]", app.spinner_frame()),
+            theme.info,
+        ));
     } else if app.list.loading_more {
-        left_spans.push(Span::styled("  [loading more…]", theme.info));
+        left_spans.push(Span::styled(
+            format!("  [{} loading more…]", app.spinner_frame()),
+            theme.info,
+        ));
     }
 
     let left_width: usize = left_spans
@@ -82,7 +97,14 @@ fn render_header(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) {
         left_spans.push(Span::raw(
             " ".repeat(total_width - left_width - right_width),
         ));
-        left_spans.push(Span::styled(right_text, theme.muted));
+        left_spans.push(Span::styled(
+            right_text,
+            if palette_active {
+                theme.accent
+            } else {
+                theme.muted
+            },
+        ));
     }
 
     frame.render_widget(Paragraph::new(Line::from(left_spans)), area);
@@ -270,7 +292,7 @@ fn render_issue_table(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Them
     if app.list.loading && app.list.issues.is_empty() {
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
-                "  Loading issues from Jira…",
+                format!("  {} Loading issues from Jira…", app.spinner_frame()),
                 theme.info,
             ))),
             table_area,
@@ -282,27 +304,43 @@ fn render_issue_table(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Them
     if let Some(err) = &app.list.last_error
         && app.list.issues.is_empty()
     {
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                format!("  Failed to load issues: {err}"),
+        let err_lines = vec![
+            Line::from(Span::styled(
+                truncate_to_width(
+                    &format!("  ✗ Failed to load issues: {err}"),
+                    table_area.width as usize,
+                ),
                 theme.error,
-            ))),
-            table_area,
-        );
+            )),
+            Line::from(Span::styled(
+                "  Press r to retry · J to edit JQL · 1-9 to switch filter",
+                theme.muted,
+            )),
+        ];
+        frame.render_widget(Paragraph::new(err_lines), table_area);
         render_selected_meta(frame, meta_area, app, theme);
         return;
     }
 
     if app.list.filtered_indices.is_empty() {
-        let empty_msg = if app.list.issues.is_empty() {
-            "  No issues matched the active JQL query."
+        let empty_lines = if app.list.issues.is_empty() {
+            vec![
+                Line::from(Span::styled(
+                    "  No issues matched the active JQL query.",
+                    theme.muted,
+                )),
+                Line::from(Span::styled(
+                    "  Press J to edit JQL · 1-9 to switch filter · r to refresh",
+                    theme.muted,
+                )),
+            ]
         } else {
-            "  No issues match the quick fuzzy filter. Press Esc to clear."
+            vec![Line::from(Span::styled(
+                "  No issues match the quick fuzzy filter. Press Esc to clear.",
+                theme.muted,
+            ))]
         };
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(empty_msg, theme.muted))),
-            table_area,
-        );
+        frame.render_widget(Paragraph::new(empty_lines), table_area);
         render_selected_meta(frame, meta_area, app, theme);
         return;
     }
@@ -497,7 +535,7 @@ fn render_selected_meta(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Th
     }
 
     if app.list.loading_more {
-        parts.push("Loading next page…".to_string());
+        parts.push(format!("{} Loading next page…", app.spinner_frame()));
     } else if !app.list.is_last && app.list.next_cursor.is_some() {
         parts.push("Scroll down for more".to_string());
     } else {

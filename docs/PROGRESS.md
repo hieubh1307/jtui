@@ -246,3 +246,46 @@
 ### Notes for M6
 - `Overlay` in `src/app/overlay.rs` now has `Transition`, `Composer`, and `Confirm`; M6 can add `Palette` and `Help` directly alongside them.
 - `App::open_transition_modal(target_status)` and `App::open_comment_composer()` are ready to be invoked directly from the M6 command palette (`move <status>`, `comment`, etc.).
+
+
+## M6 — Palette, help, polish (MVP complete)
+
+### What was built
+- **Command palette (`src/app/palette.rs`, `src/ui/palette.rs`, `src/app/{overlay,mod}.rs`)**:
+  - Implemented `Overlay::Palette(Box<PaletteOverlay>)` triggered by `:` or `Ctrl+P` from every screen (List, Detail, and Image Viewer), matching `docs/design/mockup-B.txt` screen B6 (`Command Palette (Ctrl+P / :)`, `Command Palette Active` top-right header indicator, context-aware action descriptions, right-aligned live keycaps / issue status badges, `[COMMAND PALETTE]` footer badge).
+  - Supports fuzzy matching over both commands and recently viewed/loaded issues (`App::recent_issues`, capped at 20, cleanly separated under `MATCHING ACTIONS` and `RECENT ISSUES` headings), `Tab` autocomplete, and direct command parsing (`open KEY` / bare `PROJ-123` from anywhere, `move <status>` / `transition`, `comment`, `jql <query>`, `filter <name|number>`, `browser`, `copy key`, `copy url`, `image`, `theme dark|light|toggle`, `refresh`, `help`, `quit`, plus honest P1a/P1d notices for `assign` and `board`).
+- **Keymap-driven `?` help overlay & validated `[keys]` overrides (`src/app/keymap.rs`, `src/ui/help.rs`, `src/main.rs`)**:
+  - Upgraded `Keymap::from_config_overrides_checked` to support both unscoped (`"ctrl+k" = "palette"`) and scope-prefixed (`"global."`, `"list."`, `"detail."`, `"image_viewer."`) overrides, prioritize user overrides in footer hints and help output, and collect structured `KeymapOverrideError` validation errors.
+  - Validation errors for `[keys]` and unknown `[ui].theme` values are surfaced at startup via `stderr`, a startup `ToastLevel::Error` toast, tracing warnings, and a dedicated `Config Validation Warnings` section inside the `?` Help modal.
+  - Built scrollable `Overlay::Help(HelpOverlay)` and `src/ui/help.rs` generated directly from `Keymap::help_sections(...)`, placing the active screen's section first.
+- **Centralised Dark & Light themes (`src/ui/theme.rs`, `src/doc/render.rs`, `src/ui/form.rs`, `src/ui/mod.rs`)**:
+  - Added `ThemeKind::{Dark, Light}`, `Theme::dark()`, `Theme::light()`, and `Theme::from_name(...)` wired to `config.ui.theme` and live `:theme` switching.
+  - Centralised all remaining hardcoded `Color::` tokens from `src/doc/render.rs` and `src/ui/form.rs` into `Theme` (`success`, `code`, `quote_bar`, `link`, `mention`, `date`, `chip`, `panel_border_style`, `status_pill_style`).
+- **Toasts, spinners, empty/error states & resize polish (`src/app/{mod,detail,runtime}.rs`, `src/ui/{list,preview,footer,image_viewer,detail/*}.rs`)**:
+  - Added toast auto-expiry (`TOAST_TTL_SECS = 6`) driven by a guarded 1 s tick and animated braille loading spinners driven by a 120 ms `Msg::SpinnerTick` only while `app.is_loading()` is true.
+  - Added explicit loading/empty/error states with actionable retry hints across List, Preview (`preview_error`), Detail header, Overview, Comments (`comments_error`), Attachments, Links, and Image Viewer, plus small-viewport resize guards across screens and overlays.
+- **MVP README (`README.md`)**:
+  - Documented features, asciinema-free text UI preview, `cargo install --path .` installation, full Cloud & Data Center `config.toml` example, complete keybindings and palette command tables, terminal image protocol support matrix (including `tmux` passthrough), and Cloud vs Data Center notes.
+- **Tests & snapshots (`tests/palette_help_snapshot.rs`, `src/app/{keymap,palette}.rs`, `src/ui/theme.rs`)**:
+  - Added unit tests for palette command parsing, issue key detection, scoped/invalid keymap overrides, help section generation, and dark/light theme parsing.
+  - Added integration tests for end-to-end palette dispatch across List/Detail/ImageViewer, Tab autocomplete, recent issue fuzzy search, startup validation error toasts, toast auto-expiry, spinner cycling, extreme resize safety across all screens/overlays/error states, and `insta` `TestBackend` snapshots (`palette_b6_default_140x36`, `palette_b6_fuzzy_trans_140x36`, `help_overlay_custom_keymap_140x36`, `list_light_theme_140x28`).
+
+### Files touched
+- `src/app/{palette,keymap,overlay,detail,mod,runtime}.rs`
+- `src/ui/{theme,palette,help,mod,footer,form,list,preview,image_viewer}.rs`
+- `src/ui/detail/{mod,overview,inline_media,attachments,links}.rs`
+- `src/doc/render.rs`
+- `src/main.rs`
+- `README.md`
+- `tests/palette_help_snapshot.rs`
+- `tests/snapshots/palette_help_snapshot__*.snap`
+- `docs/PROGRESS.md`
+
+### Known gaps / TODOs
+- Palette `assign` and `board` commands parse cleanly and show informational notices pointing to P1a (`edit_meta` / assign) and P1d (Kanban board), matching the PLAN §8 milestone boundaries.
+- Live `:theme` switches update the running session's `App::theme_kind` and `config.ui.theme` in memory without rewriting `config.toml` on disk.
+
+### Notes for P1a
+- MVP (M0–M6) is complete.
+- `PaletteCommand::Assign` is already parsed and routed in `App::execute_palette_command`; P1a can replace the notice with the real assign picker / `edit_meta` flow and reuse `FormState` from `src/ui/form.rs`.
+- All UI colour styling now flows through `app.theme()` (`src/ui/theme.rs`); new P1 screens/modals should use `Theme` tokens exclusively so both dark and light themes stay consistent.

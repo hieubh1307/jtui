@@ -335,12 +335,24 @@ pub fn build_scrollable_comments(
     let mut appearance_counter = 0_usize;
 
     if comments.is_empty() {
-        let msg = if detail.comments_loading || detail.loading {
-            "Loading comments…"
+        if let Some(err) = detail.comments_error.as_deref().or(detail.error.as_deref()) {
+            out.lines.push(Line::from(Span::styled(
+                format!("✗ Failed to load comments: {err}"),
+                theme.error,
+            )));
+            out.lines.push(Line::from(Span::styled(
+                "Press r to retry · c to add a comment.",
+                theme.muted,
+            )));
+        } else if detail.comments_loading || detail.loading {
+            out.lines
+                .push(Line::from(Span::styled("Loading comments…", theme.info)));
         } else {
-            "No comments on this issue yet."
-        };
-        out.lines.push(Line::from(Span::styled(msg, theme.muted)));
+            out.lines.push(Line::from(Span::styled(
+                "No comments on this issue yet. Press c to write one.",
+                theme.muted,
+            )));
+        }
         return out;
     }
 

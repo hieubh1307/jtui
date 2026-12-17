@@ -16,7 +16,7 @@ pub fn render_links(
     frame: &mut Frame<'_>,
     area: Rect,
     detail: &DetailState,
-    _app: &App,
+    app: &App,
     theme: &Theme,
 ) {
     let items = detail.navigable_links();
@@ -47,15 +47,32 @@ pub fn render_links(
     let sections = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).split(inner);
 
     if items.is_empty() {
-        let msg = if detail.loading {
-            "  Loading linked issues and subtasks…"
+        let lines = if let Some(err) = &detail.error {
+            vec![
+                Line::from(Span::styled(
+                    truncate_to_width(
+                        &format!("  ✗ Failed to load linked issues: {err}"),
+                        sections[0].width as usize,
+                    ),
+                    theme.error,
+                )),
+                Line::from(Span::styled("  Press r to retry.", theme.muted)),
+            ]
+        } else if detail.loading {
+            vec![Line::from(Span::styled(
+                format!(
+                    "  {} Loading linked issues and subtasks…",
+                    app.spinner_frame()
+                ),
+                theme.info,
+            ))]
         } else {
-            "  No parent, subtasks, or linked issues."
+            vec![Line::from(Span::styled(
+                "  No parent, subtasks, or linked issues.",
+                theme.muted,
+            ))]
         };
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(msg, theme.muted))),
-            sections[0],
-        );
+        frame.render_widget(Paragraph::new(lines), sections[0]);
         return;
     }
 

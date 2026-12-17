@@ -1,6 +1,7 @@
 //! Context-aware keymap table supporting `config.toml` overrides and footer hint generation.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -27,6 +28,51 @@ pub enum KeyContext {
     ComposerMention,
     /// Confirming a destructive action inside a confirmation modal.
     Confirm,
+    /// Typing and selecting commands or recent issues in the command palette.
+    Palette,
+    /// Browsing the generated keyboard shortcuts help overlay.
+    Help,
+}
+
+/// Validation error produced while parsing `[keys]` overrides from `config.toml`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeymapOverrideError {
+    /// Raw TOML key string from `[keys]` (e.g. `"ctrl+"` or `"bogus.x"`).
+    pub raw_key: String,
+    /// Raw TOML action string from `[keys]`.
+    pub raw_action: String,
+    /// Human-readable validation failure reason.
+    pub reason: String,
+}
+
+impl fmt::Display for KeymapOverrideError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "[keys] \"{}\" = \"{}\": {}",
+            self.raw_key, self.raw_action, self.reason
+        )
+    }
+}
+
+/// Single shortcut row rendered inside the `?` help overlay.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HelpRow {
+    /// Formatted key chord(s) bound to this action (e.g. `"j / ↓"` or `": / Ctrl+P"`).
+    pub keys: String,
+    /// Human-readable description of the action.
+    pub description: String,
+}
+
+/// Logical section of keybindings rendered inside the `?` help overlay.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HelpSection {
+    /// Section heading (e.g. `"Issue List"`, `"Issue Detail"`).
+    pub title: &'static str,
+    /// True when this section corresponds to the currently active screen/context.
+    pub is_active: bool,
+    /// Ordered list of shortcut rows generated from the live [`Keymap`].
+    pub rows: Vec<HelpRow>,
 }
 
 /// Logical application actions triggered by keybindings (and later the command palette).
@@ -157,6 +203,9 @@ impl KeyChord {
         if trimmed.is_empty() {
             return None;
         }
+        if trimmed == "+" {
+            return Some(Self::plain(KeyCode::Char('+')));
+        }
         let mut modifiers = KeyModifiers::NONE;
         let parts: Vec<&str> = trimmed.split('+').collect();
         let key_part = *parts.last()?;
@@ -185,6 +234,11 @@ impl KeyChord {
             "home" => KeyCode::Home,
             "end" => KeyCode::End,
             "space" => KeyCode::Char(' '),
+            "plus" => KeyCode::Char('+'),
+            "minus" => KeyCode::Char('-'),
+            "colon" => KeyCode::Char(':'),
+            "slash" => KeyCode::Char('/'),
+            "dot" | "period" => KeyCode::Char('.'),
             _ => {
                 let mut chars = key_part.chars();
                 let ch = chars.next()?;
@@ -648,6 +702,16 @@ impl Default for Keymap {
             },
             KeyBinding {
                 context: Some(KeyContext::ImageViewer),
+                chord: KeyChord::plain(KeyCode::Char(':')),
+                action: Action::OpenPalette,
+            },
+            KeyBinding {
+                context: Some(KeyContext::ImageViewer),
+                chord: KeyChord::ctrl('p'),
+                action: Action::OpenPalette,
+            },
+            KeyBinding {
+                context: Some(KeyContext::ImageViewer),
                 chord: KeyChord::plain(KeyCode::Char('?')),
                 action: Action::ToggleHelp,
             },
@@ -679,19 +743,69 @@ impl Keymap {
     /// Builds a keymap by applying `[keys]` overrides from `config.toml` on top of defaults.
     #[must_use]
     pub fn from_config_overrides(overrides: &BTreeMap<String, String>) -> Self {
+        Self::from_config_overrides_checked(overrides).0
+    }
+
+    /// Builds a keymap from `[keys]` overrides, returning both the resulting [`Keymap`] and any validation errors.
+    ///
+    /// Keys may be unscoped (`"ctrl+k" = "palette"`) or context-prefixed
+    /// (`"list.n" = "refresh"`, `"detail.b" = "browser"`, `"image_viewer.space" = "next_image"`, `"global.ctrl+q" = "quit"`).
+    #[must_use]
+    pub fn from_config_overrides_checked(
+        overrides: &BTreeMap<String, String>,
+    ) -> (Self, Vec<KeymapOverrideError>) {
         let mut keymap = Self::default();
+        let mut errors = Vec::new();
+
         for (raw_key, raw_action) in overrides {
-            let Some(chord) = KeyChord::parse(raw_key) else {
-                tracing::warn!(key = %raw_key, "ignoring unrecognized keybinding override");
+            let (explicit_context, chord_str) = match parse_scoped_key(raw_key) {
+                Ok(parsed) => parsed,
+                Err(reason) => {
+                    tracing::warn!(key = %raw_key, action = %raw_action, %reason, "invalid keybinding override");
+                    errors.push(KeymapOverrideError {
+                        raw_key: raw_key.clone(),
+                        raw_action: raw_action.clone(),
+                        reason,
+                    });
+                    continue;
+                }
+            };
+
+            let Some(chord) = KeyChord::parse(chord_str) else {
+                let reason = format!("unrecognized key chord \"{chord_str}\"");
+                tracing::warn!(key = %raw_key, action = %raw_action, %reason, "invalid keybinding override");
+                errors.push(KeymapOverrideError {
+                    raw_key: raw_key.clone(),
+                    raw_action: raw_action.clone(),
+                    reason,
+                });
                 continue;
             };
+
             let Some(action) = parse_action_name(raw_action) else {
-                tracing::warn!(action = %raw_action, "ignoring unrecognized action name in [keys]");
+                let reason = format!("unknown action \"{raw_action}\"");
+                tracing::warn!(key = %raw_key, action = %raw_action, %reason, "invalid keybinding override");
+                errors.push(KeymapOverrideError {
+                    raw_key: raw_key.clone(),
+                    raw_action: raw_action.clone(),
+                    reason,
+                });
                 continue;
             };
-            keymap.bind(Some(KeyContext::List), chord, action);
+
+            match explicit_context {
+                Some(scope) => {
+                    keymap.bind_override(scope, chord, action);
+                }
+                None => {
+                    for scope in default_scopes_for_action(action) {
+                        keymap.bind_override(scope, chord, action);
+                    }
+                }
+            }
         }
-        keymap
+
+        (keymap, errors)
     }
 
     /// Adds or replaces a keybinding for the given context and chord.
@@ -708,6 +822,249 @@ impl Keymap {
                 chord,
                 action,
             });
+        }
+    }
+
+    /// Applies a user config override, placing it ahead of defaults so hints & help reflect it first.
+    fn bind_override(&mut self, context: Option<KeyContext>, chord: KeyChord, action: Action) {
+        self.bindings
+            .retain(|b| !(b.context == context && b.chord == chord));
+        self.bindings.insert(
+            0,
+            KeyBinding {
+                context,
+                chord,
+                action,
+            },
+        );
+    }
+
+    /// Returns all formatted key labels bound to `action` in `context` (deduplicated, preserving priority).
+    #[must_use]
+    pub fn keys_for(&self, context: Option<KeyContext>, action: Action) -> Vec<String> {
+        let mut labels = Vec::new();
+        for binding in &self.bindings {
+            if binding.context == context && binding.action == action {
+                let label = binding.chord.display_label();
+                if !labels.contains(&label) {
+                    labels.push(label);
+                }
+            }
+        }
+        labels
+    }
+
+    /// Generates structured sections for the `?` help overlay directly from the live keymap table.
+    #[must_use]
+    pub fn help_sections(
+        &self,
+        active_context: KeyContext,
+        filter_count: usize,
+    ) -> Vec<HelpSection> {
+        let mut sections = vec![
+            self.build_context_section(
+                "Issue List",
+                Some(KeyContext::List),
+                matches!(
+                    active_context,
+                    KeyContext::List | KeyContext::ListFilter | KeyContext::ListJql
+                ),
+                filter_count,
+            ),
+            self.build_context_section(
+                "Issue Detail",
+                Some(KeyContext::Detail),
+                active_context == KeyContext::Detail,
+                filter_count,
+            ),
+            self.build_context_section(
+                "Image Viewer",
+                Some(KeyContext::ImageViewer),
+                active_context == KeyContext::ImageViewer,
+                filter_count,
+            ),
+            self.build_global_section(),
+            HelpSection {
+                title: "Modals & Editing",
+                is_active: matches!(
+                    active_context,
+                    KeyContext::TransitionPicker
+                        | KeyContext::TransitionForm
+                        | KeyContext::Composer
+                        | KeyContext::ComposerMention
+                        | KeyContext::Confirm
+                        | KeyContext::Palette
+                ),
+                rows: vec![
+                    HelpRow {
+                        keys: "↑ / ↓  Ctrl+J / Ctrl+K".to_string(),
+                        description: "Navigate command palette or picker items".to_string(),
+                    },
+                    HelpRow {
+                        keys: "Tab".to_string(),
+                        description: "Autocomplete in palette / next form field".to_string(),
+                    },
+                    HelpRow {
+                        keys: "Space".to_string(),
+                        description: "Toggle option in transition form".to_string(),
+                    },
+                    HelpRow {
+                        keys: "@".to_string(),
+                        description: "Trigger mention autocomplete in comment composer".to_string(),
+                    },
+                    HelpRow {
+                        keys: "Ctrl+E".to_string(),
+                        description: "Edit comment draft in $VISUAL / $EDITOR".to_string(),
+                    },
+                    HelpRow {
+                        keys: "Ctrl+P".to_string(),
+                        description: "Toggle rendered ADF/Wiki preview in composer".to_string(),
+                    },
+                    HelpRow {
+                        keys: "Ctrl+S".to_string(),
+                        description: "Submit transition form or post comment".to_string(),
+                    },
+                    HelpRow {
+                        keys: "Esc".to_string(),
+                        description: "Close active modal, picker, or overlay".to_string(),
+                    },
+                ],
+            },
+            HelpSection {
+                title: "Command Palette (: / Ctrl+P)",
+                is_active: active_context == KeyContext::Palette,
+                rows: vec![
+                    HelpRow {
+                        keys: "open <KEY>".to_string(),
+                        description: "Jump to any issue by key from anywhere (e.g. open PROJ-1042)"
+                            .to_string(),
+                    },
+                    HelpRow {
+                        keys: "move <status>".to_string(),
+                        description: "Transition active issue to target status".to_string(),
+                    },
+                    HelpRow {
+                        keys: "comment".to_string(),
+                        description: "Open Markdown comment composer for active issue".to_string(),
+                    },
+                    HelpRow {
+                        keys: "jql <query>".to_string(),
+                        description: "Run an arbitrary JQL query from any screen".to_string(),
+                    },
+                    HelpRow {
+                        keys: "filter <name>".to_string(),
+                        description: "Switch to a saved JQL filter by name or number".to_string(),
+                    },
+                    HelpRow {
+                        keys: "browser".to_string(),
+                        description: "Open active issue in the system web browser".to_string(),
+                    },
+                    HelpRow {
+                        keys: "copy key | copy url".to_string(),
+                        description: "Copy active issue key or URL to clipboard".to_string(),
+                    },
+                    HelpRow {
+                        keys: "theme dark|light|toggle".to_string(),
+                        description: "Switch UI colour theme live".to_string(),
+                    },
+                    HelpRow {
+                        keys: "refresh / quit".to_string(),
+                        description: "Reload active screen or quit jtui".to_string(),
+                    },
+                ],
+            },
+        ];
+
+        // Keep active section visible first for immediate context.
+        if let Some(pos) = sections.iter().position(|s| s.is_active)
+            && pos > 0
+        {
+            let active = sections.remove(pos);
+            sections.insert(0, active);
+        }
+
+        sections
+    }
+
+    fn build_global_section(&self) -> HelpSection {
+        let mut rows = Vec::new();
+        let mut seen = Vec::new();
+        for binding in &self.bindings {
+            if binding.context.is_none() && !seen.contains(&binding.action) {
+                seen.push(binding.action);
+                let keys = self.keys_for(None, binding.action).join(" / ");
+                rows.push(HelpRow {
+                    keys,
+                    description: action_description(binding.action, None).to_string(),
+                });
+            }
+        }
+        HelpSection {
+            title: "Global",
+            is_active: false,
+            rows,
+        }
+    }
+
+    fn build_context_section(
+        &self,
+        title: &'static str,
+        context: Option<KeyContext>,
+        is_active: bool,
+        filter_count: usize,
+    ) -> HelpSection {
+        let mut rows = Vec::new();
+        let mut seen_actions: Vec<Action> = Vec::new();
+        let mut added_filter_range = false;
+        let mut added_tab_range = false;
+
+        for binding in &self.bindings {
+            if binding.context != context {
+                continue;
+            }
+            match binding.action {
+                Action::SelectFilter(_) => {
+                    if !added_filter_range && filter_count > 0 {
+                        added_filter_range = true;
+                        let max_n = filter_count.min(9);
+                        let keys = if max_n == 1 {
+                            "1".to_string()
+                        } else {
+                            format!("1-{max_n}")
+                        };
+                        rows.push(HelpRow {
+                            keys,
+                            description: "Switch to saved JQL filter".to_string(),
+                        });
+                    }
+                }
+                Action::SelectDetailTab(_) => {
+                    if !added_tab_range {
+                        added_tab_range = true;
+                        rows.push(HelpRow {
+                            keys: "1-4".to_string(),
+                            description: "Jump to Overview / Comments / Attachments / Links tab"
+                                .to_string(),
+                        });
+                    }
+                }
+                action => {
+                    if !seen_actions.contains(&action) {
+                        seen_actions.push(action);
+                        let keys = self.keys_for(context, action).join(" / ");
+                        rows.push(HelpRow {
+                            keys,
+                            description: action_description(action, context).to_string(),
+                        });
+                    }
+                }
+            }
+        }
+
+        HelpSection {
+            title,
+            is_active,
+            rows,
         }
     }
 
@@ -1090,7 +1447,156 @@ impl Keymap {
                     label: "cancel",
                 },
             ],
+            KeyContext::Palette => vec![
+                KeyHint {
+                    keys: "↑/↓".to_string(),
+                    label: "select",
+                },
+                KeyHint {
+                    keys: "Enter".to_string(),
+                    label: "execute",
+                },
+                KeyHint {
+                    keys: "Tab".to_string(),
+                    label: "autocomplete",
+                },
+                KeyHint {
+                    keys: "Esc".to_string(),
+                    label: "close palette",
+                },
+            ],
+            KeyContext::Help => vec![
+                KeyHint {
+                    keys: "j/k".to_string(),
+                    label: "scroll",
+                },
+                KeyHint {
+                    keys: "Ctrl+D/U".to_string(),
+                    label: "page",
+                },
+                KeyHint {
+                    keys: "g/G".to_string(),
+                    label: "top/bottom",
+                },
+                KeyHint {
+                    keys: "Esc/?".to_string(),
+                    label: "close help",
+                },
+            ],
         }
+    }
+}
+
+fn parse_scoped_key(raw: &str) -> Result<(Option<Option<KeyContext>>, &str), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("empty key binding".to_string());
+    }
+    if let Some((prefix, rest)) = trimmed.split_once('.')
+        && !prefix.is_empty()
+        && !rest.is_empty()
+    {
+        let scope = match prefix.trim().to_ascii_lowercase().as_str() {
+            "global" | "all" => None,
+            "list" => Some(KeyContext::List),
+            "detail" => Some(KeyContext::Detail),
+            "image" | "image_viewer" | "viewer" => Some(KeyContext::ImageViewer),
+            other => {
+                return Err(format!(
+                    "unknown keymap scope \"{other}\" (expected global, list, detail, or image_viewer)"
+                ));
+            }
+        };
+        return Ok((Some(scope), rest));
+    }
+    Ok((None, trimmed))
+}
+
+fn default_scopes_for_action(action: Action) -> Vec<Option<KeyContext>> {
+    match action {
+        Action::Quit => vec![Some(KeyContext::List)],
+        Action::Back | Action::OpenPalette | Action::ToggleHelp => vec![
+            Some(KeyContext::List),
+            Some(KeyContext::Detail),
+            Some(KeyContext::ImageViewer),
+        ],
+        Action::MoveDown
+        | Action::MoveUp
+        | Action::PageDown
+        | Action::PageUp
+        | Action::JumpTop
+        | Action::JumpBottom
+        | Action::OpenSelected
+        | Action::Refresh
+        | Action::OpenBrowser
+        | Action::CopyKey
+        | Action::CopyUrl
+        | Action::Transition
+        | Action::Comment => vec![Some(KeyContext::List), Some(KeyContext::Detail)],
+        Action::SelectFilter(_) | Action::StartFuzzyFilter | Action::StartJqlEdit => {
+            vec![Some(KeyContext::List)]
+        }
+        Action::SelectDetailTab(_)
+        | Action::NextTab
+        | Action::PrevTab
+        | Action::OpenImageViewer
+        | Action::EditComment
+        | Action::DeleteComment => vec![Some(KeyContext::Detail)],
+        Action::SaveAttachment => vec![Some(KeyContext::Detail), Some(KeyContext::ImageViewer)],
+        Action::OpenAttachment
+        | Action::PrevImage
+        | Action::NextImage
+        | Action::ZoomIn
+        | Action::ZoomOut
+        | Action::ZoomFit => vec![Some(KeyContext::ImageViewer)],
+    }
+}
+
+fn action_description(action: Action, context: Option<KeyContext>) -> &'static str {
+    match (action, context) {
+        (Action::Quit, None) => "Force quit application",
+        (Action::Quit, _) => "Quit application (from root list)",
+        (Action::Back, Some(KeyContext::List)) => "Clear quick fuzzy filter",
+        (Action::Back, _) => "Pop screen / go back",
+        (Action::MoveDown, Some(KeyContext::Detail)) => "Scroll down / next item",
+        (Action::MoveDown, _) => "Move selection down",
+        (Action::MoveUp, Some(KeyContext::Detail)) => "Scroll up / previous item",
+        (Action::MoveUp, _) => "Move selection up",
+        (Action::PageDown, _) => "Scroll half-page down",
+        (Action::PageUp, _) => "Scroll half-page up",
+        (Action::JumpTop, _) => "Jump to top",
+        (Action::JumpBottom, _) => "Jump to bottom",
+        (Action::OpenSelected, Some(KeyContext::Detail)) => {
+            "Open selected link, attachment, or inline image"
+        }
+        (Action::OpenSelected, _) => "Open selected issue detail",
+        (Action::SelectFilter(_), _) => "Switch saved JQL filter",
+        (Action::SelectDetailTab(_), _) => "Switch detail tab",
+        (Action::NextTab, _) => "Next detail tab",
+        (Action::PrevTab, _) => "Previous detail tab",
+        (Action::StartFuzzyFilter, _) => "Start local `/` quick fuzzy filter",
+        (Action::StartJqlEdit, _) => "Edit JQL query bar",
+        (Action::Refresh, _) => "Reload active view from Jira",
+        (Action::OpenBrowser, Some(KeyContext::Detail)) => {
+            "Open issue in browser (or attachment in OS app)"
+        }
+        (Action::OpenBrowser, _) => "Open issue in system web browser",
+        (Action::CopyKey, _) => "Copy issue key to clipboard",
+        (Action::CopyUrl, _) => "Copy issue URL to clipboard",
+        (Action::OpenImageViewer, _) => "Open full-screen image viewer",
+        (Action::SaveAttachment, _) => "Save attachment to Downloads",
+        (Action::OpenAttachment, _) => "Open attachment in OS default app",
+        (Action::PrevImage, _) => "Previous image in gallery",
+        (Action::NextImage, _) => "Next image in gallery",
+        (Action::ZoomIn, _) => "Zoom in",
+        (Action::ZoomOut, _) => "Zoom out",
+        (Action::ZoomFit, _) => "Toggle Fit / 100% zoom",
+        (Action::OpenPalette, _) => "Open command palette",
+        (Action::Transition, _) => "Transition issue workflow status",
+        (Action::Comment, _) => "Write new comment (inline or $EDITOR)",
+        (Action::EditComment, _) => "Edit your latest comment (Comments tab)",
+        (Action::DeleteComment, _) => "Delete your latest comment (Comments tab)",
+        (Action::ToggleHelp, _) => "Toggle this keyboard help overlay",
     }
 }
 
@@ -1197,5 +1703,59 @@ mod tests {
                 .any(|h| h.keys == "1-5" && h.label == "filters")
         );
         assert!(hints.iter().any(|h| h.keys == "/" && h.label == "fuzzy"));
+    }
+
+    #[test]
+    fn validates_scoped_and_invalid_keymap_overrides_and_generates_help_sections() {
+        let mut overrides = BTreeMap::new();
+        overrides.insert("ctrl+k".to_string(), "palette".to_string());
+        overrides.insert("detail.x".to_string(), "open_browser".to_string());
+        overrides.insert("global.ctrl+q".to_string(), "quit".to_string());
+        overrides.insert("ctrl+".to_string(), "refresh".to_string());
+        overrides.insert("list.z".to_string(), "unknown_action".to_string());
+        overrides.insert("bogus.a".to_string(), "refresh".to_string());
+
+        let (km, errors) = Keymap::from_config_overrides_checked(&overrides);
+        assert_eq!(errors.len(), 3);
+        assert!(errors.iter().any(|e| e.raw_key == "ctrl+"));
+        assert!(errors.iter().any(|e| e.raw_action == "unknown_action"));
+        assert!(errors.iter().any(|e| e.raw_key == "bogus.a"));
+
+        // Unscoped override applies to all relevant contexts and leads `key_for` / hints / help.
+        assert_eq!(
+            km.resolve(
+                KeyContext::Detail,
+                KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL)
+            ),
+            Some(Action::OpenPalette)
+        );
+        assert_eq!(
+            km.key_for(KeyContext::List, Action::OpenPalette).as_deref(),
+            Some("Ctrl+K")
+        );
+        assert_eq!(
+            km.resolve(
+                KeyContext::Detail,
+                KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE)
+            ),
+            Some(Action::OpenBrowser)
+        );
+        assert_eq!(
+            km.resolve(
+                KeyContext::ImageViewer,
+                KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL)
+            ),
+            Some(Action::Quit)
+        );
+
+        let sections = km.help_sections(KeyContext::Detail, 4);
+        assert_eq!(sections[0].title, "Issue Detail");
+        assert!(sections[0].is_active);
+        assert!(
+            sections[0]
+                .rows
+                .iter()
+                .any(|r| r.keys.contains("Ctrl+K") && r.description.contains("palette"))
+        );
     }
 }

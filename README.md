@@ -1,31 +1,221 @@
 # jtui
 
-> **Status: WIP** — Currently at Milestone M0 (project skeleton and terminal image protocol spike).
+A fast, standalone terminal UI client for **Jira Cloud** and **Jira Data Center / Server**, written in Rust.
 
-`jtui` is a standalone Rust terminal UI client for **Jira Cloud** and **Jira Data Center / Server**.
-It is designed to run in any modern terminal (iTerm2, Kitty, WezTerm, Ghostty, Alacritty,
-Terminal.app, tmux, zellij) on macOS and Linux.
+`jtui` uses a focused, keyboard-first stacked-page navigation model (with a responsive side-by-side preview pane on wide terminals) and renders rich descriptions, tables, comments, and inline images across modern terminals on macOS and Linux.
 
-## Build
+## Features
+
+- **Jira Cloud & Data Center / Server**: Automatic deployment detection via `/rest/api/2/serverInfo`, REST v3 + ADF on Cloud, REST v2 + Jira wiki markup on Data Center / Server, Basic (`email:token` / `user:pass`) and Bearer PAT authentication, and automatic `429 Retry-After` / `503` backoff.
+- **Issue List & Responsive Preview**: Numbered saved JQL filters (`1`–`9`), inline JQL editing (`J`), instant local fuzzy filtering (`/`, Unicode/diacritic-aware via `nucleo-matcher`), lazy scroll-to-end pagination, status category badges, and an automatic live preview split when terminal width ≥ `preview_min_width` (default `160` cols).
+- **Stacked Issue Detail Views**: Breadcrumb navigation stack (`Enter` pushes linked issues/subtasks, `Esc` pops back), tabs for **Overview**, **Comments**, **Attachments**, and **Links & Subtasks**, rich-text rendering (headings, lists, task lists, code blocks, callout panels, quotes, tables, mentions, links, status pills), browser launch (`o`), and clipboard copy (`y` / `Y`).
+- **Inline Images & Full-Screen Viewer**: Auto-detected terminal graphics protocols (Kitty, iTerm2, Sixel, or Unicode half-blocks fallback), lazy inline images in descriptions and comments, Attachments tab thumbnails, full-screen gallery viewer with zoom (`+`/`-`/`z`), OS open (`o`), Save to Downloads (`s`), and an LRU disk cache.
+- **Workflow Transitions with Dynamic Required Fields**: Fuzzy transition picker (`t` or `:move <status>`), instant submission for field-less transitions, and dynamically generated forms for required/optional fields (single-select, multi-select with tags, text, textarea, number, date/datetime, debounced assignable-user picker, optional Markdown note) with client- and server-side per-field validation.
+- **Markdown Comment Composer**: Inline multi-line editing (`c`) or external `$VISUAL` / `$EDITOR` (`Ctrl+E`), `@` mention autocomplete (`@[Display Name](id)` → ADF mention on Cloud / `[~username]` on DC), live rendered ADF/Wiki preview (`Ctrl+P`), and edit/delete (`e`/`d`) for your own comments.
+- **Command Palette, Dynamic Help & Themes**: Fuzzy command palette (`:` / `Ctrl+P`) over actions and recent issues with `open KEY` from anywhere, `?` help overlay generated from your live keymap, configurable `[keys]` overrides with startup validation warnings, and built-in **dark** and **light** themes (`:theme dark|light|toggle`).
+
+## Text UI Preview
+
+```text
+  JIRA  ▸ PROJ ▸ Issues ▸ Current sprint                           :cmd  Ctrl+P palette  │  @alice  │  ? help
+   1 My issues (6)    2 In progress (4)    ● 3 Current sprint (12)    4 Recently updated (18)
+  JQL: project = PROJ AND sprint in openSprints() ORDER BY updated DESC     Press 1-4 switch filter · J edit
+ ╭────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │ / Quick fuzzy filter: press / to filter loaded issues…              12/12 in Current sprint · Esc clear    │
+ ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ ╭─ Issues · Current sprint (12) ──────────────────────────────────────────────── Enter open · : commands ───╮
+ │   KEY        TYPE     STATUS              PRI     SUMMARY                                 ASSIGNEE  UPD   │
+ │ ▶ PROJ-1042  ● Bug    In Progress         ▲ High  Fix table column clipping with UTF-8    @alice    12m   │
+ │   PROJ-1048  ■ Story  New                 ═ Med   Add multi-currency rounding for orders  @minh     28m   │
+ │   PROJ-1045  ◆ Task   Ready for staging   ▲ High  Update booking search query filter      @bob       1h   │
+ │                                                                                                            │
+ │  Row 1 of 12  │  Epic: PROJ-980 · UX Polish  │  Components: frontend, ui-table  │  Press Enter for detail  │
+ ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ j/k navigate  Enter open detail  1-4 filters  / fuzzy  t transition  c comment  J JQL  : palette  q quit
+```
+
+## Install
 
 Requires a recent stable Rust toolchain (MSRV 1.99).
 
 ```sh
-cargo build
+git clone <repo-url>
+cd jtui
+cargo install --path .
 ```
 
-## Run the image protocol demo
+Or build without installing:
 
-Render `docs/design/probe.png` using automatic terminal graphics protocol detection
-(Kitty, iTerm2, Sixel, or Unicode half-block fallback):
+```sh
+cargo build --release
+./target/release/jtui
+```
+
+CLI flags:
+
+```sh
+jtui [--config PATH] [--profile NAME] [--log-level info|debug|jtui=trace]
+```
+
+On first run without an existing config file, `jtui` launches an interactive setup prompt to create `~/.config/jtui/config.toml`. Tokens are never written to disk or printed to logs (`Authorization` and `Cookie` headers are redacted).
+
+## Configuration
+
+Default location: `$XDG_CONFIG_HOME/jtui/config.toml` or `~/.config/jtui/config.toml` (honoured on both Linux and macOS).
+
+```toml
+default_profile = "cloud"
+
+# Jira Cloud profile (REST v3 + ADF, Basic auth with email + API token)
+[profiles.cloud]
+base_url = "https://your-site.atlassian.net"
+email = "alice@example.com"
+auth = "auto"                    # auto | basic | bearer
+token_env = "JIRA_API_TOKEN"     # env var holding your API token
+# token_command = "security find-generic-password -s jtui -w"
+default_project = "PROJ"
+deployment = "auto"              # auto | cloud | datacenter
+
+[[profiles.cloud.filters]]
+name = "My issues"
+jql = "assignee = currentUser() AND resolution = Unresolved ORDER BY updated DESC"
+
+[[profiles.cloud.filters]]
+name = "In progress"
+jql = "project = PROJ AND statusCategory = \"In Progress\" ORDER BY updated DESC"
+
+[[profiles.cloud.filters]]
+name = "Recently updated"
+jql = "project = PROJ ORDER BY updated DESC"
+
+# Jira Data Center / Server profile (REST v2 + wiki markup, Bearer PAT)
+[profiles.dc]
+base_url = "https://jira.example.internal"
+auth = "bearer"                  # or "basic" with `username = "alice"`
+token_env = "JIRA_DC_PAT"
+default_project = "PROJ"
+deployment = "datacenter"
+
+[ui]
+image_protocol = "auto"          # auto | kitty | iterm2 | sixel | halfblocks | off
+image_cache_max_mb = 500         # LRU disk cache cap in MB
+preview_min_width = 160          # min columns for List | Preview split
+theme = "dark"                   # dark | light
+
+[keys]
+# Unscoped overrides apply to all relevant screens; optional scope prefixes:
+# `global.`, `list.`, `detail.`, `image_viewer.`
+"ctrl+k" = "palette"
+"list.n" = "refresh"
+```
+
+Invalid `[keys]` chords, scopes, or action names are reported as startup validation warnings on stderr, in the startup footer toast, and inside the `?` help modal.
+
+## Keybindings
+
+Footer hints and the `?` help overlay are generated directly from the active keymap (including any `[keys]` overrides).
+
+### Global & Screens
+
+| Context | Key | Action |
+|---|---|---|
+| Global | `Ctrl+C` | Quit immediately |
+| List / Detail / Viewer | `:` or `Ctrl+P` | Open Command Palette |
+| List / Detail / Viewer | `?` | Open keyboard shortcuts help overlay |
+| List | `j` / `k`, `↓` / `↑` | Move issue selection |
+| List | `Ctrl+D` / `Ctrl+U`, `PgDn` / `PgUp` | Page down / page up |
+| List | `g` / `G`, `Home` / `End` | Jump to top / bottom |
+| List | `Enter` | Open selected issue Detail screen |
+| List | `1`–`9` | Switch saved JQL filter |
+| List | `/` | Quick local fuzzy filter (`Enter` keep, `Esc` clear) |
+| List | `J` | Edit custom JQL bar (`Enter` run, `Ctrl+U` clear, `Esc` cancel) |
+| List | `t` | Open workflow transition modal |
+| List | `c` | Open comment composer |
+| List | `o` | Open selected issue in web browser |
+| List | `y` / `Y` | Copy issue key / issue browse URL |
+| List | `r` | Refresh active JQL search |
+| List | `q` | Quit application |
+| Detail | `1`–`4`, `Tab` / `Shift+Tab`, `[` / `]` | Switch Overview / Comments / Attachments / Links tabs |
+| Detail | `j` / `k`, `Ctrl+D` / `Ctrl+U`, `g` / `G` | Scroll content or move attachment/link selection |
+| Detail | `Enter` | Open selected link (pushes Detail stack), attachment, or inline image |
+| Detail | `i` | Open full-screen Image Viewer |
+| Detail | `t` | Open workflow transition modal |
+| Detail | `c` | Write new comment (switches to Comments tab) |
+| Detail | `e` / `d` | Edit / delete your latest comment (on Comments tab) |
+| Detail | `o` | Open issue in browser (or open attachment with OS app on Attachments tab) |
+| Detail | `s` | Save selected attachment to Downloads (on Attachments tab) |
+| Detail | `y` / `Y` | Copy issue key / issue browse URL |
+| Detail | `r` | Reload issue from Jira |
+| Detail | `Esc` / `q` | Pop back to previous screen |
+| Image Viewer | `h` / `l`, `←` / `→` | Previous / next image attachment |
+| Image Viewer | `+` / `-` | Zoom in / zoom out (`50%`–`400%`) |
+| Image Viewer | `z` / `f` / `0` | Toggle Fit / 100% zoom |
+| Image Viewer | `o` / `s` | Open with OS app / Save to Downloads |
+| Image Viewer | `Esc` / `q` | Return to Detail screen |
+
+### Modals & Command Palette
+
+| Modal | Key | Action |
+|---|---|---|
+| Transition Modal | `Type`, `↑`/`↓`, `Enter` | Fuzzy-filter and pick transition |
+| Transition Form | `Tab` / `Shift+Tab`, `j`/`k`, `Space`, `/` | Navigate fields, toggle options, filter multi-select |
+| Transition Form | `Ctrl+S` / `Esc` | Validate & apply transition / back |
+| Comment Composer | `@` | Trigger assignable-user mention autocomplete |
+| Comment Composer | `Ctrl+E` (or `Ctrl+G`) | Suspend TUI and edit draft in `$VISUAL` / `$EDITOR` |
+| Comment Composer | `Ctrl+P` | Toggle live rendered ADF / Wiki preview |
+| Comment Composer | `Ctrl+S` / `Esc` | Post comment / close (prompts if draft is dirty) |
+| Command Palette | `↑`/`↓`, `Ctrl+J`/`Ctrl+K`, `Tab`, `Enter`, `Esc` | Navigate, autocomplete, execute, or close |
+
+Supported palette commands (leading `:` optional):
+
+- `open <KEY>` or bare `<KEY>` (e.g. `PROJ-1042`) — jump directly to any issue from any screen
+- `move <status>` / `transition [status]` — open workflow transition modal (auto-matching `<status>`)
+- `comment` — open Markdown comment composer
+- `jql <query>` — run an arbitrary JQL query from any page (or `jql` to edit in List)
+- `filter <name|number>` — switch saved JQL filter
+- `browser` — open active issue in web browser
+- `copy key` / `copy url` — copy issue key or browse URL to clipboard
+- `image` — open full-screen Image Viewer
+- `theme dark|light|toggle` — switch colour theme live
+- `refresh` / `help` / `quit`
+
+## Terminal Image Support Matrix
+
+`jtui` probes terminal graphics capabilities at startup (`Picker::from_query_stdio`) before entering the alternate screen and falls back cleanly when native graphics are unavailable.
+
+| Terminal | Native Protocol | Notes |
+|---|---|---|
+| Kitty | Kitty graphics | Full-resolution inline images & viewer |
+| Ghostty | Kitty graphics | Full-resolution inline images & viewer |
+| WezTerm | Kitty / iTerm2 / Sixel | Auto-detected; override with `image_protocol` if desired |
+| iTerm2 | iTerm2 inline images | Full-resolution inline images & viewer |
+| Foot / XTerm (vt340) / mlterm | Sixel | Full-resolution Sixel graphics |
+| Alacritty / Terminal.app | Half-blocks fallback | Portable Unicode `▀`/`▄` truecolor/256-color fallback |
+| `tmux` | Passthrough or half-blocks | Add `set -g allow-passthrough on` in `~/.tmux.conf` to enable native protocols; `jtui` displays a one-time hint if it falls back |
+| `zellij` | Kitty / Sixel / half-blocks | Works with supported outer terminals |
+
+Set `[ui] image_protocol = "off"` to disable image downloads and show lightweight text placeholders only. You can also test your terminal's graphics detection offline with:
 
 ```sh
 cargo run --example image_demo
 ```
 
-Press `q` or `Esc` to exit.
+## Jira Cloud vs Data Center / Server Notes
 
-## Development checks
+| Feature | Jira Cloud | Jira Data Center / Server |
+|---|---|---|
+| Auto-detection | `GET /rest/api/2/serverInfo` → `deploymentType == "Cloud"` | Any non-Cloud `deploymentType` |
+| REST API | `/rest/api/3` | `/rest/api/2` |
+| Authentication | HTTP Basic (`email` + Atlassian API token) | Bearer PAT (`Authorization: Bearer <pat>`) or Basic (`username` + password) |
+| Issue search pagination | `POST /rest/api/3/search/jql` (`nextPageToken` / `isLast`) | `POST /rest/api/2/search` (`startAt` / `maxResults` / `total`) |
+| Rich text & composer | Atlassian Document Format (ADF JSON) | Jira wiki markup (`h1.`, `*bold*`, `{code}`, `||table||`, `!img.png!`) |
+| Mentions | ADF `mention` node with `accountId` | Wiki `[~username]` token |
+| Assignable users | `/rest/api/3/user/assignable/search?issueKey=&query=` | `/rest/api/2/user/assignable/search?issueKey=&username=` |
+| Attachments | Authenticated fetch following redirects (`content` URL) | Same (`/secure/attachment/{id}/{name}`) |
+
+## Development
+
+All tests run completely offline using `wiremock`, anonymised fixtures under `tests/fixtures/{cloud,dc}/`, and `insta` `TestBackend` snapshots — no live Jira instance or credentials are ever used.
 
 ```sh
 cargo fmt --all -- --check

@@ -10,7 +10,7 @@ use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config as MatcherConfig, Matcher, Utf32Str};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
 use serde_json::{Map, Value, json};
@@ -1517,10 +1517,7 @@ fn render_single_field(
         if focused { theme.accent } else { theme.muted },
     )];
     if field.meta.required {
-        label_spans.push(Span::styled(
-            "* ",
-            Style::new().fg(Color::Red).add_modifier(Modifier::BOLD),
-        ));
+        label_spans.push(Span::styled("* ", theme.error));
     }
     label_spans.push(Span::styled(
         field.meta.name.clone(),
@@ -1581,13 +1578,7 @@ fn render_single_field(
                 if idx > 0 {
                     spans.push(Span::raw("  "));
                 }
-                spans.push(Span::styled(
-                    format!(" {} ", opt.name),
-                    Style::new()
-                        .fg(Color::Black)
-                        .bg(Color::Cyan)
-                        .add_modifier(Modifier::BOLD),
-                ));
+                spans.push(Span::styled(format!(" {} ", opt.name), theme.chip));
             }
         }
         frame.render_widget(Paragraph::new(Line::from(spans)), selected_area);
@@ -1739,7 +1730,7 @@ fn render_field_control(
                         Span::styled(
                             radio,
                             if is_selected {
-                                Style::new().fg(Color::Green).add_modifier(Modifier::BOLD)
+                                theme.success
                             } else {
                                 theme.muted
                             },
@@ -1852,7 +1843,7 @@ fn render_field_control(
                 let sel_text = format!("✓ {} (@{})", user.display_name, user.short_handle());
                 lines.push(Line::from(Span::styled(
                     truncate_to_width(&sel_text, width),
-                    Style::new().fg(Color::Green),
+                    theme.success,
                 )));
             }
 
@@ -1984,7 +1975,7 @@ pub fn render_transition_overlay(
         TransitionStep::Form { form, .. } => {
             let (valid, total) = form.required_counts();
             if total > 0 && valid == total && form.error_count() == 0 {
-                Style::new().fg(Color::Green).add_modifier(Modifier::BOLD)
+                theme.success
             } else if form.error_count() > 0 {
                 theme.error
             } else {
@@ -2351,12 +2342,12 @@ fn render_form_action_bar(
     } else if total_req == 0 {
         (
             "✓ Ready to apply (no required fields)".to_string(),
-            Style::new().fg(Color::Green).add_modifier(Modifier::BOLD),
+            theme.success,
         )
     } else if valid_req == total_req {
         (
             format!("✓ Validation passed ({valid_req}/{total_req} required fields)"),
-            Style::new().fg(Color::Green).add_modifier(Modifier::BOLD),
+            theme.success,
         )
     } else {
         let missing = total_req.saturating_sub(valid_req);

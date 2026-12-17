@@ -37,11 +37,18 @@ pub fn render_preview(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Them
     };
 
     let loading_full = app.preview_loading_key.as_deref() == Some(issue.key.as_str());
+    let preview_err = app
+        .preview_error
+        .as_ref()
+        .filter(|(k, _)| k == &issue.key)
+        .map(|(_, msg)| msg.as_str());
     let title = format!(" Preview · {} ", issue.key);
     let right_title = if loading_full {
-        " loading… "
+        format!(" {} loading… ", app.spinner_frame())
+    } else if preview_err.is_some() {
+        " preview error ".to_string()
     } else {
-        " Enter full detail "
+        " Enter full detail ".to_string()
     };
 
     let block = Block::default()
@@ -138,8 +145,19 @@ pub fn render_preview(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Them
     // Reuse the Detail Overview renderer for description + recent comments!
     if loading_full && issue.description.is_empty() {
         lines.push(Line::from(Span::styled(
-            "Loading issue description…",
+            format!("{} Loading issue description…", app.spinner_frame()),
             theme.info,
+        )));
+    } else if let Some(err) = preview_err
+        && issue.description.is_empty()
+    {
+        lines.push(Line::from(Span::styled(
+            truncate_to_width(&format!("✗ Failed to load preview: {err}"), width),
+            theme.error,
+        )));
+        lines.push(Line::from(Span::styled(
+            truncate_to_width("Press Enter to open full detail and retry.", width),
+            theme.muted,
         )));
     } else {
         lines.extend(build_overview_lines(

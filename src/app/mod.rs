@@ -6,6 +6,7 @@ pub mod image_viewer;
 pub mod keymap;
 pub mod media_state;
 pub mod overlay;
+pub mod palette;
 pub mod runtime;
 
 use std::collections::HashMap;
@@ -21,14 +22,20 @@ pub use crate::app::composer::{
 };
 pub use crate::app::detail::{DetailState, DetailTab, LinkNavItem};
 pub use crate::app::image_viewer::{ImageViewerState, ZoomMode};
-use crate::app::keymap::{Action, KeyContext, Keymap};
+pub use crate::app::keymap::{
+    Action, HelpRow, HelpSection, KeyContext, Keymap, KeymapOverrideError,
+};
 pub use crate::app::media_state::{
     EncodeTarget, EncodedImage, ImageLoadState, InlineProtoKey, MediaState, ThumbProtoKey,
     ViewerProtoKey,
 };
 pub use crate::app::overlay::{
-    ConfirmAction, ConfirmOverlay, Overlay, TransitionOverlay, TransitionPickerState,
+    ConfirmAction, ConfirmOverlay, HelpOverlay, Overlay, TransitionOverlay, TransitionPickerState,
     TransitionStep, resolve_target_transition,
+};
+pub use crate::app::palette::{
+    MAX_RECENT_ISSUES, PaletteCommand, PaletteEntry, PaletteEntryKind, PaletteOverlay,
+    PaletteSubmit, RecentIssue, ThemeChoice, is_likely_issue_key, parse_palette_command,
 };
 use crate::config::{Config, ProfileConfig, SavedFilter};
 use crate::doc::compose::{compose_body, doc_to_markdown};
@@ -43,13 +50,19 @@ use crate::ui::detail::inline_media::{
     overview_pane_inner_size,
 };
 use crate::ui::form::{FormKeyOutcome, FormState, FormSubmitError};
-use crate::ui::theme::Theme;
+use crate::ui::theme::{Theme, ThemeKind};
 
 /// Number of rows/lines moved by `PageUp` / `PageDown` (`Ctrl+U` / `Ctrl+D`).
 const PAGE_JUMP_ROWS: usize = 10;
 
 /// Debounce delay in milliseconds for assignable-user search requests.
 const USER_SEARCH_DEBOUNCE_MS: u64 = 300;
+
+/// Default auto-dismiss duration for footer toast notifications in seconds.
+const TOAST_TTL_SECS: i64 = 6;
+
+/// Braille spinner animation frames cycled during async network/image operations.
+const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 /// Active screen pushed onto the application navigation stack.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -274,6 +287,10 @@ pub struct App {
     pub list: ListState,
     /// Active keymap table.
     pub keymap: Keymap,
+    /// Active UI theme (`Dark` or `Light`), switchable via `config.toml` or `:theme`.
+    pub theme_kind: ThemeKind,
+    /// Config/keymap validation warnings collected at startup and surfaced to the user.
+    pub startup_warnings: Vec<String>,
     /// Loaded configuration.
     pub config: Config,
     /// Active profile name.
@@ -288,10 +305,14 @@ pub struct App {
     pub current_user: Option<User>,
     /// In-memory cache of fully loaded issues (used by responsive List preview & revisited details).
     pub issue_cache: HashMap<String, Issue>,
+    /// Recently opened/viewed issues ordered most-recent-first for Command Palette search.
+    pub recent_issues: Vec<RecentIssue>,
     /// Decoded images, encoded graphics protocols, and terminal image picker state.
     pub media: MediaState,
     /// Issue key currently being fetched for the responsive List preview pane.
     pub preview_loading_key: Option<String>,
+    /// Last preview fetch failure `(issue_key, error)` for inline preview error state.
+    pub preview_error: Option<(String, String)>,
     /// Last known terminal viewport size `(cols, rows)`.
     pub terminal_size: (u16, u16),
     /// Monotonic sequence counter for detail fetches.
@@ -302,6 +323,10 @@ pub struct App {
     pub next_composer_seq: u64,
     /// Optional transient footer toast.
     pub toast: Option<Toast>,
+    /// Optional Unix timestamp when `toast` auto-dismisses on `Msg::Tick`.
+    pub toast_expires_at: Option<i64>,
+    /// Frame counter incremented during active async work to animate loading spinners.
+    pub spinner_tick: usize,
     /// Set to `true` when the app should exit the TEA loop.
     pub should_quit: bool,
     /// Current wall-clock timestamp (Unix seconds) for deterministic relative times in `view()`.
@@ -317,7 +342,17 @@ impl App {
         profile: &ProfileConfig,
         deployment: DeploymentType,
     ) -> Self {
-        let keymap = Keymap::from_config_overrides(&config.keys);
+        let (keymap, keymap_errors) = Keymap::from_config_overrides_checked(&config.keys);
+        let (theme, theme_warning) = Theme::from_name(&config.ui.theme);
+        let mut startup_warnings: Vec<String> = keymap_errors
+            .into_iter()
+            .map(|err| err.to_string())
+            .collect();
+        if let Some(warn) = theme_warning {
+            tracing::warn!(theme = %config.ui.theme, %warn, "invalid UI theme in config");
+            startup_warnings.push(format!("[ui] {warn}"));
+        }
+
         let media = MediaState::from_config_headless(&config.ui.image_protocol);
         let project_label = profile
             .default_project
@@ -336,6 +371,8 @@ impl App {
             overlay: None,
             list,
             keymap,
+            theme_kind: theme.kind,
+            startup_warnings,
             config,
             profile_name,
             base_url,
@@ -343,16 +380,121 @@ impl App {
             deployment,
             current_user: None,
             issue_cache: HashMap::new(),
+            recent_issues: Vec::new(),
             media,
             preview_loading_key: None,
+            preview_error: None,
             terminal_size: (120, 40),
             next_detail_seq: 0,
             next_transition_seq: 0,
             next_composer_seq: 0,
             toast: None,
+            toast_expires_at: None,
+            spinner_tick: 0,
             should_quit: false,
             now_unix_secs,
         }
+    }
+
+    /// Returns the active [`Theme`] palette derived from [`Self::theme_kind`].
+    #[must_use]
+    pub const fn theme(&self) -> Theme {
+        Theme::for_kind(self.theme_kind)
+    }
+
+    /// Returns a human-readable label for the connected Jira deployment.
+    #[must_use]
+    pub const fn deployment_label(&self) -> &'static str {
+        match self.deployment {
+            DeploymentType::Cloud => "Jira Cloud",
+            DeploymentType::DataCenter => "Jira Data Center",
+            DeploymentType::Server => "Jira Server",
+        }
+    }
+
+    /// Sets a footer toast with automatic expiry on subsequent timer ticks.
+    pub fn set_toast(&mut self, toast: Toast) {
+        self.toast = Some(toast);
+        self.toast_expires_at = Some(self.now_unix_secs.saturating_add(TOAST_TTL_SECS));
+    }
+
+    /// Clears any active footer toast.
+    pub fn clear_toast(&mut self) {
+        self.toast = None;
+        self.toast_expires_at = None;
+    }
+
+    /// Returns `true` while any asynchronous network or image operation is in flight.
+    #[must_use]
+    pub fn is_loading(&self) -> bool {
+        if self.list.loading || self.list.loading_more || self.preview_loading_key.is_some() {
+            return true;
+        }
+        if self.screens.iter().any(|screen| match screen {
+            Screen::Detail(d) => d.loading || d.comments_loading,
+            Screen::List | Screen::ImageViewer(_) => false,
+        }) {
+            return true;
+        }
+        if !self.media.in_flight_encodes.is_empty()
+            || self
+                .media
+                .images
+                .values()
+                .any(|s| matches!(s, ImageLoadState::Loading))
+        {
+            return true;
+        }
+        match self.overlay.as_ref() {
+            Some(Overlay::Transition(tr)) => {
+                tr.submitting || matches!(tr.step, TransitionStep::Loading)
+            }
+            Some(Overlay::Composer(c)) => {
+                c.submitting || c.mention.as_ref().is_some_and(|m| m.loading)
+            }
+            _ => false,
+        }
+    }
+
+    /// Returns the current spinner glyph for loading indicators.
+    #[must_use]
+    pub const fn spinner_frame(&self) -> &'static str {
+        SPINNER_FRAMES[self.spinner_tick % SPINNER_FRAMES.len()]
+    }
+
+    /// Records an issue at the top of [`Self::recent_issues`] (deduplicated, capped at [`MAX_RECENT_ISSUES`]).
+    pub fn record_recent_issue(
+        &mut self,
+        key: &str,
+        summary: &str,
+        status: &str,
+        status_category: StatusCategory,
+    ) {
+        if key.trim().is_empty() {
+            return;
+        }
+        self.recent_issues.retain(|r| r.key != key);
+        self.recent_issues.insert(
+            0,
+            RecentIssue {
+                key: key.to_string(),
+                summary: summary.to_string(),
+                status: status.to_string(),
+                status_category,
+            },
+        );
+        self.recent_issues.truncate(MAX_RECENT_ISSUES);
+    }
+
+    /// Opens the command palette overlay (`:` / `Ctrl+P`).
+    pub fn open_palette(&mut self) {
+        self.overlay = Some(Overlay::Palette(Box::new(PaletteOverlay::from_app(self))));
+    }
+
+    /// Opens or toggles the keymap-driven `?` help overlay.
+    pub fn open_help(&mut self) {
+        let origin = self.active_key_context();
+        self.overlay = Some(Overlay::Help(HelpOverlay::new(origin)));
     }
 
     /// Applies a live terminal [`PickerInit`] (queried before entering the alternate screen).
@@ -429,6 +571,8 @@ impl App {
                     }
                 }
                 Overlay::Confirm(_) => KeyContext::Confirm,
+                Overlay::Palette(_) => KeyContext::Palette,
+                Overlay::Help(_) => KeyContext::Help,
             };
         }
         match self.active_screen() {
@@ -605,14 +749,202 @@ impl App {
 
     /// Produces initial startup effects (`myself` + default filter search) and surfaces one-time startup hints.
     pub fn startup_effects(&mut self) -> Vec<Effect> {
-        if let Some(hint) = self.media.take_tmux_fallback_hint() {
-            self.toast = Some(Toast {
+        if !self.startup_warnings.is_empty() {
+            let count = self.startup_warnings.len();
+            let first = &self.startup_warnings[0];
+            let msg = if count == 1 {
+                format!("Config warning: {first}")
+            } else {
+                format!("Config warnings ({count}): {first} (see log file for all)")
+            };
+            self.set_toast(Toast {
+                message: msg,
+                level: ToastLevel::Error,
+            });
+        } else if let Some(hint) = self.media.take_tmux_fallback_hint() {
+            self.set_toast(Toast {
                 message: hint,
                 level: ToastLevel::Info,
             });
         }
         let search_effect = start_fresh_search(&mut self.list);
         vec![Effect::FetchMyself, search_effect]
+    }
+
+    /// Executes a parsed [`PaletteCommand`] from any screen and returns follow-up [`Effect`]s.
+    pub fn execute_palette_command(&mut self, command: PaletteCommand) -> Vec<Effect> {
+        match command {
+            PaletteCommand::OpenIssue(key) => {
+                // Pop an active ImageViewer so Esc returns cleanly to the underlying Detail/List.
+                if matches!(self.active_screen(), Screen::ImageViewer(_)) && self.screens.len() > 1
+                {
+                    self.screens.pop();
+                }
+                let seed = self
+                    .issue_cache
+                    .get(&key)
+                    .cloned()
+                    .or_else(|| self.list.issues.iter().find(|i| i.key == key).cloned());
+                push_detail_screen(self, key, seed)
+            }
+            PaletteCommand::Move(target_status) => self.open_transition_modal(target_status),
+            PaletteCommand::Comment => self.open_comment_composer(),
+            PaletteCommand::Assign(target) => {
+                let msg = match target {
+                    Some(who) => format!(
+                        "Quick assign (`assign {who}`) is scheduled for P1a (use `t` transition if workflow exposes Assignee)."
+                    ),
+                    None => {
+                        "Quick assign is scheduled for P1a (use `t` transition if workflow exposes Assignee)."
+                            .to_string()
+                    }
+                };
+                self.set_toast(Toast {
+                    message: msg,
+                    level: ToastLevel::Info,
+                });
+                Vec::new()
+            }
+            PaletteCommand::Jql(Some(query)) => {
+                self.screens.truncate(1);
+                self.list.input_mode = ListInputMode::Normal;
+                self.list.active_jql = query;
+                self.list.active_filter = self
+                    .list
+                    .filters
+                    .iter()
+                    .position(|f| f.jql == self.list.active_jql);
+                self.list.fuzzy_query.clear();
+                vec![start_fresh_search(&mut self.list)]
+            }
+            PaletteCommand::Jql(None) => {
+                self.screens.truncate(1);
+                self.list.jql_draft = self.list.active_jql.clone();
+                self.list.input_mode = ListInputMode::JqlEdit;
+                Vec::new()
+            }
+            PaletteCommand::Filter(Some(query)) => {
+                let Some(idx) = resolve_saved_filter_index(&self.list.filters, &query) else {
+                    self.set_toast(Toast {
+                        message: format!("No saved filter matched \"{query}\"."),
+                        level: ToastLevel::Error,
+                    });
+                    return Vec::new();
+                };
+                self.screens.truncate(1);
+                self.list.input_mode = ListInputMode::Normal;
+                self.list.active_filter = Some(idx);
+                self.list.active_jql = self.list.filters[idx].jql.clone();
+                self.list.fuzzy_query.clear();
+                vec![start_fresh_search(&mut self.list)]
+            }
+            PaletteCommand::Filter(None) => {
+                self.screens.truncate(1);
+                let names: Vec<String> = self
+                    .list
+                    .filters
+                    .iter()
+                    .enumerate()
+                    .take(9)
+                    .map(|(i, f)| format!("{}:{}", i + 1, f.name))
+                    .collect();
+                self.set_toast(Toast {
+                    message: format!("Saved filters: {} (use :filter <name>)", names.join("  ")),
+                    level: ToastLevel::Info,
+                });
+                Vec::new()
+            }
+            PaletteCommand::OpenBrowser => {
+                if let Some(key) = self.active_issue_key().map(ToString::to_string) {
+                    let url = self.issue_url(&key);
+                    vec![Effect::OpenBrowser { url, key }]
+                } else {
+                    self.set_toast(Toast {
+                        message: "No active issue to open in browser.".to_string(),
+                        level: ToastLevel::Info,
+                    });
+                    Vec::new()
+                }
+            }
+            PaletteCommand::CopyKey => {
+                if let Some(key) = self.active_issue_key().map(ToString::to_string) {
+                    vec![Effect::CopyToClipboard {
+                        label: "key",
+                        text: key,
+                    }]
+                } else {
+                    self.set_toast(Toast {
+                        message: "No active issue key to copy.".to_string(),
+                        level: ToastLevel::Info,
+                    });
+                    Vec::new()
+                }
+            }
+            PaletteCommand::CopyUrl => {
+                if let Some(key) = self.active_issue_key().map(ToString::to_string) {
+                    let url = self.issue_url(&key);
+                    vec![Effect::CopyToClipboard {
+                        label: "URL",
+                        text: url,
+                    }]
+                } else {
+                    self.set_toast(Toast {
+                        message: "No active issue URL to copy.".to_string(),
+                        level: ToastLevel::Info,
+                    });
+                    Vec::new()
+                }
+            }
+            PaletteCommand::OpenImageViewer => match self.active_screen() {
+                Screen::Detail(_) => open_image_viewer_from_detail(self, None),
+                Screen::ImageViewer(_) => Vec::new(),
+                Screen::List => {
+                    if let Some(key) = self.list.selected_issue().map(|i| i.key.clone())
+                        && let Some(cached) = self.issue_cache.get(&key).cloned()
+                        && let Some(viewer) = ImageViewerState::new(key, cached.attachments, None)
+                    {
+                        self.screens.push(Screen::ImageViewer(Box::new(viewer)));
+                        return plan_visible_media_effects(self);
+                    }
+                    self.set_toast(Toast {
+                        message: "Open an issue detail screen (Enter) to view attachments."
+                            .to_string(),
+                        level: ToastLevel::Info,
+                    });
+                    Vec::new()
+                }
+            },
+            PaletteCommand::SetTheme(choice) => {
+                let next = choice.resolve(self.theme_kind);
+                self.theme_kind = next;
+                self.config.ui.theme = next.as_str().to_string();
+                self.set_toast(Toast {
+                    message: format!("Theme switched to {}.", next.as_str()),
+                    level: ToastLevel::Info,
+                });
+                Vec::new()
+            }
+            PaletteCommand::Board => {
+                self.set_toast(Toast {
+                    message: "Kanban board view is scheduled for P1d.".to_string(),
+                    level: ToastLevel::Info,
+                });
+                Vec::new()
+            }
+            PaletteCommand::Refresh => match self.active_screen() {
+                Screen::List => vec![start_fresh_search(&mut self.list)],
+                Screen::Detail(_) => apply_detail_action(self, Action::Refresh),
+                Screen::ImageViewer(_) => plan_visible_media_effects(self),
+            },
+            PaletteCommand::Help => {
+                self.open_help();
+                Vec::new()
+            }
+            PaletteCommand::Quit => {
+                self.should_quit = true;
+                Vec::new()
+            }
+        }
     }
 }
 
@@ -623,11 +955,13 @@ pub enum Msg {
     Key(KeyEvent),
     /// Terminal resize notification.
     Resize(u16, u16),
-    /// Periodic wall-clock update for relative timestamps.
+    /// Periodic wall-clock update for relative timestamps and toast auto-expiry.
     Tick {
         /// Current Unix timestamp in seconds.
         now_unix_secs: i64,
     },
+    /// Lightweight animation frame tick emitted only while async loading work is in flight.
+    SpinnerTick,
     /// Result of fetching the authenticated Jira user.
     MyselfLoaded(Result<User, String>),
     /// Result of executing a JQL search page.
@@ -907,10 +1241,21 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Effect> {
         }
         Msg::Tick { now_unix_secs } => {
             app.now_unix_secs = now_unix_secs;
+            if let Some(expires_at) = app.toast_expires_at
+                && now_unix_secs >= expires_at
+            {
+                app.clear_toast();
+            }
+            Vec::new()
+        }
+        Msg::SpinnerTick => {
+            if app.is_loading() {
+                app.spinner_tick = app.spinner_tick.wrapping_add(1);
+            }
             Vec::new()
         }
         Msg::ActionFeedback(toast) => {
-            app.toast = Some(toast);
+            app.set_toast(toast);
             Vec::new()
         }
         Msg::MyselfLoaded(result) => {
@@ -977,6 +1322,12 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Effect> {
         Msg::IssueLoaded { seq, key, result } => {
             match result {
                 Ok(issue) => {
+                    app.record_recent_issue(
+                        &issue.key,
+                        &issue.summary,
+                        &issue.status,
+                        issue.status_category,
+                    );
                     app.issue_cache.insert(issue.key.clone(), issue.clone());
                     for screen in &mut app.screens {
                         if let Screen::Detail(detail) = screen
@@ -1020,6 +1371,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Effect> {
                             && detail.seq == seq
                         {
                             detail.comments_loading = false;
+                            detail.comments_error = None;
                             if append {
                                 detail.comments.extend(page.comments.clone());
                             } else {
@@ -1040,9 +1392,10 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Effect> {
                             && detail.seq == seq
                         {
                             detail.comments_loading = false;
+                            detail.comments_error = Some(err.clone());
                         }
                     }
-                    app.toast = Some(Toast {
+                    app.set_toast(Toast {
                         message: format!("Failed to load comments for {key}: {err}"),
                         level: ToastLevel::Error,
                     });
@@ -1054,8 +1407,20 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Effect> {
             if app.preview_loading_key.as_deref() == Some(key.as_str()) {
                 app.preview_loading_key = None;
             }
-            if let Ok(issue) = result {
-                app.issue_cache.insert(issue.key.clone(), issue);
+            match result {
+                Ok(issue) => {
+                    if app
+                        .preview_error
+                        .as_ref()
+                        .is_some_and(|(err_key, _)| err_key == &issue.key)
+                    {
+                        app.preview_error = None;
+                    }
+                    app.issue_cache.insert(issue.key.clone(), issue);
+                }
+                Err(err) => {
+                    app.preview_error = Some((key, err));
+                }
             }
             Vec::new()
         }
@@ -1144,8 +1509,8 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
         return Vec::new();
     }
 
-    // Clear transient info toast on next interaction.
-    app.toast = None;
+    // Clear transient toast on next interaction.
+    app.clear_toast();
 
     if app.overlay.is_some() {
         return handle_overlay_key(app, key);
@@ -1301,10 +1666,7 @@ fn apply_action(app: &mut App, action: Action) -> Vec<Effect> {
             return Vec::new();
         }
         Action::OpenPalette => {
-            app.toast = Some(Toast {
-                message: "Command palette will be enabled in M6.".to_string(),
-                level: ToastLevel::Info,
-            });
+            app.open_palette();
             return Vec::new();
         }
         Action::Transition => {
@@ -1320,21 +1682,7 @@ fn apply_action(app: &mut App, action: Action) -> Vec<Effect> {
             return app.open_delete_own_comment();
         }
         Action::ToggleHelp => {
-            let msg = match app.active_screen() {
-                Screen::List => {
-                    "Keys: j/k move · Enter open · 1-9 filters · t transition · c comment · J edit JQL · / fuzzy · o browser · y/Y copy · r refresh · q quit"
-                }
-                Screen::Detail(_) => {
-                    "Keys: 1-4/Tab tabs · j/k scroll · i images · t transition · c comment · e/d edit/del comment · o browser/file · s save · y/Y copy · r refresh · Esc back"
-                }
-                Screen::ImageViewer(_) => {
-                    "Keys: h/l or ←/→ prev/next · +/- zoom · z/f fit · o open with OS app · s save to Downloads · Esc back"
-                }
-            };
-            app.toast = Some(Toast {
-                message: msg.to_string(),
-                level: ToastLevel::Info,
-            });
+            app.open_help();
             return Vec::new();
         }
         _ => {}
@@ -1620,7 +1968,7 @@ fn selected_detail_attachment(detail: &DetailState) -> Option<Attachment> {
 
 fn first_visible_inline_image_id(detail: &DetailState, app: &App) -> Option<String> {
     let issue = detail.issue.as_ref()?;
-    let theme = Theme::dark();
+    let theme = app.theme();
     match detail.tab {
         DetailTab::Overview => {
             let (inner_w, inner_h) = overview_pane_inner_size(app.terminal_size);
@@ -1697,6 +2045,17 @@ fn push_detail_screen(app: &mut App, key: String, fallback_seed: Option<Issue>) 
         None => (fallback_seed, false),
     };
 
+    if let Some(issue) = &seed {
+        app.record_recent_issue(
+            &issue.key,
+            &issue.summary,
+            &issue.status,
+            issue.status_category,
+        );
+    } else {
+        app.record_recent_issue(&key, "", "", StatusCategory::Unknown);
+    }
+
     app.screens.push(Screen::Detail(Box::new(DetailState::new(
         key.clone(),
         seed,
@@ -1719,7 +2078,7 @@ pub fn plan_visible_media_effects(app: &mut App) -> Vec<Effect> {
 
     let mut needed_downloads: Vec<Attachment> = Vec::new();
     let mut needed_encodes: Vec<EncodeTarget> = Vec::new();
-    let theme = Theme::dark();
+    let theme = app.theme();
 
     match app.active_screen() {
         Screen::List => return Vec::new(),
@@ -2240,6 +2599,12 @@ fn handle_transition_submitted(
 }
 
 fn handle_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
+    if matches!(app.overlay.as_ref(), Some(Overlay::Palette(_))) {
+        return handle_palette_overlay_key(app, key);
+    }
+    if matches!(app.overlay.as_ref(), Some(Overlay::Help(_))) {
+        return handle_help_overlay_key(app, key);
+    }
     if matches!(app.overlay.as_ref(), Some(Overlay::Composer(_))) {
         return handle_composer_overlay_key(app, key);
     }
@@ -2485,6 +2850,164 @@ fn handle_composer_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
             }
         }
     }
+}
+
+fn handle_palette_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
+    enum PaletteOutcome {
+        None,
+        Close,
+        Execute(PaletteCommand),
+    }
+
+    let outcome = match app.overlay.as_mut() {
+        Some(Overlay::Palette(palette)) => match key.code {
+            KeyCode::Esc => PaletteOutcome::Close,
+            KeyCode::Up => {
+                palette.move_selection(-1);
+                PaletteOutcome::None
+            }
+            KeyCode::Down => {
+                palette.move_selection(1);
+                PaletteOutcome::None
+            }
+            KeyCode::Char('p' | 'k') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                palette.move_selection(-1);
+                PaletteOutcome::None
+            }
+            KeyCode::Char('n' | 'j') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                palette.move_selection(1);
+                PaletteOutcome::None
+            }
+            KeyCode::Tab => {
+                palette.autocomplete_selected();
+                PaletteOutcome::None
+            }
+            KeyCode::Enter => match palette.resolve_submit() {
+                Ok(Some(PaletteSubmit::Execute(cmd))) => PaletteOutcome::Execute(cmd),
+                Ok(Some(PaletteSubmit::Prefill(prefix))) => {
+                    palette.query = prefix;
+                    palette.error = None;
+                    palette.recompute_fuzzy();
+                    PaletteOutcome::None
+                }
+                Ok(None) => PaletteOutcome::Close,
+                Err(err) => {
+                    palette.error = Some(err);
+                    PaletteOutcome::None
+                }
+            },
+            KeyCode::Backspace => {
+                palette.query.pop();
+                palette.error = None;
+                palette.recompute_fuzzy();
+                PaletteOutcome::None
+            }
+            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                palette.query.clear();
+                palette.error = None;
+                palette.recompute_fuzzy();
+                PaletteOutcome::None
+            }
+            KeyCode::Char(c)
+                if !key.modifiers.contains(KeyModifiers::CONTROL)
+                    && !key.modifiers.contains(KeyModifiers::ALT) =>
+            {
+                palette.query.push(c);
+                palette.error = None;
+                palette.recompute_fuzzy();
+                PaletteOutcome::None
+            }
+            _ => PaletteOutcome::None,
+        },
+        _ => PaletteOutcome::None,
+    };
+
+    match outcome {
+        PaletteOutcome::None => Vec::new(),
+        PaletteOutcome::Close => {
+            app.overlay = None;
+            Vec::new()
+        }
+        PaletteOutcome::Execute(cmd) => {
+            app.overlay = None;
+            app.execute_palette_command(cmd)
+        }
+    }
+}
+
+fn handle_help_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
+    let Some(Overlay::Help(help)) = app.overlay.as_mut() else {
+        return Vec::new();
+    };
+    match key.code {
+        KeyCode::Esc | KeyCode::Char('?' | 'q') => {
+            app.overlay = None;
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            apply_scroll_delta(&mut help.scroll, 1);
+        }
+        KeyCode::Up | KeyCode::Char('k') => {
+            apply_scroll_delta(&mut help.scroll, -1);
+        }
+        KeyCode::PageDown => {
+            apply_scroll_delta(&mut help.scroll, PAGE_JUMP_ROWS as isize);
+        }
+        KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            apply_scroll_delta(&mut help.scroll, PAGE_JUMP_ROWS as isize);
+        }
+        KeyCode::PageUp => {
+            apply_scroll_delta(&mut help.scroll, -(PAGE_JUMP_ROWS as isize));
+        }
+        KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            apply_scroll_delta(&mut help.scroll, -(PAGE_JUMP_ROWS as isize));
+        }
+        KeyCode::Home | KeyCode::Char('g') => {
+            help.scroll = 0;
+        }
+        KeyCode::End | KeyCode::Char('G') => {
+            help.scroll = usize::MAX;
+        }
+        _ => {}
+    }
+    Vec::new()
+}
+
+fn resolve_saved_filter_index(filters: &[SavedFilter], query: &str) -> Option<usize> {
+    let needle = query.trim();
+    if needle.is_empty() || filters.is_empty() {
+        return None;
+    }
+    if let Ok(num) = needle.parse::<usize>()
+        && num >= 1
+        && num <= filters.len()
+    {
+        return Some(num - 1);
+    }
+    if let Some(exact) = filters
+        .iter()
+        .position(|f| f.name.eq_ignore_ascii_case(needle))
+    {
+        return Some(exact);
+    }
+    let lower = needle.to_ascii_lowercase();
+    if let Some(substr) = filters
+        .iter()
+        .position(|f| f.name.to_ascii_lowercase().contains(&lower))
+    {
+        return Some(substr);
+    }
+    let mut matcher = Matcher::new(MatcherConfig::DEFAULT);
+    let pattern = Pattern::parse(needle, CaseMatching::Smart, Normalization::Smart);
+    let mut buf = Vec::new();
+    let mut best: Option<(u32, usize)> = None;
+    for (idx, filter) in filters.iter().enumerate() {
+        if let Some(score) = pattern.score(Utf32Str::new(&filter.name, &mut buf), &mut matcher)
+            && best.is_none_or(|(best_score, _)| score > best_score)
+        {
+            best = Some((score, idx));
+        }
+    }
+    best.map(|(_, idx)| idx)
 }
 
 fn handle_confirm_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {

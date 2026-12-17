@@ -1,0 +1,40 @@
+---
+source: tests/palette_help_snapshot.rs
+expression: "render_to_string(&help_app, 140, 36)"
+---
+  JIRA   ▸ PROJ ▸ Issues ▸ Current sprint                                                        :cmd  Ctrl+P palette  │  @alice  │  ? help
+  1 My issues (6)    2 In progress (4)    ● 3 Current sprint (12)
+  JQL: project = PROJ AND sprint in openSprints() ORDER BY updated DESC                                    Press 1-3 switch filter · J edit
+╭─────────────────────╭ Keyboard Shortcuts & Commands ───────────────────────────────────────── 1/65 · ? / Esc close ╮─────────────────────╮
+│ / Quick fuzzy filter│ ● Issue List (active)                                                                        │t sprint · Esc clear │
+╰─────────────────────│ ────────────────────────────────────────────────                                             │─────────────────────╯
+╭ Issues · Current spr│   n / r                     Reload active view from Jira                                     │er open · : commands ╮
+│   KEY         TYPE  │   Ctrl+K / : / Ctrl+P       Open command palette                                             │MEDIA        UPDATED │
+│                     │   q                         Quit application (from root list)                                │                     │
+│ ▶ PROJ-1042   ● Bug │   Esc                       Clear quick fuzzy filter                                         │img:2 cmt:3    12m   │
+│   PROJ-1048   ■ Stor│   j / ↓                     Move selection down                                              │img:1 cmt:2    28m   │
+│   PROJ-1045   ◆ Task│   k / ↑                     Move selection up                                                │      cmt:4     1h   │
+│                     │   Ctrl+D / PgDn             Scroll half-page down                                            │                     │
+│                     │   Ctrl+U / PgUp             Scroll half-page up                                              │                     │
+│                     │   g / Home                  Jump to top                                                      │                     │
+│                     │   G / End                   Jump to bottom                                                   │                     │
+│                     │   Enter                     Open selected issue detail                                       │                     │
+│                     │   /                         Start local `/` quick fuzzy filter                               │                     │
+│                     │   J                         Edit JQL query bar                                               │                     │
+│                     │   t                         Transition issue workflow status                                 │                     │
+│                     │   c                         Write new comment (inline or $EDITOR)                            │                     │
+│                     │   o                         Open issue in system web browser                                 │                     │
+│                     │   y                         Copy issue key to clipboard                                      │                     │
+│                     │   Y                         Copy issue URL to clipboard                                      │                     │
+│                     │   ?                         Toggle this keyboard help overlay                                │                     │
+│                     │   1-3                       Switch to saved JQL filter                                       │                     │
+│                     │                                                                                              │                     │
+│                     │ Issue Detail                                                                                 │                     │
+│                     │ ──────────────────────────────────────────────────────────────────────────────────────────── │                     │
+│                     │ j/k scroll  ·  Ctrl+D/U page  ·  g/G top/bottom  ·  Esc/? close                              │                     │
+│                     ╰──────────────────────────────────────────────────────────────────────────────────────────────╯                     │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│  Row 1 of 3  │  Epic: PROJ-980 · UX Polish Q4  │  Components: frontend, ui-table  │  Press Enter for detail                              │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ j/k scroll  Ctrl+D/U page  g/G top/bottom  Esc/? close help                                                                         [HELP]

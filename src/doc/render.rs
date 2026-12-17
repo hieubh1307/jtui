@@ -237,7 +237,7 @@ fn render_list_lines(
         };
 
         let marker_style = match item.checked {
-            Some(true) => Style::new().fg(Color::Green).add_modifier(Modifier::BOLD),
+            Some(true) => theme.success,
             Some(false) => theme.muted,
             None => theme.accent,
         };
@@ -319,8 +319,8 @@ fn render_code_block(
     theme: &Theme,
 ) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
-    let bar_style = Style::new().fg(Color::DarkGray);
-    let code_style = Style::new().fg(Color::Yellow);
+    let bar_style = theme.border;
+    let code_style = theme.code;
 
     if let Some(lang) = lang.filter(|s| !s.is_empty()) {
         lines.push(Line::from(vec![
@@ -365,7 +365,7 @@ fn render_quote_lines(children: &[BlockNode], width: usize, theme: &Theme) -> Ve
         render_block(child, inner_w, 0, theme, &mut sub_blocks);
     }
     let sub_lines = flatten_blocks(&sub_blocks);
-    let bar_style = Style::new().fg(Color::Cyan);
+    let bar_style = theme.quote_bar;
 
     sub_lines
         .into_iter()
@@ -391,15 +391,7 @@ fn render_panel_lines(
     width: usize,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
-    let border_color = match kind {
-        PanelKind::Info => Color::Cyan,
-        PanelKind::Note => Color::Magenta,
-        PanelKind::Warning => Color::Yellow,
-        PanelKind::Error => Color::Red,
-        PanelKind::Success => Color::Green,
-        PanelKind::Custom(_) => Color::Gray,
-    };
-    let border_style = Style::new().fg(border_color);
+    let border_style = theme.panel_border_style(kind);
     let title_style = border_style.add_modifier(Modifier::BOLD);
 
     let header_label = match title {
@@ -724,7 +716,7 @@ fn inline_to_spans(inline: &Inline, base_style: Style, theme: &Theme) -> Vec<Spa
             if text.is_empty() {
                 return Vec::new();
             }
-            let style = apply_marks(base_style, marks);
+            let style = apply_marks(base_style, marks, theme);
             let display = if marks.code {
                 format!("`{text}`")
             } else {
@@ -733,18 +725,10 @@ fn inline_to_spans(inline: &Inline, base_style: Style, theme: &Theme) -> Vec<Spa
             vec![Span::styled(display, style)]
         }
         Inline::Mention { display, .. } => {
-            vec![Span::styled(
-                format!("@{display}"),
-                Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
-            )]
+            vec![Span::styled(format!("@{display}"), theme.mention)]
         }
         Inline::Link { text, url, marks } => {
-            let link_style = apply_marks(
-                Style::new()
-                    .fg(Color::Blue)
-                    .add_modifier(Modifier::UNDERLINED),
-                marks,
-            );
+            let link_style = apply_marks(theme.link, marks, theme);
             let trimmed_text = text.trim();
             if trimmed_text.is_empty() || trimmed_text == url {
                 vec![Span::styled(url.clone(), link_style)]
@@ -763,35 +747,19 @@ fn inline_to_spans(inline: &Inline, base_style: Style, theme: &Theme) -> Vec<Spa
             vec![Span::styled(glyph.to_string(), base_style)]
         }
         Inline::Status { text, color } => {
-            let fg = match color
-                .as_deref()
-                .unwrap_or_default()
-                .to_ascii_lowercase()
-                .as_str()
-            {
-                "green" => Color::Green,
-                "blue" => Color::Blue,
-                "yellow" => Color::Yellow,
-                "red" => Color::Red,
-                "purple" => Color::Magenta,
-                _ => Color::Gray,
-            };
             vec![Span::styled(
                 format!("[{}]", text.to_ascii_uppercase()),
-                Style::new().fg(fg).add_modifier(Modifier::BOLD),
+                theme.status_pill_style(color.as_deref()),
             )]
         }
         Inline::Date { timestamp } => {
-            vec![Span::styled(
-                timestamp.clone(),
-                Style::new().fg(Color::Gray).add_modifier(Modifier::BOLD),
-            )]
+            vec![Span::styled(timestamp.clone(), theme.date)]
         }
         Inline::HardBreak => Vec::new(),
     }
 }
 
-fn apply_marks(mut style: Style, marks: &TextMarks) -> Style {
+fn apply_marks(mut style: Style, marks: &TextMarks, theme: &Theme) -> Style {
     if marks.strong {
         style = style.add_modifier(Modifier::BOLD);
     }
@@ -804,8 +772,10 @@ fn apply_marks(mut style: Style, marks: &TextMarks) -> Style {
     if marks.underline {
         style = style.add_modifier(Modifier::UNDERLINED);
     }
-    if marks.code {
-        style = style.fg(Color::Yellow);
+    if marks.code
+        && let Some(fg) = theme.code.fg
+    {
+        style = style.fg(fg);
     }
     style
 }
