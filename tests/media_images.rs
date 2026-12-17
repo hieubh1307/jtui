@@ -392,8 +392,14 @@ fn lazy_inline_image_loads_only_when_scrolled_into_view_and_renders() {
         unreachable!();
     };
     let picker = Picker::halfblocks();
-    let sliced = encode_inline_sliced(&picker, &img, key.width, key.height)
-        .expect("halfblocks sliced encode");
+    let sliced = encode_inline_sliced(
+        &picker,
+        &img,
+        key.width,
+        key.height,
+        app.image_encode_options(),
+    )
+    .expect("halfblocks sliced encode");
     update(
         &mut app,
         Msg::ImageEncoded {
@@ -471,8 +477,14 @@ fn attachments_tab_thumbnails_os_actions_and_image_viewer_flow() {
     let EncodeTarget::Thumbnail(ref tk) = thumb_target else {
         unreachable!();
     };
-    let thumb_proto =
-        encode_thumbnail(&picker, &img, tk.width, tk.height).expect("thumb encode succeeds");
+    let thumb_proto = encode_thumbnail(
+        &picker,
+        &img,
+        tk.width,
+        tk.height,
+        app.image_encode_options(),
+    )
+    .expect("thumb encode succeeds");
     update(
         &mut app,
         Msg::ImageEncoded {
@@ -527,8 +539,15 @@ fn attachments_tab_thumbnails_os_actions_and_image_viewer_flow() {
     let EncodeTarget::Viewer(ref vk) = viewer_target else {
         unreachable!();
     };
-    let viewer_proto = encode_viewer(&picker, &img, vk.width, vk.height, vk.zoom_pct)
-        .expect("viewer encode succeeds");
+    let viewer_proto = encode_viewer(
+        &picker,
+        &img,
+        vk.width,
+        vk.height,
+        vk.zoom_pct,
+        app.image_encode_options(),
+    )
+    .expect("viewer encode succeeds");
     update(
         &mut app,
         Msg::ImageEncoded {

@@ -3,6 +3,7 @@
 
 pub mod cache;
 pub mod clipboard;
+pub mod halfblocks;
 pub mod index;
 pub mod protocol;
 
@@ -16,8 +17,7 @@ use directories::UserDirs;
 use image::DynamicImage;
 use ratatui::layout::Size;
 use ratatui_image::Resize;
-use ratatui_image::picker::Picker;
-use ratatui_image::protocol::Protocol;
+use ratatui_image::picker::{Picker, ProtocolType};
 use ratatui_image::sliced::SlicedProtocol;
 use thiserror::Error;
 
@@ -29,12 +29,17 @@ pub use crate::media::clipboard::{
     ClipboardPayload, cleanup_temp_paste_file, format_pasted_image_filename,
     format_pasted_image_markdown, read_clipboard_for_composer, save_rgba_as_temp_png,
 };
+pub use crate::media::halfblocks::{
+    FixedImageProtocol, FixedImageWidget, HalfblockCell, ImageEncodeOptions, InlineImageProtocol,
+    InlineImageWidget, QuantizedHalfblocks, composite_over_rgb, picker_with_background,
+};
 pub use crate::media::index::AttachmentIndex;
 pub use crate::media::protocol::{
     DEFAULT_FALLBACK_FONT_SIZE, ImageProtocolConfig, PICKER_QUERY_TIMEOUT_MS, PickerInit,
     detect_picker, detect_picker_with, detect_picker_with_result, fallback_halfblocks_picker,
     picker_query_options, protocol_display_label, tmux_fallback_toast,
 };
+use crate::ui::theme::ColorDepth;
 
 /// Errors produced by media caching, decoding, encoding, or OS file helpers.
 #[derive(Debug, Error)]
@@ -87,31 +92,79 @@ pub fn decode_image_bytes(bytes: &[u8]) -> Result<(Arc<DynamicImage>, u32, u32),
     Ok((Arc::new(img), width, height))
 }
 
-/// Encodes a [`DynamicImage`] into a [`SlicedProtocol`] suitable for vertically scrollable views.
+/// Encodes a [`DynamicImage`] into an [`InlineImageProtocol`] suitable for vertically scrollable views.
+///
+/// For half-blocks on non-truecolor terminals (`Indexed256` or `Ansi16`), cells are pre-quantized at
+/// encode time using the shared colour-depth mapper so no 24-bit RGB escapes reach the backend.
+/// Transparent PNGs are composited onto `options.background_rgb` in half-block mode.
 pub fn encode_inline_sliced(
     picker: &Picker,
     image: &DynamicImage,
     width: u16,
     height: u16,
-) -> Result<Arc<SlicedProtocol>, MediaError> {
+    options: ImageEncodeOptions,
+) -> Result<Arc<InlineImageProtocol>, MediaError> {
     let size = Size::new(width.max(1), height.max(1));
-    let sliced = SlicedProtocol::new_with_resize(picker, image.clone(), size, Resize::Fit(None))
-        .map_err(|err| MediaError::Protocol(err.to_string()))?;
-    Ok(Arc::new(sliced))
+    if picker.protocol_type() != ProtocolType::Halfblocks {
+        let sliced =
+            SlicedProtocol::new_with_resize(picker, image.clone(), size, Resize::Fit(None))
+                .map_err(|err| MediaError::Protocol(err.to_string()))?;
+        return Ok(Arc::new(InlineImageProtocol::Native(sliced)));
+    }
+
+    let prepared = composite_over_rgb(image, options.background_rgb);
+    let picker_bg = picker_with_background(picker, options.background_rgb);
+    if options.color_depth == ColorDepth::Rgb {
+        let sliced = SlicedProtocol::new_with_resize(&picker_bg, prepared, size, Resize::Fit(None))
+            .map_err(|err| MediaError::Protocol(err.to_string()))?;
+        Ok(Arc::new(InlineImageProtocol::Native(sliced)))
+    } else {
+        let proto = picker_bg
+            .new_protocol(prepared, size, Resize::Fit(None))
+            .map_err(|err| MediaError::Protocol(err.to_string()))?;
+        Ok(Arc::new(InlineImageProtocol::Quantized(
+            QuantizedHalfblocks::from_protocol(&proto, options.color_depth),
+        )))
+    }
 }
 
-/// Encodes a [`DynamicImage`] into a fixed-size [`Protocol`] for thumbnails.
+fn encode_fixed_for_size(
+    picker: &Picker,
+    image: &DynamicImage,
+    size: Size,
+    options: ImageEncodeOptions,
+) -> Result<Arc<FixedImageProtocol>, MediaError> {
+    if picker.protocol_type() != ProtocolType::Halfblocks {
+        let proto = picker
+            .new_protocol(image.clone(), size, Resize::Fit(None))
+            .map_err(|err| MediaError::Protocol(err.to_string()))?;
+        return Ok(Arc::new(FixedImageProtocol::Native(proto)));
+    }
+
+    let prepared = composite_over_rgb(image, options.background_rgb);
+    let picker_bg = picker_with_background(picker, options.background_rgb);
+    let proto = picker_bg
+        .new_protocol(prepared, size, Resize::Fit(None))
+        .map_err(|err| MediaError::Protocol(err.to_string()))?;
+    if options.color_depth == ColorDepth::Rgb {
+        Ok(Arc::new(FixedImageProtocol::Native(proto)))
+    } else {
+        Ok(Arc::new(FixedImageProtocol::Quantized(
+            QuantizedHalfblocks::from_protocol(&proto, options.color_depth),
+        )))
+    }
+}
+
+/// Encodes a [`DynamicImage`] into a fixed-size [`FixedImageProtocol`] for thumbnails.
 pub fn encode_thumbnail(
     picker: &Picker,
     image: &DynamicImage,
     width: u16,
     height: u16,
-) -> Result<Arc<Protocol>, MediaError> {
+    options: ImageEncodeOptions,
+) -> Result<Arc<FixedImageProtocol>, MediaError> {
     let size = Size::new(width.max(1), height.max(1));
-    let proto = picker
-        .new_protocol(image.clone(), size, Resize::Fit(None))
-        .map_err(|err| MediaError::Protocol(err.to_string()))?;
-    Ok(Arc::new(proto))
+    encode_fixed_for_size(picker, image, size, options)
 }
 
 /// Encodes a [`DynamicImage`] for the full-screen Image Viewer at `zoom_pct` (`0` = Fit).
@@ -125,16 +178,14 @@ pub fn encode_viewer(
     width: u16,
     height: u16,
     zoom_pct: u16,
-) -> Result<Arc<Protocol>, MediaError> {
+    options: ImageEncodeOptions,
+) -> Result<Arc<FixedImageProtocol>, MediaError> {
     let cols = width.max(1);
     let rows = height.max(1);
     let max_size = Size::new(cols, rows);
 
     if zoom_pct == 0 {
-        let proto = picker
-            .new_protocol(image.clone(), max_size, Resize::Fit(None))
-            .map_err(|err| MediaError::Protocol(err.to_string()))?;
-        return Ok(Arc::new(proto));
+        return encode_fixed_for_size(picker, image, max_size, options);
     }
 
     let font = picker.font_size();
@@ -153,14 +204,7 @@ pub fn encode_viewer(
     if scaled_w <= u64::from(vp_px_w) && scaled_h <= u64::from(vp_px_h) {
         let target_cols = (scaled_w as u32).div_ceil(font_w).clamp(1, u32::from(cols)) as u16;
         let target_rows = (scaled_h as u32).div_ceil(font_h).clamp(1, u32::from(rows)) as u16;
-        let proto = picker
-            .new_protocol(
-                image.clone(),
-                Size::new(target_cols, target_rows),
-                Resize::Fit(None),
-            )
-            .map_err(|err| MediaError::Protocol(err.to_string()))?;
-        return Ok(Arc::new(proto));
+        return encode_fixed_for_size(picker, image, Size::new(target_cols, target_rows), options);
     }
 
     // Zoomed beyond viewport: center-crop the visible region of the source image and fit to viewport.
@@ -177,14 +221,12 @@ pub fn encode_viewer(
         .div_ceil(font_h)
         .clamp(1, u32::from(rows)) as u16;
 
-    let proto = picker
-        .new_protocol(
-            cropped,
-            Size::new(target_cols, target_rows),
-            Resize::Fit(None),
-        )
-        .map_err(|err| MediaError::Protocol(err.to_string()))?;
-    Ok(Arc::new(proto))
+    encode_fixed_for_size(
+        picker,
+        &cropped,
+        Size::new(target_cols, target_rows),
+        options,
+    )
 }
 
 /// Resolves the user's Downloads directory (falling back to home directory or current directory).
@@ -304,16 +346,18 @@ mod tests {
         assert!(w > 0 && h > 0);
 
         let picker = Picker::halfblocks();
-        let inline = encode_inline_sliced(&picker, &img, 40, 8).expect("inline encode");
+        let opts = ImageEncodeOptions::default();
+        let inline = encode_inline_sliced(&picker, &img, 40, 8, opts).expect("inline encode");
         assert!(inline.size().width >= 1 && inline.size().height >= 1);
 
-        let thumb = encode_thumbnail(&picker, &img, 24, 10).expect("thumb encode");
+        let thumb = encode_thumbnail(&picker, &img, 24, 10, opts).expect("thumb encode");
         assert!(thumb.size().width <= 24 && thumb.size().height <= 10);
 
-        let fit = encode_viewer(&picker, &img, 60, 20, 0).expect("viewer fit encode");
+        let fit = encode_viewer(&picker, &img, 60, 20, 0, opts).expect("viewer fit encode");
         assert!(fit.size().width <= 60 && fit.size().height <= 20);
 
-        let zoomed = encode_viewer(&picker, &img, 60, 20, 200).expect("viewer zoom 200% encode");
+        let zoomed =
+            encode_viewer(&picker, &img, 60, 20, 200, opts).expect("viewer zoom 200% encode");
         assert!(zoomed.size().width <= 60 && zoomed.size().height <= 20);
     }
 

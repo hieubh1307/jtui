@@ -5,7 +5,6 @@ use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
-use ratatui_image::Image;
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::media_state::ImageLoadState;
@@ -157,7 +156,7 @@ fn render_canvas(
             width: padded.width.saturating_sub(x_pad),
             height: padded.height.saturating_sub(y_pad),
         };
-        frame.render_widget(Image::new(proto).allow_clipping(true), target);
+        frame.render_widget(proto.widget(), target);
     } else {
         let (msg, style) = match app.media.image_state(&att.id) {
             Some(ImageLoadState::Failed(err)) => (
@@ -258,7 +257,11 @@ fn render_gallery_footer(
     }
 
     // Row 2: Gallery strip + Protocol indicator
-    let proto_right = format!("Protocol: {}  ", app.media.protocol_label());
+    let proto_right = if app.media.is_halfblocks() {
+        "Protocol: Halfblocks · o open full  ".to_string()
+    } else {
+        format!("Protocol: {}  ", app.media.protocol_label())
+    };
     let right_w = UnicodeWidthStr::width(proto_right.as_str());
     let total_w = rows[2].width as usize;
     let max_left = total_w.saturating_sub(right_w + 2);

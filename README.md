@@ -283,7 +283,8 @@ On macOS, `Cmd+P` acts identically to `Ctrl+P` in every context (opening the Com
 | WezTerm | Kitty / iTerm2 / Sixel | Auto-detected; override with `image_protocol` if desired |
 | iTerm2 | iTerm2 inline images | Full-resolution inline images & viewer |
 | Foot / XTerm (vt340) / mlterm | Sixel | Full-resolution Sixel graphics |
-| Alacritty / Terminal.app | Half-blocks fallback | Portable Unicode `▀`/`▄` truecolor/256-color fallback |
+| Alacritty | Half-blocks fallback | Portable Unicode `▀`/`▄` truecolor half-blocks preview |
+| macOS Terminal.app (before macOS 26) | Half-blocks (256-colour) | No graphics protocol and no truecolor — images render as a coarse 256-colour preview (press `o` in the viewer to open in the OS app); for real images use Ghostty, kitty, WezTerm, or iTerm2 |
 | `tmux` | Passthrough or half-blocks | Add `set -g allow-passthrough on` in `~/.tmux.conf` to enable native protocols; `jtui` displays a one-time hint if it falls back |
 | `zellij` | Kitty / Sixel / half-blocks | Works with supported outer terminals |
 
@@ -311,6 +312,7 @@ cargo run --example image_demo
 ## Troubleshooting
 
 - **Terminal does not answer startup queries (slow SSH, serial consoles, minimal terminals, multiplexers):** `jtui` never crashes if a terminal ignores control-sequence queries (such as `CSI 6n` cursor-position reports or graphics capability probes). Startup uses a fullscreen viewport that does not require cursor-position replies, bounds the image capability query timeout (400 ms), logs a warning to the rolling log file, and falls back automatically to Unicode half-blocks (`8x16` default cell size) and `80x24` if terminal size queries fail. To skip startup graphics probing entirely on slow links, set `image_protocol = "halfblocks"` (or `"off"`) under `[ui]` in `config.toml`.
+- **Images look blocky or coarse in macOS Terminal.app (before macOS 26):** macOS Terminal.app before macOS 26 has no terminal graphics protocol and no 24-bit truecolor support (`TERM=xterm-256color`, no `COLORTERM`), so `jtui` quantizes half-block previews to the 256-colour palette (and ANSI-16 on 16-colour terminals) and composites transparent PNGs onto the active theme background. Press `i` then `o` (or `o` directly on the Attachments tab / Image Viewer) to open the full-resolution image in your OS viewer. For real inline images inside the terminal, use a terminal with a graphics protocol such as **Ghostty**, **kitty**, **WezTerm**, or **iTerm2**.
 - **Images render as half-blocks inside `tmux`:** `tmux` blocks terminal capability queries and native graphics escape sequences by default. Add `set -g allow-passthrough on` to `~/.tmux.conf`, reload your tmux config (`tmux source-file ~/.tmux.conf`), and restart `jtui` (or set `[ui] image_protocol = "halfblocks"` to silence the one-time tmux hint).
 
 ## Known Limitations

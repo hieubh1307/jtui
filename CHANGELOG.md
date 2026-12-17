@@ -25,6 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Added pure, injectable terminal colour-depth detection (`COLORTERM` `truecolor`/`24bit` → RGB; `TERM` containing `256color` → nearest fixed xterm-256 palette index in `16..=255`; otherwise ANSI-16) so RGB escape sequences are never emitted to 256-colour or 16-colour terminals.
   - Fixed the dark-theme legibility bug where `muted` text disappeared against the `selected_row` highlight across RGB, xterm-256, and ANSI-16 modes while keeping semantic status, priority, and issue-type colours intact on selected rows.
   - Painted full-frame dark backgrounds and raised modal surfaces in RGB/256 modes (leaving ANSI-16 dark and Light themes on the terminal's own background), kept live `:theme dark|light|toggle` switching free of leftover colours, and preserved blockquote italic rendering when `theme.text` uses explicit RGB/256 foregrounds.
+- **Readable half-block image fallback on non-truecolor terminals**:
+  - Added encode-time half-block colour-depth quantization (`QuantizedHalfblocks` via `src/media/halfblocks.rs`) reusing the shared `rgb_to_color_for_depth` / `quantize_color_for_depth` conversion (with O(1) exact `rgb_to_xterm256` and nearest `rgb_to_ansi16`) so terminals without truecolor (such as macOS Terminal.app before macOS 26 with `TERM=xterm-256color` and no `COLORTERM`, or ANSI-16 terminals) never receive 24-bit RGB SGR escapes from inline images, comment images, attachment thumbnails, or the full-screen Image Viewer.
+  - Composited transparent PNGs onto the active theme's canvas background (`Theme::canvas_bg_rgb()`) in half-block mode and automatically re-encoded cached half-block images when switching `:theme` live, while leaving Kitty, iTerm2, Sixel, and truecolor half-block outputs unchanged.
+  - Added concise half-block guidance in inline image captions (`(i, then o to open)`), attachment thumbnail hints (`o open full`), and the Image Viewer footer (`Protocol: Halfblocks · o open full`) pointing users to the OS image viewer.
 
 ## [0.1.0] - 2026-12-17
 

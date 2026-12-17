@@ -5,12 +5,10 @@ use std::fmt;
 use std::sync::Arc;
 
 use ratatui_image::picker::{Picker, ProtocolType};
-use ratatui_image::protocol::Protocol;
-use ratatui_image::sliced::SlicedProtocol;
 
 use crate::media::{
-    DecodedImage, ImageProtocolConfig, PickerInit, fallback_halfblocks_picker,
-    protocol_display_label,
+    DecodedImage, FixedImageProtocol, ImageProtocolConfig, InlineImageProtocol, PickerInit,
+    fallback_halfblocks_picker, protocol_display_label,
 };
 
 /// Download and decode lifecycle for a single image attachment.
@@ -86,9 +84,9 @@ impl EncodeTarget {
 #[derive(Clone)]
 pub enum EncodedImage {
     /// Scrollable sliced protocol for inline images.
-    Inline(Arc<SlicedProtocol>),
+    Inline(Arc<InlineImageProtocol>),
     /// Fixed-size protocol for thumbnails and the full-screen image viewer.
-    Fixed(Arc<Protocol>),
+    Fixed(Arc<FixedImageProtocol>),
 }
 
 impl fmt::Debug for EncodedImage {
@@ -121,12 +119,12 @@ pub struct MediaState {
     pub tmux_hint_shown: bool,
     /// Decoded image states keyed by `attachment.id`.
     pub images: HashMap<String, ImageLoadState>,
-    /// Encoded inline `SlicedProtocol` widgets keyed by `(attachment_id, w, h)`.
-    pub inline_protocols: HashMap<InlineProtoKey, Arc<SlicedProtocol>>,
-    /// Encoded thumbnail `Protocol` widgets keyed by `(attachment_id, w, h)`.
-    pub thumb_protocols: HashMap<ThumbProtoKey, Arc<Protocol>>,
-    /// Encoded viewer `Protocol` widgets keyed by `(attachment_id, w, h, zoom_pct)`.
-    pub viewer_protocols: HashMap<ViewerProtoKey, Arc<Protocol>>,
+    /// Encoded inline image protocols keyed by `(attachment_id, w, h)`.
+    pub inline_protocols: HashMap<InlineProtoKey, Arc<InlineImageProtocol>>,
+    /// Encoded thumbnail image protocols keyed by `(attachment_id, w, h)`.
+    pub thumb_protocols: HashMap<ThumbProtoKey, Arc<FixedImageProtocol>>,
+    /// Encoded viewer image protocols keyed by `(attachment_id, w, h, zoom_pct)`.
+    pub viewer_protocols: HashMap<ViewerProtoKey, Arc<FixedImageProtocol>>,
     /// Encode targets currently running in background tasks.
     pub in_flight_encodes: HashSet<EncodeTarget>,
 }
@@ -212,6 +210,12 @@ impl MediaState {
         self.picker.is_some() && self.configured_protocol != ImageProtocolConfig::Off
     }
 
+    /// Returns `true` when images are enabled and rendered with Unicode half-blocks fallback.
+    #[must_use]
+    pub fn is_halfblocks(&self) -> bool {
+        self.is_enabled() && self.resolved_protocol == Some(ProtocolType::Halfblocks)
+    }
+
     /// Returns a human-readable protocol label (`Kitty`, `iTerm2`, `Sixel`, `Halfblocks`, `Off`).
     #[must_use]
     pub fn protocol_label(&self) -> &'static str {
@@ -233,14 +237,14 @@ impl MediaState {
         }
     }
 
-    /// Looks up a pre-encoded inline [`SlicedProtocol`] for the exact target cell box.
+    /// Looks up a pre-encoded inline [`InlineImageProtocol`] for the exact target cell box.
     #[must_use]
     pub fn inline_protocol(
         &self,
         attachment_id: &str,
         width: u16,
         height: u16,
-    ) -> Option<&Arc<SlicedProtocol>> {
+    ) -> Option<&Arc<InlineImageProtocol>> {
         self.inline_protocols.get(&InlineProtoKey {
             attachment_id: attachment_id.to_string(),
             width,
@@ -248,14 +252,14 @@ impl MediaState {
         })
     }
 
-    /// Looks up a pre-encoded thumbnail [`Protocol`] for the exact target cell box.
+    /// Looks up a pre-encoded thumbnail [`FixedImageProtocol`] for the exact target cell box.
     #[must_use]
     pub fn thumb_protocol(
         &self,
         attachment_id: &str,
         width: u16,
         height: u16,
-    ) -> Option<&Arc<Protocol>> {
+    ) -> Option<&Arc<FixedImageProtocol>> {
         self.thumb_protocols.get(&ThumbProtoKey {
             attachment_id: attachment_id.to_string(),
             width,
@@ -263,7 +267,7 @@ impl MediaState {
         })
     }
 
-    /// Looks up a pre-encoded viewer [`Protocol`] for the exact target cell box and zoom level.
+    /// Looks up a pre-encoded viewer [`FixedImageProtocol`] for the exact target cell box and zoom level.
     #[must_use]
     pub fn viewer_protocol(
         &self,
@@ -271,7 +275,7 @@ impl MediaState {
         width: u16,
         height: u16,
         zoom_pct: u16,
-    ) -> Option<&Arc<Protocol>> {
+    ) -> Option<&Arc<FixedImageProtocol>> {
         self.viewer_protocols.get(&ViewerProtoKey {
             attachment_id: attachment_id.to_string(),
             width,
@@ -297,7 +301,7 @@ impl MediaState {
         }
     }
 
-    /// Clears all encoded protocol caches (e.g. on manual refresh).
+    /// Clears all encoded protocol caches for a single attachment (e.g. on manual refresh).
     pub fn clear_encoded_for(&mut self, attachment_id: &str) {
         self.inline_protocols
             .retain(|k, _| k.attachment_id != attachment_id);
@@ -307,5 +311,13 @@ impl MediaState {
             .retain(|k, _| k.attachment_id != attachment_id);
         self.in_flight_encodes
             .retain(|t| t.attachment_id() != attachment_id);
+    }
+
+    /// Clears all encoded protocol caches across every attachment (e.g. after switching theme).
+    pub fn clear_all_encoded(&mut self) {
+        self.inline_protocols.clear();
+        self.thumb_protocols.clear();
+        self.viewer_protocols.clear();
+        self.in_flight_encodes.clear();
     }
 }

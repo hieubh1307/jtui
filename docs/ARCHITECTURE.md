@@ -50,7 +50,8 @@ crossterm EventStream ──Event──▶ update(&mut App, Msg) ──Vec<Effec
   - Probes Kitty keyboard protocol support (`CSI ? u` + `CSI c`) using a bounded 200 ms poll loop (`KEYBOARD_ENHANCEMENT_QUERY_TIMEOUT`, `detect_keyboard_enhancement_with`) that drains the full Primary Device Attributes reply (never leaking partial replies into `EventStream` and avoiding crossterm's ~2 s stall on silent terminals). When supported, pushes *only* `KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES` on the alternate screen and pops it on every exit path and around `$EDITOR` suspend.
   - Wraps `CrosstermBackend` in `ResilientBackend::fullscreen`, initializing `TerminalOptions { viewport: Viewport::Fullscreen }`. `get_cursor_position()` returns `Position::ORIGIN` without emitting `CSI 6n`, and `size()`/`window_size()` fall back to `80x24` with a warning log if terminal queries fail or report `0x0`.
 - **Theme & colour-depth adaptation (`src/ui/theme.rs`, `src/ui/mod.rs`, `src/ui/layout.rs`)**:
-  - `detect_color_depth` / `detect_color_depth_from_env` selects `ColorDepth::Rgb` when `COLORTERM` advertises `truecolor`/`24bit`, `ColorDepth::Indexed256` when `TERM` contains `256color` (mapping every dark palette colour to its nearest fixed xterm-256 index in `16..=255`), and `ColorDepth::Ansi16` otherwise — never emitting RGB sequences to terminals that did not advertise truecolor.
+  - `detect_color_depth` / `detect_color_depth_from_env` selects `ColorDepth::Rgb` when `COLORTERM` advertises `truecolor`/`24bit`, `ColorDepth::Indexed256` when `TERM` contains `256color`, and `ColorDepth::Ansi16` otherwise — never emitting RGB sequences to terminals that did not advertise truecolor.
+  - One shared conversion function (`rgb_to_color_for_depth` / `quantize_color_for_depth`, backed by O(1) `rgb_to_xterm256` for fixed indices `16..=255` and `rgb_to_ansi16` for named ANSI-16 colours) drives both the dark UI palette and non-truecolor half-block image quantization.
   - The dark theme uses a calm blue-slate truecolor palette (`#1a1b26` canvas, `#24283b` raised modal surface, `#2b3352` selected row, `#c8d3f5` primary text, `#969fc7` muted text, `#7aa2f7` accent, distinct semantic hues for To Do / In Progress / Review / Done and priorities/types/panels) meeting WCAG AA/AAA contrast ratios.
   - On `Rgb` and `Indexed256`, `ui::view` paints the full frame with `theme.bg` and modals clear via `clear_modal_area` onto `theme.surface`, avoiding patches of the terminal's own background; `Ansi16` dark (with `Gray` muted text on `DarkGray` selected rows) and `Light` keep the terminal's own background (`Color::Reset`) so live `:theme dark|light|toggle` switches cleanly in both directions without leftover colours.
 - **Logging**: Structured daily rolling logs (`jtui.log`) are written exclusively to the platform state/cache directory (`default_log_dir()`), never to stdout/stderr.
@@ -125,7 +126,8 @@ src/
 │  ├─ render.rs                  # Width-aware Doc -> Vec<RenderedBlock> & ratatui Lines (grapheme/unicode-width wrapping)
 │  └─ compose.rs                 # Markdown (pulldown-cmark) + @[Name](id) -> ADF / wiki, preview round-trip, doc_to_markdown
 ├─ media/
-│  ├─ mod.rs                     # Off-thread image decode/resize/encode (inline sliced, thumb, viewer), OS open, Save to Downloads
+│  ├─ mod.rs                     # Off-thread image decode/resize/encode (inline, thumb, viewer), OS open, Save to Downloads
+│  ├─ halfblocks.rs              # Half-block colour-depth quantization, alpha compositing onto theme bg, unified image widgets
 │  ├─ protocol.rs                # Bounded 400 ms stdio capability probe, protocol config overrides, 8x16 halfblocks fallback, tmux hint
 │  ├─ index.rs                   # AttachmentIndex mapping ADF media & wiki !name! references to Issue attachments
 │  ├─ cache.rs                   # On-disk LRU attachment cache (<cache_dir>/jtui/attachments/{site-hash}/{id})
@@ -225,9 +227,10 @@ Both backends implement `#[async_trait] pub trait JiraBackend: Send + Sync` (`sr
   - Detects `$TMUX` (and `picker.tmux_detected()`); when `auto` falls back to half-blocks inside tmux, shows a one-time toast recommending `set -g allow-passthrough on`.
 - **Filename mapping (`src/media/index.rs`)**:
   - Cloud ADF `media.attrs.id` is an internal Media-Services UUID rather than the REST attachment ID, while DC wiki uses `!filename.png|...!`. `AttachmentIndex` unifies both by resolving references in order: exact filename → case-insensitive filename → URL/path basename → attachment ID → image appearance-order fallback.
-- **Lazy loading & off-thread encoding (`src/app/media_state.rs`, `src/ui/detail/inline_media.rs`, `src/media/mod.rs`)**:
+- **Lazy loading, colour-depth quantization & off-thread encoding (`src/app/media_state.rs`, `src/ui/detail/inline_media.rs`, `src/media/mod.rs`, `src/media/halfblocks.rs`)**:
   - `plan_visible_media_effects` inspects the active viewport (plus `LAZY_LOOKAHEAD_ROWS` prefetch) during `update()` so only visible inline images, thumbnails, or viewer images trigger downloads and `spawn_blocking` decode/encode jobs.
-  - Inline images in Overview/Comments use `ratatui_image::sliced::SlicedProtocol` so images clip cleanly as the user scrolls past top/bottom edges.
+  - Native graphics protocols (`Kitty`, `iTerm2`, `Sixel`) and truecolor half-blocks use `ratatui-image` directly (`InlineImageProtocol::Native` / `FixedImageProtocol::Native`, using `SlicedProtocol` for inline scroll clipping).
+  - For half-blocks, transparent PNGs are alpha-composited onto the active theme's `canvas_bg_rgb()` (and live `:theme` switches re-encode visible half-block images). On non-truecolor terminals (`ColorDepth::Indexed256` or `ColorDepth::Ansi16`), every half-block cell is pre-quantized at encode time into a cached `QuantizedHalfblocks` cell grid via `quantize_color_for_depth` so inline, comment, thumbnail, and viewer renders emit zero 24-bit RGB escapes while keeping scrolling smooth. Half-block captions and the viewer footer surface short `o` open hints for viewing the full-resolution image in the OS app.
 - **On-disk LRU cache (`src/media/cache.rs`)**:
   - Stored at `<platform cache dir>/jtui/attachments/{site-hash}/{id}` (16-hex FNV-1a site hash, sanitized attachment ID, atomic temp-file write, mtime touch on hit).
   - Evicts least-recently-used files by mtime to stay within `[ui].image_cache_max_mb` (default `500` MB).

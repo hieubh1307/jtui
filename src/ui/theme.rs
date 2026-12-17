@@ -47,7 +47,7 @@ impl ThemeKind {
 }
 
 /// Terminal colour capability level detected from `COLORTERM` and `TERM`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum ColorDepth {
     /// 24-bit truecolor (`COLORTERM` advertises `truecolor` or `24bit`).
     Rgb,
@@ -92,30 +92,54 @@ where
 /// Xterm 6x6x6 colour-cube channel intensities.
 const XTERM_CUBE_LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
 
+/// Standard 16 ANSI colours paired with their canonical sRGB coordinates.
+const ANSI16_PALETTE: [(Color, (u8, u8, u8)); 16] = [
+    (Color::Black, (0x00, 0x00, 0x00)),
+    (Color::Red, (0x80, 0x00, 0x00)),
+    (Color::Green, (0x00, 0x80, 0x00)),
+    (Color::Yellow, (0x80, 0x80, 0x00)),
+    (Color::Blue, (0x00, 0x00, 0x80)),
+    (Color::Magenta, (0x80, 0x00, 0x80)),
+    (Color::Cyan, (0x00, 0x80, 0x80)),
+    (Color::Gray, (0xc0, 0xc0, 0xc0)),
+    (Color::DarkGray, (0x80, 0x80, 0x80)),
+    (Color::LightRed, (0xff, 0x00, 0x00)),
+    (Color::LightGreen, (0x00, 0xff, 0x00)),
+    (Color::LightYellow, (0xff, 0xff, 0x00)),
+    (Color::LightBlue, (0x00, 0x00, 0xff)),
+    (Color::LightMagenta, (0xff, 0x00, 0xff)),
+    (Color::LightCyan, (0x00, 0xff, 0xff)),
+    (Color::White, (0xff, 0xff, 0xff)),
+];
+
+const fn sq_rgb_dist(a: (u8, u8, u8), b: (u8, u8, u8)) -> u32 {
+    let dr = (a.0 as i32) - (b.0 as i32);
+    let dg = (a.1 as i32) - (b.1 as i32);
+    let db = (a.2 as i32) - (b.2 as i32);
+    (dr * dr + dg * dg + db * db) as u32
+}
+
+const fn nearest_cube_index(v: u8) -> u8 {
+    if v < 48 {
+        0
+    } else if v <= 115 {
+        1
+    } else if v <= 155 {
+        2
+    } else if v <= 195 {
+        3
+    } else if v <= 235 {
+        4
+    } else {
+        5
+    }
+}
+
 /// Returns the standard xterm sRGB triple `(r, g, b)` for a 256-colour palette index.
 #[must_use]
 pub const fn xterm256_to_rgb(index: u8) -> (u8, u8, u8) {
     if index < 16 {
-        // Standard 16 ANSI fallback table (only used when inspecting indices 0..16).
-        const ANSI16: [(u8, u8, u8); 16] = [
-            (0x00, 0x00, 0x00),
-            (0x80, 0x00, 0x00),
-            (0x00, 0x80, 0x00),
-            (0x80, 0x80, 0x00),
-            (0x00, 0x00, 0x80),
-            (0x80, 0x00, 0x80),
-            (0x00, 0x80, 0x80),
-            (0xc0, 0xc0, 0xc0),
-            (0x80, 0x80, 0x80),
-            (0xff, 0x00, 0x00),
-            (0x00, 0xff, 0x00),
-            (0xff, 0xff, 0x00),
-            (0x00, 0x00, 0xff),
-            (0xff, 0x00, 0xff),
-            (0x00, 0xff, 0xff),
-            (0xff, 0xff, 0xff),
-        ];
-        ANSI16[index as usize]
+        ANSI16_PALETTE[index as usize].1
     } else if index < 232 {
         let offset = (index - 16) as usize;
         let r = offset / 36;
@@ -135,25 +159,77 @@ pub const fn xterm256_to_rgb(index: u8) -> (u8, u8, u8) {
 /// Maps an sRGB triple to the nearest fixed xterm-256 index in `16..=255` (skipping theme-dependent `0..=15`).
 #[must_use]
 pub const fn rgb_to_xterm256(r: u8, g: u8, b: u8) -> u8 {
-    let mut best_idx: u8 = 16;
-    let mut best_dist: u32 = u32::MAX;
-    let mut idx: u16 = 16;
-    while idx <= 255 {
-        let (cr, cg, cb) = xterm256_to_rgb(idx as u8);
-        let dr = (r as i32) - (cr as i32);
-        let dg = (g as i32) - (cg as i32);
-        let db = (b as i32) - (cb as i32);
-        let dist = (dr * dr + dg * dg + db * db) as u32;
-        if dist < best_dist {
-            best_dist = dist;
-            best_idx = idx as u8;
-        }
-        idx += 1;
+    let cr = nearest_cube_index(r);
+    let cg = nearest_cube_index(g);
+    let cb = nearest_cube_index(b);
+    let cube_idx = 16 + 36 * cr + 6 * cg + cb;
+    let cube_rgb = (
+        XTERM_CUBE_LEVELS[cr as usize],
+        XTERM_CUBE_LEVELS[cg as usize],
+        XTERM_CUBE_LEVELS[cb as usize],
+    );
+    let cube_dist = sq_rgb_dist((r, g, b), cube_rgb);
+
+    let sum = (r as u32) + (g as u32) + (b as u32);
+    let gray_k = if sum < 40 {
+        0
+    } else {
+        let raw = (sum - 10) / 30;
+        if raw > 23 { 23 } else { raw as u8 }
+    };
+    let gray_val = 8 + gray_k * 10;
+    let gray_dist = sq_rgb_dist((r, g, b), (gray_val, gray_val, gray_val));
+
+    if gray_dist < cube_dist {
+        232 + gray_k
+    } else {
+        cube_idx
     }
-    best_idx
 }
 
-// Calm blue-slate dark palette (truecolor sRGB; mapped via `rgb_to_xterm256` for 256-colour terminals).
+/// Maps an sRGB triple to the nearest standard 16-colour ANSI [`Color`] variant.
+#[must_use]
+pub const fn rgb_to_ansi16(r: u8, g: u8, b: u8) -> Color {
+    let mut best_color = ANSI16_PALETTE[0].0;
+    let mut best_dist = u32::MAX;
+    let mut i = 0;
+    while i < ANSI16_PALETTE.len() {
+        let (color, rgb) = ANSI16_PALETTE[i];
+        let dist = sq_rgb_dist((r, g, b), rgb);
+        if dist < best_dist {
+            best_dist = dist;
+            best_color = color;
+        }
+        i += 1;
+    }
+    best_color
+}
+
+/// Maps an sRGB triple to the nearest [`Color`] representable at `depth`.
+///
+/// Shared by both the dark UI theme palette and half-block image quantization.
+#[must_use]
+pub const fn rgb_to_color_for_depth(rgb: (u8, u8, u8), depth: ColorDepth) -> Color {
+    match depth {
+        ColorDepth::Rgb => Color::Rgb(rgb.0, rgb.1, rgb.2),
+        ColorDepth::Indexed256 => Color::Indexed(rgb_to_xterm256(rgb.0, rgb.1, rgb.2)),
+        ColorDepth::Ansi16 => rgb_to_ansi16(rgb.0, rgb.1, rgb.2),
+    }
+}
+
+/// Converts any [`Color`] (especially `Color::Rgb`) to a colour valid for `depth`.
+#[must_use]
+pub const fn quantize_color_for_depth(color: Color, depth: ColorDepth) -> Color {
+    match (color, depth) {
+        (Color::Rgb(r, g, b), d) => rgb_to_color_for_depth((r, g, b), d),
+        (Color::Indexed(idx), ColorDepth::Ansi16) => {
+            rgb_to_color_for_depth(xterm256_to_rgb(idx), ColorDepth::Ansi16)
+        }
+        (other, _) => other,
+    }
+}
+
+// Calm blue-slate dark palette (truecolor sRGB; mapped via `rgb_to_color_for_depth` for 256-colour terminals).
 const DARK_BG_RGB: (u8, u8, u8) = (0x1a, 0x1b, 0x26);
 const DARK_SURFACE_RGB: (u8, u8, u8) = (0x24, 0x28, 0x3b);
 // Adjusted a few steps darker than #2d3656 so both muted and error colours clear WCAG AA on selected rows.
@@ -170,14 +246,6 @@ const DARK_WARNING_RGB: (u8, u8, u8) = (0xe0, 0xaf, 0x68);
 const DARK_ERROR_RGB: (u8, u8, u8) = (0xf7, 0x76, 0x8e);
 const DARK_EPIC_RGB: (u8, u8, u8) = (0xbb, 0x9a, 0xf7);
 const DARK_CODE_RGB: (u8, u8, u8) = (0xff, 0x9e, 0x64);
-
-const fn color_for_depth(rgb: (u8, u8, u8), depth: ColorDepth) -> Color {
-    match depth {
-        ColorDepth::Rgb => Color::Rgb(rgb.0, rgb.1, rgb.2),
-        ColorDepth::Indexed256 => Color::Indexed(rgb_to_xterm256(rgb.0, rgb.1, rgb.2)),
-        ColorDepth::Ansi16 => Color::Reset,
-    }
-}
 
 /// Semantic style tokens used across all `jtui` views and rich-text rendering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -247,6 +315,19 @@ impl Theme {
         matches!(self.bg.bg, Some(Color::Rgb(_, _, _) | Color::Indexed(_)))
     }
 
+    /// Returns the opaque canvas background sRGB triple used for compositing transparent images.
+    #[must_use]
+    pub const fn canvas_bg_rgb(&self) -> (u8, u8, u8) {
+        match self.bg.bg {
+            Some(Color::Rgb(r, g, b)) => (r, g, b),
+            Some(Color::Indexed(idx)) => xterm256_to_rgb(idx),
+            _ => match self.kind {
+                ThemeKind::Dark => (0x00, 0x00, 0x00),
+                ThemeKind::Light => (0xff, 0xff, 0xff),
+            },
+        }
+    }
+
     /// Returns the [`Theme`] corresponding to `kind` at truecolor depth.
     #[must_use]
     pub const fn for_kind(kind: ThemeKind) -> Self {
@@ -287,19 +368,19 @@ impl Theme {
     }
 
     const fn dark_palette(depth: ColorDepth) -> Self {
-        let bg = color_for_depth(DARK_BG_RGB, depth);
-        let surface = color_for_depth(DARK_SURFACE_RGB, depth);
-        let selected_bg = color_for_depth(DARK_SELECTED_BG_RGB, depth);
-        let text = color_for_depth(DARK_TEXT_RGB, depth);
-        let muted = color_for_depth(DARK_MUTED_RGB, depth);
-        let table_header = color_for_depth(DARK_TABLE_HEADER_RGB, depth);
-        let border = color_for_depth(DARK_BORDER_RGB, depth);
-        let accent = color_for_depth(DARK_ACCENT_RGB, depth);
-        let info = color_for_depth(DARK_INFO_RGB, depth);
-        let success = color_for_depth(DARK_SUCCESS_RGB, depth);
-        let warning = color_for_depth(DARK_WARNING_RGB, depth);
-        let error = color_for_depth(DARK_ERROR_RGB, depth);
-        let code = color_for_depth(DARK_CODE_RGB, depth);
+        let bg = rgb_to_color_for_depth(DARK_BG_RGB, depth);
+        let surface = rgb_to_color_for_depth(DARK_SURFACE_RGB, depth);
+        let selected_bg = rgb_to_color_for_depth(DARK_SELECTED_BG_RGB, depth);
+        let text = rgb_to_color_for_depth(DARK_TEXT_RGB, depth);
+        let muted = rgb_to_color_for_depth(DARK_MUTED_RGB, depth);
+        let table_header = rgb_to_color_for_depth(DARK_TABLE_HEADER_RGB, depth);
+        let border = rgb_to_color_for_depth(DARK_BORDER_RGB, depth);
+        let accent = rgb_to_color_for_depth(DARK_ACCENT_RGB, depth);
+        let info = rgb_to_color_for_depth(DARK_INFO_RGB, depth);
+        let success = rgb_to_color_for_depth(DARK_SUCCESS_RGB, depth);
+        let warning = rgb_to_color_for_depth(DARK_WARNING_RGB, depth);
+        let error = rgb_to_color_for_depth(DARK_ERROR_RGB, depth);
+        let code = rgb_to_color_for_depth(DARK_CODE_RGB, depth);
 
         Self {
             kind: ThemeKind::Dark,
@@ -442,18 +523,20 @@ impl Theme {
             (ThemeKind::Dark, depth @ (ColorDepth::Rgb | ColorDepth::Indexed256), cat) => match cat
             {
                 StatusCategory::ToDo => Style::new()
-                    .fg(color_for_depth(DARK_TABLE_HEADER_RGB, depth))
+                    .fg(rgb_to_color_for_depth(DARK_TABLE_HEADER_RGB, depth))
                     .add_modifier(Modifier::BOLD),
                 StatusCategory::InProgress => Style::new()
-                    .fg(color_for_depth(DARK_INFO_RGB, depth))
+                    .fg(rgb_to_color_for_depth(DARK_INFO_RGB, depth))
                     .add_modifier(Modifier::BOLD),
                 StatusCategory::Review => Style::new()
-                    .fg(color_for_depth(DARK_WARNING_RGB, depth))
+                    .fg(rgb_to_color_for_depth(DARK_WARNING_RGB, depth))
                     .add_modifier(Modifier::BOLD),
                 StatusCategory::Done => Style::new()
-                    .fg(color_for_depth(DARK_SUCCESS_RGB, depth))
+                    .fg(rgb_to_color_for_depth(DARK_SUCCESS_RGB, depth))
                     .add_modifier(Modifier::BOLD),
-                StatusCategory::Unknown => Style::new().fg(color_for_depth(DARK_MUTED_RGB, depth)),
+                StatusCategory::Unknown => {
+                    Style::new().fg(rgb_to_color_for_depth(DARK_MUTED_RGB, depth))
+                }
             },
             (ThemeKind::Dark, ColorDepth::Ansi16, StatusCategory::ToDo) => {
                 Style::new().fg(Color::Gray).add_modifier(Modifier::BOLD)
@@ -498,7 +581,7 @@ impl Theme {
                     "epic" => DARK_EPIC_RGB,
                     _ => DARK_INFO_RGB,
                 };
-                Style::new().fg(color_for_depth(rgb, depth))
+                Style::new().fg(rgb_to_color_for_depth(rgb, depth))
             }
             (ThemeKind::Dark, ColorDepth::Ansi16) => match lower.as_str() {
                 "bug" | "defect" => Style::new().fg(Color::LightRed),
@@ -523,13 +606,13 @@ impl Theme {
             (ThemeKind::Dark, depth @ (ColorDepth::Rgb | ColorDepth::Indexed256)) => {
                 match lower.as_str() {
                     "highest" | "blocker" | "critical" | "high" => {
-                        Style::new().fg(color_for_depth(DARK_ERROR_RGB, depth))
+                        Style::new().fg(rgb_to_color_for_depth(DARK_ERROR_RGB, depth))
                     }
                     "medium" | "normal" => {
-                        Style::new().fg(color_for_depth(DARK_WARNING_RGB, depth))
+                        Style::new().fg(rgb_to_color_for_depth(DARK_WARNING_RGB, depth))
                     }
                     "low" | "lowest" | "minor" => {
-                        Style::new().fg(color_for_depth(DARK_INFO_RGB, depth))
+                        Style::new().fg(rgb_to_color_for_depth(DARK_INFO_RGB, depth))
                     }
                     _ => self.muted,
                 }
@@ -562,7 +645,7 @@ impl Theme {
                     PanelKind::Success => DARK_SUCCESS_RGB,
                     PanelKind::Custom(_) => DARK_TABLE_HEADER_RGB,
                 };
-                color_for_depth(rgb, depth)
+                rgb_to_color_for_depth(rgb, depth)
             }
             (ThemeKind::Dark, ColorDepth::Ansi16) => match kind {
                 PanelKind::Info => Color::Cyan,
@@ -597,7 +680,7 @@ impl Theme {
                     "purple" => DARK_EPIC_RGB,
                     _ => DARK_TABLE_HEADER_RGB,
                 };
-                color_for_depth(rgb, depth)
+                rgb_to_color_for_depth(rgb, depth)
             }
             (ThemeKind::Dark, ColorDepth::Ansi16) => match lower.as_str() {
                 "green" => Color::Green,
@@ -1016,5 +1099,143 @@ mod tests {
                 assert_ne!(distinct_statuses[i], distinct_statuses[j]);
             }
         }
+    }
+
+    fn brute_force_rgb_to_xterm256(r: u8, g: u8, b: u8) -> u8 {
+        let mut best_idx = 16_u8;
+        let mut best_dist = u32::MAX;
+        for idx in 16_u8..=255 {
+            let dist = sq_rgb_dist((r, g, b), xterm256_to_rgb(idx));
+            if dist < best_dist {
+                best_dist = dist;
+                best_idx = idx;
+            }
+        }
+        best_idx
+    }
+
+    #[test]
+    fn nearest_xterm256_table_and_fast_path_match_exhaustive_search() {
+        let table: &[((u8, u8, u8), u8)] = &[
+            ((0, 0, 0), 16),
+            ((255, 255, 255), 231),
+            ((255, 0, 0), 196),
+            ((0, 255, 0), 46),
+            ((0, 0, 255), 21),
+            ((255, 255, 0), 226),
+            ((0, 255, 255), 51),
+            ((255, 0, 255), 201),
+            ((8, 8, 8), 232),
+            ((128, 128, 128), 244),
+            ((238, 238, 238), 255),
+            ((0x1a, 0x1b, 0x26), 234),
+        ];
+        for &((r, g, b), expected) in table {
+            assert_eq!(
+                rgb_to_xterm256(r, g, b),
+                expected,
+                "rgb_to_xterm256({r}, {g}, {b})"
+            );
+        }
+
+        // Every exact palette colour in 16..=255 round-trips to itself.
+        for idx in 16_u8..=255 {
+            let (r, g, b) = xterm256_to_rgb(idx);
+            assert_eq!(rgb_to_xterm256(r, g, b), idx);
+        }
+
+        // Verify exact equivalence with brute-force across a dense grid plus midpoint boundaries.
+        let samples = [
+            0_u8, 8, 23, 24, 39, 40, 47, 48, 69, 70, 95, 115, 116, 128, 135, 155, 156, 175, 195,
+            196, 215, 235, 236, 238, 248, 255,
+        ];
+        for &r in &samples {
+            for &g in &samples {
+                for &b in &samples {
+                    assert_eq!(
+                        rgb_to_xterm256(r, g, b),
+                        brute_force_rgb_to_xterm256(r, g, b),
+                        "fast vs brute mismatch for ({r}, {g}, {b})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn nearest_ansi16_and_shared_depth_conversion_table() {
+        let table: &[((u8, u8, u8), Color)] = &[
+            ((0, 0, 0), Color::Black),
+            ((20, 20, 25), Color::Black),
+            ((128, 0, 0), Color::Red),
+            ((255, 0, 0), Color::LightRed),
+            ((230, 30, 30), Color::LightRed),
+            ((0, 128, 0), Color::Green),
+            ((0, 255, 0), Color::LightGreen),
+            ((128, 128, 0), Color::Yellow),
+            ((255, 255, 0), Color::LightYellow),
+            ((0, 0, 128), Color::Blue),
+            ((0, 0, 255), Color::LightBlue),
+            ((128, 0, 128), Color::Magenta),
+            ((255, 0, 255), Color::LightMagenta),
+            ((0, 128, 128), Color::Cyan),
+            ((0, 255, 255), Color::LightCyan),
+            ((128, 128, 128), Color::DarkGray),
+            ((192, 192, 192), Color::Gray),
+            ((255, 255, 255), Color::White),
+            ((245, 245, 250), Color::White),
+        ];
+        for &(rgb, expected) in table {
+            assert_eq!(rgb_to_ansi16(rgb.0, rgb.1, rgb.2), expected, "{rgb:?}");
+            assert_eq!(
+                rgb_to_color_for_depth(rgb, ColorDepth::Ansi16),
+                expected,
+                "depth Ansi16 {rgb:?}"
+            );
+            assert_eq!(
+                rgb_to_color_for_depth(rgb, ColorDepth::Rgb),
+                Color::Rgb(rgb.0, rgb.1, rgb.2)
+            );
+            assert_eq!(
+                rgb_to_color_for_depth(rgb, ColorDepth::Indexed256),
+                Color::Indexed(rgb_to_xterm256(rgb.0, rgb.1, rgb.2))
+            );
+        }
+
+        // Quantizing arbitrary Color variants never leaves RGB in 256/ANSI-16 or Indexed in ANSI-16.
+        assert_eq!(
+            quantize_color_for_depth(Color::Rgb(255, 0, 0), ColorDepth::Indexed256),
+            Color::Indexed(196)
+        );
+        assert_eq!(
+            quantize_color_for_depth(Color::Rgb(255, 0, 0), ColorDepth::Ansi16),
+            Color::LightRed
+        );
+        assert_eq!(
+            quantize_color_for_depth(Color::Indexed(196), ColorDepth::Ansi16),
+            Color::LightRed
+        );
+        assert_eq!(
+            quantize_color_for_depth(Color::Rgb(10, 20, 30), ColorDepth::Rgb),
+            Color::Rgb(10, 20, 30)
+        );
+    }
+
+    #[test]
+    fn theme_canvas_bg_rgb_matches_theme_background() {
+        assert_eq!(
+            Theme::dark_for_depth(ColorDepth::Rgb).canvas_bg_rgb(),
+            DARK_BG_RGB
+        );
+        let dark_256 = Theme::dark_for_depth(ColorDepth::Indexed256);
+        let Color::Indexed(bg_idx) = dark_256.bg.bg.expect("256 bg") else {
+            panic!("expected indexed bg");
+        };
+        assert_eq!(dark_256.canvas_bg_rgb(), xterm256_to_rgb(bg_idx));
+        assert_eq!(
+            Theme::dark_for_depth(ColorDepth::Ansi16).canvas_bg_rgb(),
+            (0, 0, 0)
+        );
+        assert_eq!(Theme::light().canvas_bg_rgb(), (255, 255, 255));
     }
 }

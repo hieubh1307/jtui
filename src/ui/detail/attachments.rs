@@ -5,7 +5,6 @@ use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Cell, Paragraph, Row, Table};
-use ratatui_image::Image;
 
 use crate::app::media_state::ImageLoadState;
 use crate::app::{App, DetailState};
@@ -329,7 +328,7 @@ fn render_thumbnail_pane(
                 width: canvas.width.saturating_sub(x_off),
                 height: canvas.height.saturating_sub(y_off),
             };
-            frame.render_widget(Image::new(proto).allow_clipping(true), target);
+            frame.render_widget(proto.widget(), target);
         } else {
             let (msg, style) = match app.media.image_state(&att.id) {
                 Some(ImageLoadState::Failed(err)) => (format!("Error: {err}"), theme.error),
@@ -341,7 +340,12 @@ fn render_thumbnail_pane(
             render_centered_note(frame, canvas, &msg, style);
         }
 
-        let hint = truncate_to_width("Enter/i zoom · o open · s save", width);
+        let hint_text = if app.media.is_halfblocks() {
+            "Enter/i view · o open full · s save"
+        } else {
+            "Enter/i zoom · o open · s save"
+        };
+        let hint = truncate_to_width(hint_text, width);
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(hint, theme.muted))),
             parts[2],

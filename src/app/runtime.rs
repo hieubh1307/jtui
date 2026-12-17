@@ -26,7 +26,7 @@ use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::EnvFilter;
 
 use crate::app::composer::{resolve_editor_command, split_editor_command};
-use crate::app::media_state::{EncodeTarget, EncodedImage, ImageLoadState, MediaState};
+use crate::app::media_state::{EncodeTarget, EncodedImage, ImageLoadState};
 use crate::app::terminal::{
     KEYBOARD_ENHANCEMENT_FLAGS, ResilientBackend, TerminalSuspendOps, detect_keyboard_enhancement,
     init_fullscreen_terminal, suspend_for_editor_with,
@@ -227,7 +227,7 @@ pub async fn run_tui_with_cache(
     let initial_effects = app.startup_effects();
     spawn_effects(
         initial_effects,
-        &app.media,
+        &app,
         &backend,
         &disk_cache,
         &cache,
@@ -254,7 +254,7 @@ pub async fn run_tui_with_cache(
                         pending_editor = editor_req;
                         spawn_effects(
                             async_effects,
-                            &app.media,
+                            &app,
                             &backend,
                             &disk_cache,
                             &cache,
@@ -270,7 +270,7 @@ pub async fn run_tui_with_cache(
                         pending_editor = editor_req;
                         spawn_effects(
                             async_effects,
-                            &app.media,
+                            &app,
                             &backend,
                             &disk_cache,
                             &cache,
@@ -293,7 +293,7 @@ pub async fn run_tui_with_cache(
                 pending_editor = editor_req;
                 spawn_effects(
                     async_effects,
-                    &app.media,
+                    &app,
                     &backend,
                     &disk_cache,
                     &cache,
@@ -357,7 +357,7 @@ pub async fn run_tui_with_cache(
             let (_, async_effects) = split_editor_effects(follow_up);
             spawn_effects(
                 async_effects,
-                &app.media,
+                &app,
                 &backend,
                 &disk_cache,
                 &cache,
@@ -396,13 +396,15 @@ async fn wait_sigterm(_signal: &mut Option<()>) {
 
 fn spawn_effects(
     effects: Vec<Effect>,
-    media: &MediaState,
+    app: &App,
     backend: &Arc<dyn JiraBackend>,
     disk_cache: &Arc<DiskCache>,
     sqlite_cache: &Option<Arc<CacheStore>>,
     user_search_seqs: &Arc<Mutex<HashMap<String, u64>>>,
     tx: &mpsc::UnboundedSender<Msg>,
 ) {
+    let media = &app.media;
+    let encode_options = app.image_encode_options();
     for effect in effects {
         let backend = Arc::clone(backend);
         let disk_cache = Arc::clone(disk_cache);
@@ -566,20 +568,25 @@ fn spawn_effects(
                     let target_for_work = target.clone();
                     let result = tokio::task::spawn_blocking(move || match target_for_work {
                         EncodeTarget::Inline(k) => {
-                            encode_inline_sliced(&picker, &image, k.width, k.height)
+                            encode_inline_sliced(&picker, &image, k.width, k.height, encode_options)
                                 .map(EncodedImage::Inline)
                                 .map_err(|e| e.to_string())
                         }
                         EncodeTarget::Thumbnail(k) => {
-                            encode_thumbnail(&picker, &image, k.width, k.height)
+                            encode_thumbnail(&picker, &image, k.width, k.height, encode_options)
                                 .map(EncodedImage::Fixed)
                                 .map_err(|e| e.to_string())
                         }
-                        EncodeTarget::Viewer(k) => {
-                            encode_viewer(&picker, &image, k.width, k.height, k.zoom_pct)
-                                .map(EncodedImage::Fixed)
-                                .map_err(|e| e.to_string())
-                        }
+                        EncodeTarget::Viewer(k) => encode_viewer(
+                            &picker,
+                            &image,
+                            k.width,
+                            k.height,
+                            k.zoom_pct,
+                            encode_options,
+                        )
+                        .map(EncodedImage::Fixed)
+                        .map_err(|e| e.to_string()),
                     })
                     .await
                     .unwrap_or_else(|err| Err(format!("encode worker failed: {err}")));

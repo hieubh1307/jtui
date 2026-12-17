@@ -7,7 +7,7 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
-use ratatui_image::sliced::{SignedPosition, SlicedImage};
+use ratatui_image::sliced::SignedPosition;
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::DetailState;
@@ -518,10 +518,7 @@ pub fn render_scrollable_content(
             width: avail_w.saturating_sub(x_pad).max(1),
             height: padded.height,
         };
-        frame.render_widget(
-            SlicedImage::new(sliced, SignedPosition::from((0, pos_y))),
-            clip_rect,
-        );
+        frame.render_widget(sliced.widget(SignedPosition::from((0, pos_y))), clip_rect);
     }
 }
 
@@ -705,7 +702,11 @@ fn push_inline_image_box(
     }
 
     let hint = if attachment_id.is_some() {
-        "  (i zoom)"
+        if media.is_halfblocks() {
+            "  (i, then o to open)"
+        } else {
+            "  (i zoom)"
+        }
     } else {
         ""
     };

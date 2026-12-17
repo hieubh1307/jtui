@@ -23,7 +23,7 @@ expression: modal_rendered
 │                         │                                                                                      │                        ││
 │                         │                                                                                      │                        ││
 │                         │──────────────────────────────────────────────────────────────────────────────────────│                        ││
-│                         │ Tip: Tab completes paths · Ctrl+W deletes segment · ~/ expands home · Esc cancel     │ save                   ││
+│                         │ Tip: Tab completes paths · Ctrl+W deletes segment · ~/ expands home · Esc cancel     │l · s save              ││
 │                         ╰──────────────────────────────────────────────────────────────────────────────────────╯────────────────────────╯│
 │  Selected: screenshot.png (248 KB)  │  Enter/i full-screen viewer · u upload · o open with OS app · s save to Downloads                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯

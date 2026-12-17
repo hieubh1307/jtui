@@ -658,8 +658,14 @@ fn inline_halfblocks_image_renders_cleanly_on_dark_rgb_background() {
     let EncodeTarget::Inline(ref key_spec) = inline_target else {
         unreachable!();
     };
-    let sliced = encode_inline_sliced(&picker, &img, key_spec.width, key_spec.height)
-        .expect("encode inline halfblocks");
+    let sliced = encode_inline_sliced(
+        &picker,
+        &img,
+        key_spec.width,
+        key_spec.height,
+        app.image_encode_options(),
+    )
+    .expect("encode inline halfblocks");
     update(
         &mut app,
         Msg::ImageEncoded {

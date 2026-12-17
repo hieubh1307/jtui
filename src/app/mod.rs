@@ -546,6 +546,13 @@ impl App {
         Theme::for_kind_and_depth(self.theme_kind, self.color_depth)
     }
 
+    /// Returns colour-depth and canvas-background options for off-thread image encoding.
+    #[must_use]
+    pub const fn image_encode_options(&self) -> crate::media::ImageEncodeOptions {
+        let theme = self.theme();
+        crate::media::ImageEncodeOptions::from_theme_and_depth(&theme, self.color_depth)
+    }
+
     /// Returns `"Cmd+P"` when macOS enhanced `Cmd+P` hints are active, otherwise `"Ctrl+P"`.
     #[must_use]
     pub const fn ctrl_or_cmd_p_label(&self) -> &'static str {
@@ -1734,12 +1741,17 @@ impl App {
             PaletteCommand::Upload(path) => self.open_upload_modal(path),
             PaletteCommand::SetTheme(choice) => {
                 let next = choice.resolve(self.theme_kind);
+                let changed = next != self.theme_kind;
                 self.theme_kind = next;
                 self.config.ui.theme = next.as_str().to_string();
                 self.set_toast(Toast {
                     message: format!("Theme switched to {}.", next.as_str()),
                     level: ToastLevel::Info,
                 });
+                if changed && self.media.is_halfblocks() {
+                    self.media.clear_all_encoded();
+                    return plan_visible_media_effects(self);
+                }
                 Vec::new()
             }
             PaletteCommand::Board(arg) => self.open_board(arg),
