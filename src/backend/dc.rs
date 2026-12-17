@@ -10,7 +10,9 @@ use crate::backend::{
     BackendError, DEFAULT_DETAIL_FIELDS, DEFAULT_LIST_FIELDS, DEFAULT_PAGE_SIZE, JiraBackend,
     RawCommentsResponse, RawIssue, RawUser, comment_page_params, detect,
 };
-use crate::domain::{CommentPage, DeploymentType, Issue, PageCursor, SearchPage, ServerInfo, User};
+use crate::domain::{
+    Attachment, CommentPage, DeploymentType, Issue, PageCursor, SearchPage, ServerInfo, User,
+};
 
 /// Jira Data Center / Server backend speaking REST API v2 (`/rest/api/2`).
 #[derive(Debug, Clone)]
@@ -150,5 +152,16 @@ impl JiraBackend for DcBackend {
             )
             .await?;
         Ok(resp.into_domain(false, max_results))
+    }
+
+    async fn attachment_bytes(&self, attachment: &Attachment) -> Result<Vec<u8>, BackendError> {
+        let url = attachment.content_url.trim();
+        if url.is_empty() {
+            return Err(BackendError::InvalidConfig(format!(
+                "attachment `{}` ({}) has no content URL",
+                attachment.filename, attachment.id
+            )));
+        }
+        self.http.get_bytes(url).await
     }
 }

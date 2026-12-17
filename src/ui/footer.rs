@@ -73,5 +73,12 @@ fn page_badge(app: &App) -> String {
         Screen::Detail(detail) => {
             format!("[PAGE: DETAIL · {}]", detail.tab.badge_label())
         }
+        Screen::ImageViewer(viewer) => {
+            format!(
+                "[PAGE: IMAGE {}/{}]",
+                viewer.active_image_idx + 1,
+                viewer.image_count()
+            )
+        }
     }
 }

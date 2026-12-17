@@ -18,6 +18,7 @@ use ratatui::layout::{Constraint, Layout};
 use crate::app::{App, Screen};
 use crate::ui::detail::render_detail;
 use crate::ui::footer::render_footer;
+use crate::ui::image_viewer::render_image_viewer;
 use crate::ui::list::render_list;
 use crate::ui::theme::Theme;
 
@@ -29,6 +30,7 @@ pub fn view(frame: &mut Frame<'_>, app: &App) {
     match app.active_screen() {
         Screen::List => render_list(frame, root[0], app, &theme),
         Screen::Detail(detail) => render_detail(frame, root[0], detail, app, &theme),
+        Screen::ImageViewer(viewer) => render_image_viewer(frame, root[0], viewer, app, &theme),
     }
 
     render_footer(frame, root[1], app, &theme);

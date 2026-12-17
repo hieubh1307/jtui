@@ -524,3 +524,118 @@ async fn dc_supports_basic_auth_fallback() {
     let me = backend.myself().await.expect("myself should succeed");
     assert_eq!(me.id, "alice");
 }
+
+#[tokio::test]
+async fn cloud_and_dc_download_attachment_following_redirects() {
+    let probe_bytes = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/design/probe.png"),
+    )
+    .expect("probe.png fixture should exist");
+
+    // Cloud backend: /rest/api/3/attachment/content/att-101 -> 302 -> 307 -> 200 image/png
+    let cloud_server = MockServer::start().await;
+    let hop1_url = format!("{}/media/hop1/att-101", cloud_server.uri());
+    let final_url = format!("{}/media/signed/screenshot.png", cloud_server.uri());
+
+    Mock::given(method("GET"))
+        .and(path("/rest/api/3/attachment/content/att-101"))
+        .respond_with(ResponseTemplate::new(302).insert_header("location", hop1_url.as_str()))
+        .expect(1)
+        .mount(&cloud_server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/media/hop1/att-101"))
+        .respond_with(ResponseTemplate::new(307).insert_header("location", final_url.as_str()))
+        .expect(1)
+        .mount(&cloud_server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/media/signed/screenshot.png"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(probe_bytes.clone(), "image/png"))
+        .expect(1)
+        .mount(&cloud_server)
+        .await;
+
+    let cloud_cfg = fast_http_config(
+        cloud_server.uri(),
+        AuthScheme::Basic {
+            username: "alice@example.com".to_string(),
+            secret: SecretString::new("cloud-att-token"),
+        },
+    );
+    let cloud = connect_with_http_config(cloud_cfg, DeploymentMode::Cloud)
+        .await
+        .expect("cloud connects");
+
+    let cloud_att = jtui::domain::Attachment {
+        id: "att-101".to_string(),
+        filename: "screenshot.png".to_string(),
+        mime_type: "image/png".to_string(),
+        size_bytes: probe_bytes.len() as u64,
+        content_url: format!(
+            "{}/rest/api/3/attachment/content/att-101",
+            cloud_server.uri()
+        ),
+        author: None,
+        created: None,
+    };
+    let downloaded = cloud
+        .attachment_bytes(&cloud_att)
+        .await
+        .expect("cloud attachment download should follow redirects");
+    assert_eq!(downloaded, probe_bytes);
+
+    // DC backend: /secure/attachment/dc-att-1/queue-timeline.png -> 302 -> 200
+    let dc_server = MockServer::start().await;
+    let dc_target = format!("{}/cdn/dc-att-1.png", dc_server.uri());
+    Mock::given(method("GET"))
+        .and(path("/secure/attachment/dc-att-1/queue-timeline.png"))
+        .respond_with(ResponseTemplate::new(302).insert_header("location", dc_target.as_str()))
+        .expect(1)
+        .mount(&dc_server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/cdn/dc-att-1.png"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(probe_bytes.clone(), "image/png"))
+        .expect(1)
+        .mount(&dc_server)
+        .await;
+
+    let dc_cfg = fast_http_config(
+        dc_server.uri(),
+        AuthScheme::Bearer {
+            token: SecretString::new("dc-att-pat"),
+        },
+    );
+    let dc = connect_with_http_config(dc_cfg, DeploymentMode::DataCenter)
+        .await
+        .expect("dc connects");
+
+    let dc_att = jtui::domain::Attachment {
+        id: "dc-att-1".to_string(),
+        filename: "queue-timeline.png".to_string(),
+        mime_type: "image/png".to_string(),
+        size_bytes: probe_bytes.len() as u64,
+        content_url: "/secure/attachment/dc-att-1/queue-timeline.png".to_string(),
+        author: None,
+        created: None,
+    };
+    let dc_downloaded = dc
+        .attachment_bytes(&dc_att)
+        .await
+        .expect("dc attachment download should follow redirects");
+    assert_eq!(dc_downloaded, probe_bytes);
+
+    // Missing content_url fails cleanly without making a network request.
+    let broken_att = jtui::domain::Attachment {
+        id: "broken-1".to_string(),
+        filename: "missing.png".to_string(),
+        ..jtui::domain::Attachment::default()
+    };
+    assert!(matches!(
+        cloud.attachment_bytes(&broken_att).await,
+        Err(BackendError::InvalidConfig(_))
+    ));
+}

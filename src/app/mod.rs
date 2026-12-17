@@ -1,7 +1,9 @@
 //! Application state, TEA update loop, screen stack, fuzzy filtering, and keymap dispatch.
 
 pub mod detail;
+pub mod image_viewer;
 pub mod keymap;
+pub mod media_state;
 pub mod runtime;
 
 use std::collections::HashMap;
@@ -12,9 +14,21 @@ use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config as MatcherConfig, Matcher, Utf32Str};
 
 pub use crate::app::detail::{DetailState, DetailTab, LinkNavItem};
+pub use crate::app::image_viewer::{ImageViewerState, ZoomMode};
 use crate::app::keymap::{Action, KeyContext, Keymap};
+pub use crate::app::media_state::{
+    EncodeTarget, EncodedImage, ImageLoadState, InlineProtoKey, MediaState, ThumbProtoKey,
+    ViewerProtoKey,
+};
 use crate::config::{Config, ProfileConfig, SavedFilter};
-use crate::domain::{CommentPage, DeploymentType, Issue, PageCursor, SearchPage, User};
+use crate::domain::{Attachment, CommentPage, DeploymentType, Issue, PageCursor, SearchPage, User};
+use crate::media::{AttachmentIndex, DecodedImage, PickerInit};
+use crate::ui::detail::inline_media::{
+    LAZY_LOOKAHEAD_ROWS, attachments_thumbnail_canvas_size, build_scrollable_comments,
+    build_scrollable_overview, comments_pane_inner_size, image_viewer_canvas_size,
+    overview_pane_inner_size,
+};
+use crate::ui::theme::Theme;
 
 /// Number of rows/lines moved by `PageUp` / `PageDown` (`Ctrl+U` / `Ctrl+D`).
 const PAGE_JUMP_ROWS: usize = 10;
@@ -26,6 +40,8 @@ pub enum Screen {
     List,
     /// Stacked issue detail screen with Overview, Comments, Attachments, and Links tabs.
     Detail(Box<DetailState>),
+    /// Full-screen attachment image viewer with zoom and prev/next navigation.
+    ImageViewer(Box<ImageViewerState>),
 }
 
 /// Active input mode inside the issue list screen.
@@ -252,6 +268,8 @@ pub struct App {
     pub current_user: Option<User>,
     /// In-memory cache of fully loaded issues (used by responsive List preview & revisited details).
     pub issue_cache: HashMap<String, Issue>,
+    /// Decoded images, encoded graphics protocols, and terminal image picker state.
+    pub media: MediaState,
     /// Issue key currently being fetched for the responsive List preview pane.
     pub preview_loading_key: Option<String>,
     /// Last known terminal viewport size `(cols, rows)`.
@@ -276,6 +294,7 @@ impl App {
         deployment: DeploymentType,
     ) -> Self {
         let keymap = Keymap::from_config_overrides(&config.keys);
+        let media = MediaState::from_config_headless(&config.ui.image_protocol);
         let project_label = profile
             .default_project
             .clone()
@@ -299,6 +318,7 @@ impl App {
             deployment,
             current_user: None,
             issue_cache: HashMap::new(),
+            media,
             preview_loading_key: None,
             terminal_size: (120, 40),
             next_detail_seq: 0,
@@ -308,17 +328,23 @@ impl App {
         }
     }
 
+    /// Applies a live terminal [`PickerInit`] (queried before entering the alternate screen).
+    pub fn set_picker_init(&mut self, init: PickerInit) {
+        self.media.apply_picker_init(init);
+    }
+
     /// Returns the topmost screen on the stack.
     #[must_use]
     pub fn active_screen(&self) -> &Screen {
         self.screens.last().unwrap_or(&Screen::List)
     }
 
-    /// Returns the active issue key (top detail screen key, or selected list row key).
+    /// Returns the active issue key (top detail/viewer screen key, or selected list row key).
     #[must_use]
     pub fn active_issue_key(&self) -> Option<&str> {
         match self.active_screen() {
             Screen::Detail(detail) => Some(detail.key.as_str()),
+            Screen::ImageViewer(viewer) => Some(viewer.issue_key.as_str()),
             Screen::List => self.list.selected_issue().map(|i| i.key.as_str()),
         }
     }
@@ -350,7 +376,7 @@ impl App {
             .iter()
             .filter_map(|screen| match screen {
                 Screen::Detail(d) => Some(d.key.as_str()),
-                Screen::List => None,
+                Screen::List | Screen::ImageViewer(_) => None,
             })
             .collect()
     }
@@ -365,11 +391,18 @@ impl App {
                 ListInputMode::JqlEdit => KeyContext::ListJql,
             },
             Screen::Detail(_) => KeyContext::Detail,
+            Screen::ImageViewer(_) => KeyContext::ImageViewer,
         }
     }
 
-    /// Produces initial startup effects (`myself` + first page of the default filter).
+    /// Produces initial startup effects (`myself` + default filter search) and surfaces one-time startup hints.
     pub fn startup_effects(&mut self) -> Vec<Effect> {
+        if let Some(hint) = self.media.take_tmux_fallback_hint() {
+            self.toast = Some(Toast {
+                message: hint,
+                level: ToastLevel::Info,
+            });
+        }
         let search_effect = start_fresh_search(&mut self.list);
         vec![Effect::FetchMyself, search_effect]
     }
@@ -425,7 +458,21 @@ pub enum Msg {
         /// Loaded full issue or error string.
         result: Result<Issue, String>,
     },
-    /// Transient toast notification emitted by an external effect (browser / clipboard).
+    /// Result of downloading (or loading from disk cache) and decoding an image attachment.
+    AttachmentDecoded {
+        /// Jira attachment ID.
+        attachment_id: String,
+        /// Decoded image buffer + dimensions or error string.
+        result: Result<DecodedImage, String>,
+    },
+    /// Result of off-thread `ratatui-image` protocol encoding for a specific viewport slot.
+    ImageEncoded {
+        /// Encoded slot target key.
+        target: EncodeTarget,
+        /// Encoded terminal protocol widget or error string.
+        result: Result<EncodedImage, String>,
+    },
+    /// Transient toast notification emitted by an external effect (browser / clipboard / files).
     ActionFeedback(Toast),
     /// Signal or explicit termination request.
     Quit,
@@ -470,6 +517,26 @@ pub enum Effect {
         /// Target issue key.
         key: String,
     },
+    /// Download (via LRU disk cache) and decode an image attachment on a blocking worker.
+    LoadAttachmentImage {
+        /// Attachment metadata including `id` and `content_url`.
+        attachment: Attachment,
+    },
+    /// Encode a decoded image for a specific inline, thumbnail, or viewer viewport slot.
+    EncodeImage {
+        /// Slot target dimensions and mode.
+        target: EncodeTarget,
+    },
+    /// Ensure an attachment is cached locally and open it with the OS default application.
+    OpenAttachmentFile {
+        /// Attachment to open.
+        attachment: Attachment,
+    },
+    /// Ensure an attachment is fetched and save a copy into the user's Downloads directory.
+    SaveAttachmentToDownloads {
+        /// Attachment to save.
+        attachment: Attachment,
+    },
     /// Open an issue URL in the OS web browser.
     OpenBrowser {
         /// Target browse URL.
@@ -495,7 +562,9 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Effect> {
         }
         Msg::Resize(w, h) => {
             app.terminal_size = (w, h);
-            maybe_fetch_preview(app)
+            let mut effects = maybe_fetch_preview(app);
+            effects.extend(plan_visible_media_effects(app));
+            effects
         }
         Msg::Tick { now_unix_secs } => {
             app.now_unix_secs = now_unix_secs;
@@ -578,6 +647,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Effect> {
                             detail.apply_loaded_issue(issue.clone());
                         }
                     }
+                    return plan_visible_media_effects(app);
                 }
                 Err(err) => {
                     for screen in &mut app.screens {
@@ -622,6 +692,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Effect> {
                             }
                         }
                     }
+                    return plan_visible_media_effects(app);
                 }
                 Err(err) => {
                     for screen in &mut app.screens {
@@ -646,6 +717,39 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Effect> {
             }
             if let Ok(issue) = result {
                 app.issue_cache.insert(issue.key.clone(), issue);
+            }
+            Vec::new()
+        }
+        Msg::AttachmentDecoded {
+            attachment_id,
+            result,
+        } => {
+            match result {
+                Ok(decoded) => {
+                    app.media
+                        .images
+                        .insert(attachment_id, ImageLoadState::Ready(decoded));
+                    return plan_visible_media_effects(app);
+                }
+                Err(err) => {
+                    app.media
+                        .images
+                        .insert(attachment_id, ImageLoadState::Failed(err));
+                }
+            }
+            Vec::new()
+        }
+        Msg::ImageEncoded { target, result } => {
+            match result {
+                Ok(encoded) => {
+                    app.media.store_encoded(target, encoded);
+                }
+                Err(err) => {
+                    let att_id = target.attachment_id().to_string();
+                    app.media.in_flight_encodes.remove(&target);
+                    tracing::warn!(attachment_id = %att_id, error = %err, "image protocol encoding failed");
+                    app.media.images.insert(att_id, ImageLoadState::Failed(err));
+                }
             }
             Vec::new()
         }
@@ -770,6 +874,7 @@ fn apply_action(app: &mut App, action: Action) -> Vec<Effect> {
         Action::Back => {
             if app.screens.len() > 1 {
                 app.screens.pop();
+                return plan_visible_media_effects(app);
             } else if !app.list.fuzzy_query.is_empty() {
                 app.list.fuzzy_query.clear();
                 app.list.recompute_fuzzy();
@@ -777,6 +882,15 @@ fn apply_action(app: &mut App, action: Action) -> Vec<Effect> {
             return Vec::new();
         }
         Action::OpenBrowser => {
+            // On Detail > Attachments tab, `o` opens the selected attachment with the OS app.
+            if let Screen::Detail(detail) = app.active_screen()
+                && detail.tab == DetailTab::Attachments
+            {
+                if let Some(att) = selected_detail_attachment(detail) {
+                    return vec![Effect::OpenAttachmentFile { attachment: att }];
+                }
+                return Vec::new();
+            }
             if let Some(key) = app.active_issue_key().map(ToString::to_string) {
                 let url = app.issue_url(&key);
                 return vec![Effect::OpenBrowser { url, key }];
@@ -815,7 +929,10 @@ fn apply_action(app: &mut App, action: Action) -> Vec<Effect> {
                     "Keys: j/k move · Enter open · 1-9 filters · J edit JQL · / fuzzy · o browser · y/Y copy · r refresh · q quit"
                 }
                 Screen::Detail(_) => {
-                    "Keys: 1-4/Tab tabs · j/k scroll · Ctrl+d/u page · g/G top/bottom · Enter open link · o browser · y/Y copy · r refresh · Esc back"
+                    "Keys: 1-4/Tab tabs · j/k scroll · i images · Enter open · o browser/file · s save · y/Y copy · r refresh · Esc back"
+                }
+                Screen::ImageViewer(_) => {
+                    "Keys: h/l or ←/→ prev/next · +/- zoom · z/f fit · o open with OS app · s save to Downloads · Esc back"
                 }
             };
             app.toast = Some(Toast {
@@ -830,6 +947,7 @@ fn apply_action(app: &mut App, action: Action) -> Vec<Effect> {
     match app.active_screen() {
         Screen::List => apply_list_action(app, action),
         Screen::Detail(_) => apply_detail_action(app, action),
+        Screen::ImageViewer(_) => apply_image_viewer_action(app, action),
     }
 }
 
@@ -900,23 +1018,51 @@ fn apply_list_action(app: &mut App, action: Action) -> Vec<Effect> {
 
 fn apply_detail_action(app: &mut App, action: Action) -> Vec<Effect> {
     // Handle actions that push onto `app.screens` separately to avoid overlapping borrows.
+    if action == Action::OpenImageViewer {
+        return open_image_viewer_from_detail(app, None);
+    }
+
+    if action == Action::SaveAttachment {
+        if let Screen::Detail(detail) = app.active_screen()
+            && detail.tab == DetailTab::Attachments
+            && let Some(att) = selected_detail_attachment(detail)
+        {
+            return vec![Effect::SaveAttachmentToDownloads { attachment: att }];
+        }
+        return Vec::new();
+    }
+
     if action == Action::OpenSelected {
-        let target_key = match app.active_screen() {
+        match app.active_screen() {
             Screen::Detail(detail) if detail.tab == DetailTab::Links => {
-                detail.selected_link().map(|item| item.target)
+                if let Some(stub) = detail.selected_link().map(|item| item.target) {
+                    let seed = Issue {
+                        key: stub.key.clone(),
+                        summary: stub.summary,
+                        issue_type: stub.issue_type,
+                        status: stub.status,
+                        status_category: stub.status_category,
+                        ..Issue::default()
+                    };
+                    return push_detail_screen(app, stub.key, Some(seed));
+                }
             }
-            _ => None,
-        };
-        if let Some(stub) = target_key {
-            let seed = Issue {
-                key: stub.key.clone(),
-                summary: stub.summary,
-                issue_type: stub.issue_type,
-                status: stub.status,
-                status_category: stub.status_category,
-                ..Issue::default()
-            };
-            return push_detail_screen(app, stub.key, Some(seed));
+            Screen::Detail(detail) if detail.tab == DetailTab::Attachments => {
+                if let Some(att) = selected_detail_attachment(detail) {
+                    if att.is_image() {
+                        return open_image_viewer_from_detail(app, Some(att.id));
+                    }
+                    return vec![Effect::OpenAttachmentFile { attachment: att }];
+                }
+            }
+            Screen::Detail(detail)
+                if matches!(detail.tab, DetailTab::Overview | DetailTab::Comments) =>
+            {
+                if let Some(att_id) = first_visible_inline_image_id(detail, app) {
+                    return open_image_viewer_from_detail(app, Some(att_id));
+                }
+            }
+            _ => {}
         }
         return Vec::new();
     }
@@ -924,6 +1070,20 @@ fn apply_detail_action(app: &mut App, action: Action) -> Vec<Effect> {
     if action == Action::Refresh {
         app.next_detail_seq = app.next_detail_seq.saturating_add(1);
         let seq = app.next_detail_seq;
+        let failed_att_ids: Vec<String> = match app.active_screen() {
+            Screen::Detail(detail) => detail
+                .issue
+                .as_ref()
+                .map(|i| i.attachments.iter().map(|a| a.id.clone()).collect())
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        for id in failed_att_ids {
+            if matches!(app.media.images.get(&id), Some(ImageLoadState::Failed(_))) {
+                app.media.images.remove(&id);
+                app.media.clear_encoded_for(&id);
+            }
+        }
         if let Some(Screen::Detail(detail)) = app.screens.last_mut() {
             detail.seq = seq;
             detail.loading = true;
@@ -934,58 +1094,200 @@ fn apply_detail_action(app: &mut App, action: Action) -> Vec<Effect> {
         return Vec::new();
     }
 
-    let Some(Screen::Detail(detail)) = app.screens.last_mut() else {
-        return Vec::new();
-    };
+    let mut effects = {
+        let Some(Screen::Detail(detail)) = app.screens.last_mut() else {
+            return Vec::new();
+        };
 
-    match action {
-        Action::SelectDetailTab(idx) => {
-            if let Some(tab) = DetailTab::from_index(idx) {
-                detail.tab = tab;
-                return maybe_load_comments_on_tab_open(detail);
+        match action {
+            Action::SelectDetailTab(idx) => {
+                if let Some(tab) = DetailTab::from_index(idx) {
+                    detail.tab = tab;
+                    maybe_load_comments_on_tab_open(detail)
+                } else {
+                    Vec::new()
+                }
             }
-            Vec::new()
-        }
-        Action::NextTab => {
-            detail.tab = detail.tab.next();
-            maybe_load_comments_on_tab_open(detail)
-        }
-        Action::PrevTab => {
-            detail.tab = detail.tab.prev();
-            maybe_load_comments_on_tab_open(detail)
-        }
-        Action::MoveDown => scroll_or_select_detail(detail, 1),
-        Action::MoveUp => scroll_or_select_detail(detail, -1),
-        Action::PageDown => scroll_or_select_detail(detail, PAGE_JUMP_ROWS as isize),
-        Action::PageUp => scroll_or_select_detail(detail, -(PAGE_JUMP_ROWS as isize)),
-        Action::JumpTop => {
-            match detail.tab {
-                DetailTab::Overview => detail.overview_scroll = 0,
-                DetailTab::Comments => detail.comments_scroll = 0,
-                DetailTab::Attachments => detail.attachment_selected = 0,
-                DetailTab::Links => detail.link_selected = 0,
+            Action::NextTab => {
+                detail.tab = detail.tab.next();
+                maybe_load_comments_on_tab_open(detail)
             }
-            Vec::new()
-        }
-        Action::JumpBottom => {
-            match detail.tab {
-                DetailTab::Overview => detail.overview_scroll = usize::MAX,
+            Action::PrevTab => {
+                detail.tab = detail.tab.prev();
+                maybe_load_comments_on_tab_open(detail)
+            }
+            Action::MoveDown => scroll_or_select_detail(detail, 1),
+            Action::MoveUp => scroll_or_select_detail(detail, -1),
+            Action::PageDown => scroll_or_select_detail(detail, PAGE_JUMP_ROWS as isize),
+            Action::PageUp => scroll_or_select_detail(detail, -(PAGE_JUMP_ROWS as isize)),
+            Action::JumpTop => {
+                match detail.tab {
+                    DetailTab::Overview => detail.overview_scroll = 0,
+                    DetailTab::Comments => detail.comments_scroll = 0,
+                    DetailTab::Attachments => detail.attachment_selected = 0,
+                    DetailTab::Links => detail.link_selected = 0,
+                }
+                Vec::new()
+            }
+            Action::JumpBottom => match detail.tab {
+                DetailTab::Overview => {
+                    detail.overview_scroll = usize::MAX;
+                    Vec::new()
+                }
                 DetailTab::Comments => {
                     detail.comments_scroll = usize::MAX;
-                    return maybe_paginate_comments(detail);
+                    maybe_paginate_comments(detail)
                 }
                 DetailTab::Attachments => {
                     let len = detail.issue.as_ref().map_or(0, |i| i.attachments.len());
                     detail.attachment_selected = len.saturating_sub(1);
+                    Vec::new()
                 }
                 DetailTab::Links => {
                     let len = detail.navigable_links().len();
                     detail.link_selected = len.saturating_sub(1);
+                    Vec::new()
                 }
-            }
-            Vec::new()
+            },
+            _ => Vec::new(),
         }
-        _ => Vec::new(),
+    };
+
+    effects.extend(plan_visible_media_effects(app));
+    effects
+}
+
+fn apply_image_viewer_action(app: &mut App, action: Action) -> Vec<Effect> {
+    match action {
+        Action::OpenAttachment => {
+            if let Screen::ImageViewer(viewer) = app.active_screen()
+                && let Some(att) = viewer.active_attachment().cloned()
+            {
+                return vec![Effect::OpenAttachmentFile { attachment: att }];
+            }
+            return Vec::new();
+        }
+        Action::SaveAttachment => {
+            if let Screen::ImageViewer(viewer) = app.active_screen()
+                && let Some(att) = viewer.active_attachment().cloned()
+            {
+                return vec![Effect::SaveAttachmentToDownloads { attachment: att }];
+            }
+            return Vec::new();
+        }
+        _ => {}
+    }
+
+    let changed = if let Some(Screen::ImageViewer(viewer)) = app.screens.last_mut() {
+        match action {
+            Action::PrevImage => viewer.prev_image(),
+            Action::NextImage => viewer.next_image(),
+            Action::ZoomIn => {
+                let next = viewer.zoom.zoom_in();
+                let changed = next != viewer.zoom;
+                viewer.zoom = next;
+                changed
+            }
+            Action::ZoomOut => {
+                let next = viewer.zoom.zoom_out();
+                let changed = next != viewer.zoom;
+                viewer.zoom = next;
+                changed
+            }
+            Action::ZoomFit => {
+                let next = viewer.zoom.toggle_fit();
+                let changed = next != viewer.zoom;
+                viewer.zoom = next;
+                changed
+            }
+            _ => false,
+        }
+    } else {
+        false
+    };
+
+    if changed {
+        plan_visible_media_effects(app)
+    } else {
+        Vec::new()
+    }
+}
+
+fn selected_detail_attachment(detail: &DetailState) -> Option<Attachment> {
+    let issue = detail.issue.as_ref()?;
+    if issue.attachments.is_empty() {
+        return None;
+    }
+    let idx = detail.attachment_selected.min(issue.attachments.len() - 1);
+    issue.attachments.get(idx).cloned()
+}
+
+fn first_visible_inline_image_id(detail: &DetailState, app: &App) -> Option<String> {
+    let issue = detail.issue.as_ref()?;
+    let theme = Theme::dark();
+    match detail.tab {
+        DetailTab::Overview => {
+            let (inner_w, inner_h) = overview_pane_inner_size(app.terminal_size);
+            let content = build_scrollable_overview(
+                issue,
+                detail.effective_comments(),
+                inner_w,
+                app.now_unix_secs,
+                &app.media,
+                &theme,
+                3,
+            );
+            content
+                .visible_slots(detail.overview_scroll, usize::from(inner_h), 0)
+                .into_iter()
+                .find_map(|slot| slot.attachment_id.clone())
+        }
+        DetailTab::Comments => {
+            let (inner_w, inner_h) = comments_pane_inner_size(app.terminal_size);
+            let content =
+                build_scrollable_comments(detail, inner_w, app.now_unix_secs, &app.media, &theme);
+            content
+                .visible_slots(detail.comments_scroll, usize::from(inner_h), 0)
+                .into_iter()
+                .find_map(|slot| slot.attachment_id.clone())
+        }
+        DetailTab::Attachments | DetailTab::Links => None,
+    }
+}
+
+fn open_image_viewer_from_detail(app: &mut App, explicit_att_id: Option<String>) -> Vec<Effect> {
+    let (key, attachments, start_id) = match app.active_screen() {
+        Screen::Detail(detail) => {
+            let Some(issue) = &detail.issue else {
+                app.toast = Some(Toast {
+                    message: "Issue is still loading.".to_string(),
+                    level: ToastLevel::Info,
+                });
+                return Vec::new();
+            };
+            let inferred = explicit_att_id.or_else(|| match detail.tab {
+                DetailTab::Attachments => selected_detail_attachment(detail)
+                    .filter(Attachment::is_image)
+                    .map(|a| a.id),
+                DetailTab::Overview | DetailTab::Comments => {
+                    first_visible_inline_image_id(detail, app)
+                }
+                DetailTab::Links => None,
+            });
+            (detail.key.clone(), issue.attachments.clone(), inferred)
+        }
+        _ => return Vec::new(),
+    };
+
+    if let Some(viewer) = ImageViewerState::new(key, attachments, start_id.as_deref()) {
+        app.screens.push(Screen::ImageViewer(Box::new(viewer)));
+        plan_visible_media_effects(app)
+    } else {
+        app.toast = Some(Toast {
+            message: "No image attachments on this issue.".to_string(),
+            level: ToastLevel::Info,
+        });
+        Vec::new()
     }
 }
 
@@ -1007,9 +1309,191 @@ fn push_detail_screen(app: &mut App, key: String, fallback_seed: Option<Issue>) 
     ))));
 
     if full_loaded {
-        Vec::new()
+        plan_visible_media_effects(app)
     } else {
         vec![Effect::FetchIssue { seq, key }]
+    }
+}
+
+/// Plans lazy image download and off-thread protocol encode effects for the currently visible screen.
+pub fn plan_visible_media_effects(app: &mut App) -> Vec<Effect> {
+    if !app.media.is_enabled() {
+        return Vec::new();
+    }
+
+    let mut needed_downloads: Vec<Attachment> = Vec::new();
+    let mut needed_encodes: Vec<EncodeTarget> = Vec::new();
+    let theme = Theme::dark();
+
+    match app.active_screen() {
+        Screen::List => return Vec::new(),
+        Screen::Detail(detail) => match detail.tab {
+            DetailTab::Overview => {
+                if let Some(issue) = &detail.issue {
+                    let (inner_w, inner_h) = overview_pane_inner_size(app.terminal_size);
+                    let content = build_scrollable_overview(
+                        issue,
+                        detail.effective_comments(),
+                        inner_w,
+                        app.now_unix_secs,
+                        &app.media,
+                        &theme,
+                        3,
+                    );
+                    let index = AttachmentIndex::from_attachments(&issue.attachments);
+                    for slot in content.visible_slots(
+                        detail.overview_scroll,
+                        usize::from(inner_h),
+                        LAZY_LOOKAHEAD_ROWS,
+                    ) {
+                        if let Some(att_id) = slot.attachment_id.as_deref()
+                            && let Some(att) = index
+                                .attachments()
+                                .iter()
+                                .find(|a| a.id == att_id && a.is_image())
+                        {
+                            collect_slot_work(
+                                &app.media,
+                                att,
+                                EncodeTarget::Inline(InlineProtoKey {
+                                    attachment_id: att.id.clone(),
+                                    width: slot.canvas_width,
+                                    height: slot.canvas_height,
+                                }),
+                                &mut needed_downloads,
+                                &mut needed_encodes,
+                            );
+                        }
+                    }
+                }
+            }
+            DetailTab::Comments => {
+                if let Some(issue) = &detail.issue {
+                    let (inner_w, inner_h) = comments_pane_inner_size(app.terminal_size);
+                    let content = build_scrollable_comments(
+                        detail,
+                        inner_w,
+                        app.now_unix_secs,
+                        &app.media,
+                        &theme,
+                    );
+                    let index = AttachmentIndex::from_attachments(&issue.attachments);
+                    for slot in content.visible_slots(
+                        detail.comments_scroll,
+                        usize::from(inner_h),
+                        LAZY_LOOKAHEAD_ROWS,
+                    ) {
+                        if let Some(att_id) = slot.attachment_id.as_deref()
+                            && let Some(att) = index
+                                .attachments()
+                                .iter()
+                                .find(|a| a.id == att_id && a.is_image())
+                        {
+                            collect_slot_work(
+                                &app.media,
+                                att,
+                                EncodeTarget::Inline(InlineProtoKey {
+                                    attachment_id: att.id.clone(),
+                                    width: slot.canvas_width,
+                                    height: slot.canvas_height,
+                                }),
+                                &mut needed_downloads,
+                                &mut needed_encodes,
+                            );
+                        }
+                    }
+                }
+            }
+            DetailTab::Attachments => {
+                if let Some((thumb_w, thumb_h)) =
+                    attachments_thumbnail_canvas_size(app.terminal_size)
+                    && let Some(att) = selected_detail_attachment(detail)
+                    && att.is_image()
+                {
+                    collect_slot_work(
+                        &app.media,
+                        &att,
+                        EncodeTarget::Thumbnail(ThumbProtoKey {
+                            attachment_id: att.id.clone(),
+                            width: thumb_w,
+                            height: thumb_h,
+                        }),
+                        &mut needed_downloads,
+                        &mut needed_encodes,
+                    );
+                }
+            }
+            DetailTab::Links => {}
+        },
+        Screen::ImageViewer(viewer) => {
+            let (canvas_w, canvas_h) = image_viewer_canvas_size(app.terminal_size);
+            if let Some(att) = viewer.active_attachment() {
+                collect_slot_work(
+                    &app.media,
+                    att,
+                    EncodeTarget::Viewer(ViewerProtoKey {
+                        attachment_id: att.id.clone(),
+                        width: canvas_w,
+                        height: canvas_h,
+                        zoom_pct: viewer.zoom.as_pct(),
+                    }),
+                    &mut needed_downloads,
+                    &mut needed_encodes,
+                );
+            }
+            // Prefetch immediate prev/next images so gallery navigation is snappy.
+            for neighbor in viewer.neighbor_attachments() {
+                if !app.media.images.contains_key(&neighbor.id)
+                    && !needed_downloads.iter().any(|a| a.id == neighbor.id)
+                {
+                    needed_downloads.push(neighbor);
+                }
+            }
+        }
+    }
+
+    let mut effects = Vec::new();
+    for att in needed_downloads {
+        app.media
+            .images
+            .insert(att.id.clone(), ImageLoadState::Loading);
+        effects.push(Effect::LoadAttachmentImage { attachment: att });
+    }
+    for target in needed_encodes {
+        if app.media.in_flight_encodes.insert(target.clone()) {
+            effects.push(Effect::EncodeImage { target });
+        }
+    }
+    effects
+}
+
+fn collect_slot_work(
+    media: &MediaState,
+    attachment: &Attachment,
+    target: EncodeTarget,
+    needed_downloads: &mut Vec<Attachment>,
+    needed_encodes: &mut Vec<EncodeTarget>,
+) {
+    match media.images.get(&attachment.id) {
+        None => {
+            if !needed_downloads.iter().any(|a| a.id == attachment.id) {
+                needed_downloads.push(attachment.clone());
+            }
+        }
+        Some(ImageLoadState::Ready(_)) => {
+            let already_encoded = match &target {
+                EncodeTarget::Inline(k) => media.inline_protocols.contains_key(k),
+                EncodeTarget::Thumbnail(k) => media.thumb_protocols.contains_key(k),
+                EncodeTarget::Viewer(k) => media.viewer_protocols.contains_key(k),
+            };
+            if !already_encoded
+                && !media.in_flight_encodes.contains(&target)
+                && !needed_encodes.contains(&target)
+            {
+                needed_encodes.push(target);
+            }
+        }
+        Some(ImageLoadState::Loading | ImageLoadState::Failed(_)) => {}
     }
 }
 

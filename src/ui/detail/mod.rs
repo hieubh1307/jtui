@@ -2,6 +2,7 @@
 
 pub mod attachments;
 pub mod comments;
+pub mod inline_media;
 pub mod links;
 pub mod overview;
 

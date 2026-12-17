@@ -219,7 +219,9 @@ impl HttpClient {
         body: Option<&serde_json::Value>,
     ) -> Result<T, BackendError> {
         let url = self.url_for(path);
-        let bytes = self.execute_with_retry(&method, &url, query, body).await?;
+        let bytes = self
+            .execute_with_retry(&method, &url, query, body, "application/json")
+            .await?;
         serde_json::from_slice(&bytes).map_err(|source| BackendError::Deserialization {
             path: path.to_string(),
             source,
@@ -229,7 +231,8 @@ impl HttpClient {
     /// Sends a GET request for raw bytes (e.g. attachments), following redirects.
     pub async fn get_bytes(&self, url_or_path: &str) -> Result<Vec<u8>, BackendError> {
         let url = self.url_for(url_or_path);
-        self.execute_with_retry(&Method::GET, &url, &[], None).await
+        self.execute_with_retry(&Method::GET, &url, &[], None, "*/*")
+            .await
     }
 
     async fn execute_with_retry(
@@ -238,6 +241,7 @@ impl HttpClient {
         url: &str,
         query: &[(&str, String)],
         body: Option<&serde_json::Value>,
+        accept: &'static str,
     ) -> Result<Vec<u8>, BackendError> {
         let mut attempt = 0_usize;
 
@@ -253,7 +257,7 @@ impl HttpClient {
                 let mut req = self
                     .client
                     .request(method.clone(), url)
-                    .header(reqwest::header::ACCEPT, "application/json");
+                    .header(reqwest::header::ACCEPT, accept);
                 req = self.auth.apply(req);
                 if !query.is_empty() {
                     req = req.query(query);

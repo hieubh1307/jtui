@@ -116,12 +116,17 @@ pub struct ProfileConfig {
     pub filters: Vec<SavedFilter>,
 }
 
+/// Default disk cache limit for downloaded attachments in megabytes (PLAN §6).
+pub const DEFAULT_IMAGE_CACHE_MAX_MB: u64 = 500;
+
 /// UI presentation and terminal behaviour settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiConfig {
     /// Terminal image protocol override (`auto`, `kitty`, `iterm2`, `sixel`, `halfblocks`, `off`).
     pub image_protocol: String,
+    /// Maximum disk cache size for attachments in megabytes (default 500 MB).
+    pub image_cache_max_mb: u64,
     /// Minimum terminal column width before splitting the list with a preview pane.
     pub preview_min_width: u16,
     /// Theme name (`dark` or `light`).
@@ -132,6 +137,7 @@ impl Default for UiConfig {
     fn default() -> Self {
         Self {
             image_protocol: "auto".to_string(),
+            image_cache_max_mb: DEFAULT_IMAGE_CACHE_MAX_MB,
             preview_min_width: 160,
             theme: "dark".to_string(),
         }

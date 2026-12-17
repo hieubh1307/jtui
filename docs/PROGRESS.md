@@ -115,3 +115,47 @@
 - `doc::render::RenderedBlock::Image` already carries `filename`, `alt`, `width`, `height`, `height_rows`, and `placeholder` so M3 can swap in lazy `ratatui-image` rendering via `AttachmentIndex { by_filename }` without changing the `Doc` AST or parsers.
 - `Attachment` on `Issue` already contains `id`, `filename`, `mime_type`, `size_bytes`, `content_url`, `author`, `created`, and `Attachment::is_image()`.
 - `JiraBackend::attachment_bytes(&self, attachment: &Attachment)` is already declared on the trait and ready to implement in `CloudBackend` / `DcBackend`.
+
+
+## M3 — Images
+
+### What was built
+- **Backend attachment downloads (`src/backend/{http,cloud,dc}.rs`, `src/config.rs`)**:
+  - Updated `HttpClient::get_bytes` to send `Accept: */*` while following redirects (`Policy::limited(10)`) and honouring retry/backoff + concurrency caps.
+  - Implemented `JiraBackend::attachment_bytes(&self, attachment)` on both `CloudBackend` and `DcBackend`.
+  - Added `UiConfig::image_cache_max_mb` (default `500` MB) to `src/config.rs`.
+- **Media pipeline (`src/media/{mod,index,cache,protocol}.rs`)**:
+  - `AttachmentIndex`: resolves rich-text image references from both Cloud ADF (`media.attrs.alt` / `__fileName`) and Data Center wiki markup (`!name.png|...!`) via exact filename, case-insensitive filename, URL/path basename, attachment ID, and image appearance-order fallback for Media-Services UUIDs.
+  - `DiskCache`: LRU disk cache at `<platform cache dir>/jtui/attachments/{site-hash}/{id}` (deterministic 16-hex FNV-1a site hash, sanitized attachment IDs, atomic temp-file writes, mtime touch on read, oldest-mtime LRU eviction under the byte cap).
+  - `protocol`: `ImageProtocolConfig` (`auto`, `kitty`, `iterm2`, `sixel`, `halfblocks`, `off`), `Picker::from_query_stdio()` probed before entering the alternate screen in `run_tui`, explicit protocol overrides, headless-safe initialization for tests, and one-time tmux passthrough hint toast (`set -g allow-passthrough on`) on auto halfblocks fallback.
+  - Off-thread decode & encode (`decode_image_bytes`, `encode_inline_sliced` via `ratatui_image::sliced::SlicedProtocol`, `encode_thumbnail`, `encode_viewer` supporting `Fit` and center-cropped `%` zoom), plus `save_bytes_to_downloads` (with filename sanitization & collision deduplication) and `open_path_with_os`.
+- **TEA lazy media state & Image Viewer (`src/app/{media_state,image_viewer,keymap,mod,runtime}.rs`)**:
+  - Added `MediaState`, `ImageViewerState` + `ZoomMode` (`Fit`, `50%`–`400%`), `Screen::ImageViewer`, `KeyContext::ImageViewer`, and `plan_visible_media_effects` so inline images in Overview/Comments only trigger downloads & protocol encoding when scrolled into view (with `LAZY_LOOKAHEAD_ROWS` prefetch) and stay 100% pure in `view(&App)`.
+  - Wired `LoadAttachmentImage`, `EncodeImage`, `OpenAttachmentFile`, and `SaveAttachmentToDownloads` in `src/app/runtime.rs` using `tokio::task::spawn_blocking` and disk-cache hits before hitting the network.
+- **UI rendering (`src/ui/detail/{inline_media,overview,comments,attachments,mod}.rs`, `src/ui/{image_viewer,footer,mod}.rs`)**:
+  - Fixed-height inline image boxes in Overview and Comments with loading/decoding/error/protocol-off placeholders and `SlicedImage` overlays that clip smoothly during vertical scrolling across Kitty, iTerm2, Sixel, and Halfblocks.
+  - Attachments tab displays `#`, filename, type, size, author, uploaded date, and a side Thumbnail / File Info pane when terminal space allows (`Enter`/`i` viewer, `o` open with OS app, `s` save to Downloads).
+  - Full-screen `ui/image_viewer.rs` matching `docs/design/mockup-B.txt` screen B5 (`h`/`l` or `←`/`→` prev/next, `+`/`-` zoom, `z`/`f`/`0` toggle fit, `o` open with OS app, `s` save to Downloads, `Esc`/`q` back, gallery strip, protocol indicator, `[PAGE: IMAGE x/y]` footer badge).
+- **Tests & snapshots**:
+  - Wiremock multi-hop redirect attachment download tests for Cloud and Data Center in `tests/backend_wiremock.rs`.
+  - Unit tests in `src/media/{index,cache,protocol,mod}.rs` and `src/app/image_viewer.rs`.
+  - Integration & `TestBackend` snapshot tests in `tests/media_images.rs` covering Cloud ADF + DC wiki `AttachmentIndex` resolution, disk cache reopen hits & LRU eviction, lazy inline image loading on scroll, loading/error states, Attachments thumbnail preview, Image Viewer navigation/zoom/open/save, and one-time tmux passthrough toast.
+
+### Files touched
+- `src/config.rs`
+- `src/backend/{http,cloud,dc}.rs`
+- `src/media/{mod,index,cache,protocol}.rs`
+- `src/app/{mod,keymap,runtime,media_state,image_viewer}.rs`
+- `src/ui/{mod,footer,image_viewer}.rs`
+- `src/ui/detail/{mod,inline_media,overview,comments,attachments}.rs`
+- `tests/backend_wiremock.rs`, `tests/media_images.rs`
+- `tests/snapshots/detail_snapshot__*.snap`, `tests/snapshots/media_images__*.snap`
+- `docs/PROGRESS.md`
+
+### Known gaps / TODOs
+- Image Viewer zoom currently centers the magnified crop; interactive pan (`hjkl` when zoomed) is optional polish beyond M3 scope.
+- Workflow transitions (`t`) and dynamic required-field forms arrive in M4; comment composer (`c`) arrives in M5; command palette & help overlay arrive in M6.
+
+### Notes for M4
+- `Screen` currently holds `List`, `Detail(Box<DetailState>)`, and `ImageViewer(Box<ImageViewerState>)`; M4 can introduce `App::overlay: Option<Overlay>` (per PLAN §2) for the `Transition(Form)` modal without disturbing the screen stack or `MediaState`.
+- `trait JiraBackend` already declares `transitions(&self, key)` and `transition(&self, key, transition_id, fields, comment)` ready for Cloud & DC implementation in M4.

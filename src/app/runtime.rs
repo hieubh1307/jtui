@@ -20,9 +20,16 @@ use tokio::sync::mpsc;
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::EnvFilter;
 
+use crate::app::media_state::{EncodeTarget, EncodedImage, ImageLoadState, MediaState};
 use crate::app::{App, Effect, Msg, Toast, ToastLevel, update};
 use crate::backend::{DEFAULT_LIST_FIELDS, JiraBackend};
 use crate::config::default_log_dir;
+use crate::domain::Attachment;
+use crate::media::{
+    DecodedImage, DiskCache, decode_image_bytes, detect_picker, encode_inline_sliced,
+    encode_thumbnail, encode_viewer, open_path_with_os, sanitize_attachment_id,
+    save_bytes_to_downloads,
+};
 use crate::ui;
 
 /// Initializes structured tracing output to a rolling log file in the platform state/cache dir.
@@ -85,6 +92,24 @@ impl Drop for TerminalGuard {
 /// Runs the interactive TEA event loop until the user quits or a termination signal arrives.
 pub async fn run_tui(mut app: App, backend: Arc<dyn JiraBackend>) -> Result<()> {
     install_panic_hook();
+
+    // Query terminal image graphics capabilities before entering the alternate screen (PLAN §6).
+    let picker_init = detect_picker(&app.config.ui.image_protocol);
+    tracing::info!(
+        configured = ?picker_init.configured,
+        resolved = ?picker_init.resolved,
+        "initialized terminal image protocol picker"
+    );
+    app.set_picker_init(picker_init);
+
+    let max_cache_bytes = app
+        .config
+        .ui
+        .image_cache_max_mb
+        .saturating_mul(1024 * 1024)
+        .max(1024 * 1024);
+    let disk_cache = Arc::new(DiskCache::for_site(&app.base_url, max_cache_bytes));
+
     let _guard = TerminalGuard::enter()?;
 
     let stdout = io::stdout();
@@ -103,7 +128,7 @@ pub async fn run_tui(mut app: App, backend: Arc<dyn JiraBackend>) -> Result<()> 
 
     // Kick off initial API requests (`myself` + default filter search).
     let initial_effects = app.startup_effects();
-    spawn_effects(initial_effects, &backend, &tx);
+    spawn_effects(initial_effects, &app.media, &backend, &disk_cache, &tx);
 
     terminal.draw(|frame| ui::view(frame, &app))?;
 
@@ -119,12 +144,12 @@ pub async fn run_tui(mut app: App, backend: Arc<dyn JiraBackend>) -> Result<()> 
                 match maybe_event {
                     Some(Ok(Event::Key(key))) if key.kind == KeyEventKind::Press => {
                         let effects = update(&mut app, Msg::Key(key));
-                        spawn_effects(effects, &backend, &tx);
+                        spawn_effects(effects, &app.media, &backend, &disk_cache, &tx);
                         needs_redraw = true;
                     }
                     Some(Ok(Event::Resize(w, h))) => {
                         let effects = update(&mut app, Msg::Resize(w, h));
-                        spawn_effects(effects, &backend, &tx);
+                        spawn_effects(effects, &app.media, &backend, &disk_cache, &tx);
                         needs_redraw = true;
                     }
                     Some(Ok(_)) => {}
@@ -137,7 +162,7 @@ pub async fn run_tui(mut app: App, backend: Arc<dyn JiraBackend>) -> Result<()> 
             }
             Some(msg) = rx.recv() => {
                 let effects = update(&mut app, msg);
-                spawn_effects(effects, &backend, &tx);
+                spawn_effects(effects, &app.media, &backend, &disk_cache, &tx);
                 needs_redraw = true;
             }
             _ = tick.tick() => {
@@ -186,12 +211,29 @@ async fn wait_sigterm(_signal: &mut Option<()>) {
 
 fn spawn_effects(
     effects: Vec<Effect>,
+    media: &MediaState,
     backend: &Arc<dyn JiraBackend>,
+    disk_cache: &Arc<DiskCache>,
     tx: &mpsc::UnboundedSender<Msg>,
 ) {
     for effect in effects {
         let backend = Arc::clone(backend);
+        let disk_cache = Arc::clone(disk_cache);
         let tx = tx.clone();
+
+        // Snapshot picker + decoded image synchronously before spawning for EncodeImage effects.
+        let encode_inputs = match &effect {
+            Effect::EncodeImage { target } => {
+                let picker = media.picker.clone();
+                let image = match media.images.get(target.attachment_id()) {
+                    Some(ImageLoadState::Ready(decoded)) => Some(Arc::clone(&decoded.image)),
+                    _ => None,
+                };
+                Some((picker, image))
+            }
+            _ => None,
+        };
+
         tokio::spawn(async move {
             match effect {
                 Effect::FetchMyself => {
@@ -239,6 +281,52 @@ fn spawn_effects(
                     let result = backend.issue(&key).await.map_err(|e| e.to_string());
                     let _ = tx.send(Msg::PreviewLoaded { key, result });
                 }
+                Effect::LoadAttachmentImage { attachment } => {
+                    let att_id = attachment.id.clone();
+                    let result = load_and_decode_attachment(attachment, backend, disk_cache).await;
+                    let _ = tx.send(Msg::AttachmentDecoded {
+                        attachment_id: att_id,
+                        result,
+                    });
+                }
+                Effect::EncodeImage { target } => {
+                    let Some((Some(picker), Some(image))) = encode_inputs else {
+                        let _ = tx.send(Msg::ImageEncoded {
+                            target,
+                            result: Err("image not ready or protocol disabled".to_string()),
+                        });
+                        return;
+                    };
+                    let target_for_work = target.clone();
+                    let result = tokio::task::spawn_blocking(move || match target_for_work {
+                        EncodeTarget::Inline(k) => {
+                            encode_inline_sliced(&picker, &image, k.width, k.height)
+                                .map(EncodedImage::Inline)
+                                .map_err(|e| e.to_string())
+                        }
+                        EncodeTarget::Thumbnail(k) => {
+                            encode_thumbnail(&picker, &image, k.width, k.height)
+                                .map(EncodedImage::Fixed)
+                                .map_err(|e| e.to_string())
+                        }
+                        EncodeTarget::Viewer(k) => {
+                            encode_viewer(&picker, &image, k.width, k.height, k.zoom_pct)
+                                .map(EncodedImage::Fixed)
+                                .map_err(|e| e.to_string())
+                        }
+                    })
+                    .await
+                    .unwrap_or_else(|err| Err(format!("encode worker failed: {err}")));
+                    let _ = tx.send(Msg::ImageEncoded { target, result });
+                }
+                Effect::OpenAttachmentFile { attachment } => {
+                    let toast = open_attachment_with_os(attachment, backend, disk_cache).await;
+                    let _ = tx.send(Msg::ActionFeedback(toast));
+                }
+                Effect::SaveAttachmentToDownloads { attachment } => {
+                    let toast = save_attachment_to_downloads(attachment, backend, disk_cache).await;
+                    let _ = tx.send(Msg::ActionFeedback(toast));
+                }
                 Effect::OpenBrowser { url, key } => {
                     let toast =
                         tokio::task::spawn_blocking(move || open_url_in_browser(&url, &key))
@@ -262,6 +350,153 @@ fn spawn_effects(
             }
         });
     }
+}
+
+async fn fetch_attachment_bytes_cached(
+    attachment: &Attachment,
+    backend: &Arc<dyn JiraBackend>,
+    disk_cache: &Arc<DiskCache>,
+) -> std::result::Result<(Vec<u8>, std::path::PathBuf), String> {
+    let att_id = attachment.id.clone();
+    let cache_for_get = Arc::clone(disk_cache);
+    let cached = tokio::task::spawn_blocking(move || cache_for_get.get(&att_id))
+        .await
+        .map_err(|err| format!("cache worker failed: {err}"))?
+        .map_err(|err| err.to_string())?;
+
+    if let Some((bytes, path)) = cached {
+        tracing::debug!(attachment_id = %attachment.id, "attachment disk cache hit");
+        return Ok((bytes, path));
+    }
+
+    tracing::debug!(attachment_id = %attachment.id, filename = %attachment.filename, "downloading attachment");
+    let bytes = backend
+        .attachment_bytes(attachment)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let att_id_put = attachment.id.clone();
+    let cache_for_put = Arc::clone(disk_cache);
+    let bytes_for_put = bytes.clone();
+    let path = tokio::task::spawn_blocking(move || cache_for_put.put(&att_id_put, &bytes_for_put))
+        .await
+        .map_err(|err| format!("cache write worker failed: {err}"))?
+        .map_err(|err| err.to_string())?;
+
+    Ok((bytes, path))
+}
+
+async fn load_and_decode_attachment(
+    attachment: Attachment,
+    backend: Arc<dyn JiraBackend>,
+    disk_cache: Arc<DiskCache>,
+) -> std::result::Result<DecodedImage, String> {
+    let (bytes, cache_path) =
+        fetch_attachment_bytes_cached(&attachment, &backend, &disk_cache).await?;
+
+    tokio::task::spawn_blocking(move || {
+        let (image, width, height) = decode_image_bytes(&bytes).map_err(|e| e.to_string())?;
+        Ok(DecodedImage {
+            image,
+            width,
+            height,
+            cache_path,
+        })
+    })
+    .await
+    .map_err(|err| format!("decode worker failed: {err}"))?
+}
+
+async fn open_attachment_with_os(
+    attachment: Attachment,
+    backend: Arc<dyn JiraBackend>,
+    disk_cache: Arc<DiskCache>,
+) -> Toast {
+    let fetched = fetch_attachment_bytes_cached(&attachment, &backend, &disk_cache).await;
+    let (bytes, _) = match fetched {
+        Ok(v) => v,
+        Err(err) => {
+            return Toast {
+                message: format!("Failed to fetch {}: {err}", attachment.filename),
+                level: ToastLevel::Error,
+            };
+        }
+    };
+
+    let filename = attachment.filename.clone();
+    let att_id = attachment.id.clone();
+    tokio::task::spawn_blocking(move || {
+        let open_dir = std::env::temp_dir().join("jtui-open");
+        if let Err(err) = fs::create_dir_all(&open_dir) {
+            return Toast {
+                message: format!("Failed to prepare temp dir for {filename}: {err}"),
+                level: ToastLevel::Error,
+            };
+        }
+        let base_name = filename
+            .rsplit(['/', '\\'])
+            .next()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("attachment");
+        let launch_path = open_dir.join(format!("{}_{base_name}", sanitize_attachment_id(&att_id)));
+        if let Err(err) = fs::write(&launch_path, &bytes) {
+            return Toast {
+                message: format!("Failed to stage {filename}: {err}"),
+                level: ToastLevel::Error,
+            };
+        }
+        match open_path_with_os(&launch_path) {
+            Ok(()) => Toast {
+                message: format!("Opened {filename} with OS application"),
+                level: ToastLevel::Info,
+            },
+            Err(err) => Toast {
+                message: format!("Failed to open {filename}: {err}"),
+                level: ToastLevel::Error,
+            },
+        }
+    })
+    .await
+    .unwrap_or_else(|err| Toast {
+        message: format!("Open attachment task failed: {err}"),
+        level: ToastLevel::Error,
+    })
+}
+
+async fn save_attachment_to_downloads(
+    attachment: Attachment,
+    backend: Arc<dyn JiraBackend>,
+    disk_cache: Arc<DiskCache>,
+) -> Toast {
+    let fetched = fetch_attachment_bytes_cached(&attachment, &backend, &disk_cache).await;
+    let (bytes, _) = match fetched {
+        Ok(v) => v,
+        Err(err) => {
+            return Toast {
+                message: format!("Failed to download {}: {err}", attachment.filename),
+                level: ToastLevel::Error,
+            };
+        }
+    };
+
+    let filename = attachment.filename.clone();
+    tokio::task::spawn_blocking(
+        move || match save_bytes_to_downloads(&filename, &bytes, None) {
+            Ok(saved_path) => Toast {
+                message: format!("Saved {filename} to {}", saved_path.display()),
+                level: ToastLevel::Info,
+            },
+            Err(err) => Toast {
+                message: format!("Failed to save {filename}: {err}"),
+                level: ToastLevel::Error,
+            },
+        },
+    )
+    .await
+    .unwrap_or_else(|err| Toast {
+        message: format!("Save attachment task failed: {err}"),
+        level: ToastLevel::Error,
+    })
 }
 
 fn open_url_in_browser(url: &str, key: &str) -> Toast {

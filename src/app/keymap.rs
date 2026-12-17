@@ -15,6 +15,8 @@ pub enum KeyContext {
     ListJql,
     /// Viewing a stacked detail page.
     Detail,
+    /// Full-screen attachment image viewer.
+    ImageViewer,
 }
 
 /// Logical application actions triggered by keybindings (and later the command palette).
@@ -58,6 +60,22 @@ pub enum Action {
     CopyKey,
     /// Copy the active issue URL to the clipboard.
     CopyUrl,
+    /// Open the full-screen attachment Image Viewer.
+    OpenImageViewer,
+    /// Save the selected or viewed attachment to the Downloads directory.
+    SaveAttachment,
+    /// Open the selected or viewed attachment with the OS default application.
+    OpenAttachment,
+    /// Show the previous image in the Image Viewer gallery.
+    PrevImage,
+    /// Show the next image in the Image Viewer gallery.
+    NextImage,
+    /// Zoom in on the active image in the Image Viewer.
+    ZoomIn,
+    /// Zoom out on the active image in the Image Viewer.
+    ZoomOut,
+    /// Toggle Fit / 100% zoom in the Image Viewer.
+    ZoomFit,
     /// Open the command palette (full overlay in M6).
     OpenPalette,
     /// Toggle keyboard help overlay (full overlay in M6).
@@ -476,6 +494,16 @@ impl Default for Keymap {
             },
             KeyBinding {
                 context: Some(KeyContext::Detail),
+                chord: KeyChord::plain(KeyCode::Char('i')),
+                action: Action::OpenImageViewer,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Detail),
+                chord: KeyChord::plain(KeyCode::Char('s')),
+                action: Action::SaveAttachment,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Detail),
                 chord: KeyChord::plain(KeyCode::Char('r')),
                 action: Action::Refresh,
             },
@@ -491,6 +519,87 @@ impl Default for Keymap {
             },
             KeyBinding {
                 context: Some(KeyContext::Detail),
+                chord: KeyChord::plain(KeyCode::Char('?')),
+                action: Action::ToggleHelp,
+            },
+            // Image viewer mode
+            KeyBinding {
+                context: Some(KeyContext::ImageViewer),
+                chord: KeyChord::plain(KeyCode::Esc),
+                action: Action::Back,
+            },
+            KeyBinding {
+                context: Some(KeyContext::ImageViewer),
+                chord: KeyChord::plain(KeyCode::Char('q')),
+                action: Action::Back,
+            },
+            KeyBinding {
+                context: Some(KeyContext::ImageViewer),
+                chord: KeyChord::plain(KeyCode::Char('h')),
+                action: Action::PrevImage,
+            },
+            KeyBinding {
+                context: Some(KeyContext::ImageViewer),
+                chord: KeyChord::plain(KeyCode::Left),
+                action: Action::PrevImage,
+            },
+            KeyBinding {
+                context: Some(KeyContext::ImageViewer),
+                chord: KeyChord::plain(KeyCode::Char('l')),
+                action: Action::NextImage,
+            },
+            KeyBinding {
+                context: Some(KeyContext::ImageViewer),
+                chord: KeyChord::plain(KeyCode::Right),
+                action: Action::NextImage,
+            },
+            KeyBinding {
+                context: Some(KeyContext::ImageViewer),
+                chord: KeyChord::plain(KeyCode::Char('+')),
+                action: Action::ZoomIn,
+            },
+            KeyBinding {
+                context: Some(KeyContext::ImageViewer),
+                chord: KeyChord::plain(KeyCode::Char('=')),
+                action: Action::ZoomIn,
+            },
+            KeyBinding {
+                context: Some(KeyContext::ImageViewer),
+                chord: KeyChord::plain(KeyCode::Char('-')),
+                action: Action::ZoomOut,
+            },
+            KeyBinding {
+                context: Some(KeyContext::ImageViewer),
+                chord: KeyChord::plain(KeyCode::Char('_')),
+                action: Action::ZoomOut,
+            },
+            KeyBinding {
+                context: Some(KeyContext::ImageViewer),
+                chord: KeyChord::plain(KeyCode::Char('z')),
+                action: Action::ZoomFit,
+            },
+            KeyBinding {
+                context: Some(KeyContext::ImageViewer),
+                chord: KeyChord::plain(KeyCode::Char('f')),
+                action: Action::ZoomFit,
+            },
+            KeyBinding {
+                context: Some(KeyContext::ImageViewer),
+                chord: KeyChord::plain(KeyCode::Char('0')),
+                action: Action::ZoomFit,
+            },
+            KeyBinding {
+                context: Some(KeyContext::ImageViewer),
+                chord: KeyChord::plain(KeyCode::Char('o')),
+                action: Action::OpenAttachment,
+            },
+            KeyBinding {
+                context: Some(KeyContext::ImageViewer),
+                chord: KeyChord::plain(KeyCode::Char('s')),
+                action: Action::SaveAttachment,
+            },
+            KeyBinding {
+                context: Some(KeyContext::ImageViewer),
                 chord: KeyChord::plain(KeyCode::Char('?')),
                 action: Action::ToggleHelp,
             },
@@ -701,6 +810,9 @@ impl Keymap {
                     (Some(d), Some(u)) => format!("{d}/{u}"),
                     _ => "j/k".to_string(),
                 };
+                let images = self
+                    .key_for(context, Action::OpenImageViewer)
+                    .unwrap_or_else(|| "i".to_string());
                 let open = self
                     .key_for(context, Action::OpenBrowser)
                     .unwrap_or_else(|| "o".to_string());
@@ -728,12 +840,12 @@ impl Keymap {
                         label: "scroll",
                     },
                     KeyHint {
-                        keys: "Enter".to_string(),
-                        label: "open link",
+                        keys: images,
+                        label: "images",
                     },
                     KeyHint {
                         keys: open,
-                        label: "browser",
+                        label: "open",
                     },
                     KeyHint {
                         keys: copy,
@@ -742,6 +854,61 @@ impl Keymap {
                     KeyHint {
                         keys: refresh,
                         label: "refresh",
+                    },
+                    KeyHint {
+                        keys: back,
+                        label: "back",
+                    },
+                ]
+            }
+            KeyContext::ImageViewer => {
+                let nav = match (
+                    self.key_for(context, Action::PrevImage),
+                    self.key_for(context, Action::NextImage),
+                ) {
+                    (Some(p), Some(n)) => format!("{p}/{n}"),
+                    _ => "h/l".to_string(),
+                };
+                let zoom = match (
+                    self.key_for(context, Action::ZoomIn),
+                    self.key_for(context, Action::ZoomOut),
+                ) {
+                    (Some(zi), Some(zo)) => format!("{zi}/{zo}"),
+                    _ => "+/-".to_string(),
+                };
+                let fit = self
+                    .key_for(context, Action::ZoomFit)
+                    .unwrap_or_else(|| "z".to_string());
+                let open = self
+                    .key_for(context, Action::OpenAttachment)
+                    .unwrap_or_else(|| "o".to_string());
+                let save = self
+                    .key_for(context, Action::SaveAttachment)
+                    .unwrap_or_else(|| "s".to_string());
+                let back = self
+                    .key_for(context, Action::Back)
+                    .unwrap_or_else(|| "Esc".to_string());
+
+                vec![
+                    KeyHint {
+                        keys: nav,
+                        label: "prev/next",
+                    },
+                    KeyHint {
+                        keys: zoom,
+                        label: "zoom",
+                    },
+                    KeyHint {
+                        keys: fit,
+                        label: "fit",
+                    },
+                    KeyHint {
+                        keys: open,
+                        label: "open app",
+                    },
+                    KeyHint {
+                        keys: save,
+                        label: "save",
                     },
                     KeyHint {
                         keys: back,
@@ -772,6 +939,14 @@ fn parse_action_name(raw: &str) -> Option<Action> {
         "browser" | "open_browser" => Some(Action::OpenBrowser),
         "copy_key" => Some(Action::CopyKey),
         "copy_url" => Some(Action::CopyUrl),
+        "images" | "image_viewer" => Some(Action::OpenImageViewer),
+        "save_attachment" | "save" => Some(Action::SaveAttachment),
+        "open_attachment" => Some(Action::OpenAttachment),
+        "prev_image" => Some(Action::PrevImage),
+        "next_image" => Some(Action::NextImage),
+        "zoom_in" => Some(Action::ZoomIn),
+        "zoom_out" => Some(Action::ZoomOut),
+        "zoom_fit" => Some(Action::ZoomFit),
         "palette" => Some(Action::OpenPalette),
         "help" => Some(Action::ToggleHelp),
         _ => None,

@@ -11,11 +11,11 @@ use crate::app::{App, DetailState};
 use crate::doc::render::{flatten_blocks, render_doc};
 use crate::domain::{Comment, Issue, format_bytes, format_relative_time};
 use crate::ui::detail::clamp_scroll;
+use crate::ui::detail::inline_media::{
+    OVERVIEW_TWO_COL_MIN_WIDTH, build_scrollable_overview, render_scrollable_content,
+};
 use crate::ui::layout::truncate_to_width;
 use crate::ui::theme::Theme;
-
-/// Minimum width before Overview splits into Description (left) + Attachments/Links sidebar (right).
-const TWO_COL_MIN_WIDTH: u16 = 115;
 
 /// Renders the Overview tab matching `docs/design/mockup-B.txt` screen B2.
 pub fn render_overview(
@@ -25,7 +25,7 @@ pub fn render_overview(
     app: &App,
     theme: &Theme,
 ) {
-    if area.width >= TWO_COL_MIN_WIDTH {
+    if area.width >= OVERVIEW_TWO_COL_MIN_WIDTH {
         let cols = Layout::horizontal([Constraint::Percentage(65), Constraint::Percentage(35)])
             .split(area);
         render_description_pane(frame, cols[0], detail, app, theme);
@@ -117,49 +117,53 @@ fn render_description_pane(
     let inner_w = area.width.saturating_sub(4).max(10);
     let inner_h = area.height.saturating_sub(2) as usize;
 
-    let lines = match &detail.issue {
+    let mut content = match &detail.issue {
         Some(issue) => {
-            let mut body = build_overview_lines(
+            let mut scrollable = build_scrollable_overview(
                 issue,
                 detail.effective_comments(),
                 inner_w,
                 app.now_unix_secs,
+                &app.media,
                 theme,
                 3,
             );
             if detail.loading && !detail.full_loaded {
-                body.push(Line::raw(""));
-                body.push(Line::from(Span::styled(
+                scrollable.lines.push(Line::raw(""));
+                scrollable.lines.push(Line::from(Span::styled(
                     "Loading full issue description…",
                     theme.info,
                 )));
             }
-            body
+            scrollable
         }
         None => {
+            let mut fallback = crate::ui::detail::inline_media::ScrollableContent::default();
             if let Some(err) = &detail.error {
-                vec![Line::from(Span::styled(
+                fallback.lines.push(Line::from(Span::styled(
                     format!("Failed to load issue {}: {err}", detail.key),
                     theme.error,
-                ))]
+                )));
             } else {
-                vec![Line::from(Span::styled(
+                fallback.lines.push(Line::from(Span::styled(
                     format!("Loading {} from Jira…", detail.key),
                     theme.info,
-                ))]
+                )));
             }
+            fallback
         }
     };
 
-    let scroll = clamp_scroll(detail.overview_scroll, lines.len(), inner_h);
-    let scroll_hint = if lines.len() > inner_h && inner_h > 0 {
+    let total_lines = content.lines.len();
+    let scroll = clamp_scroll(detail.overview_scroll, total_lines, inner_h);
+    let scroll_hint = if total_lines > inner_h && inner_h > 0 {
         format!(
-            " j/k scroll ({}/{}) · o browser · y/Y copy ",
+            " j/k scroll ({}/{}) · i images ",
             scroll + 1,
-            lines.len().saturating_sub(inner_h) + 1
+            total_lines.saturating_sub(inner_h) + 1
         )
     } else {
-        " j/k scroll · o browser · y/Y copy ".to_string()
+        " j/k scroll · i images ".to_string()
     };
 
     let block = Block::default()
@@ -185,12 +189,13 @@ fn render_description_pane(
         height: inner.height,
     };
 
-    let visible: Vec<Line<'static>> = lines
-        .into_iter()
-        .skip(scroll)
-        .take(padded.height as usize)
-        .collect();
-    frame.render_widget(Paragraph::new(visible), padded);
+    // Ensure non-empty render even when description is tiny.
+    if content.lines.is_empty() {
+        content
+            .lines
+            .push(Line::from(Span::styled("(No content)", theme.muted)));
+    }
+    render_scrollable_content(frame, padded, &content, scroll, &app.media);
 }
 
 fn render_sidebar(
@@ -258,9 +263,13 @@ fn render_attachments_summary(
             ]));
 
             let kind = if att.is_image() {
-                "IMG"
+                if let Some((w, h)) = app.media.image_dimensions(&att.id) {
+                    format!("{w}x{h}")
+                } else {
+                    "IMG".to_string()
+                }
             } else {
-                &att.mime_type
+                att.mime_type.clone()
             };
             let size = format_bytes(att.size_bytes);
             let author = att
@@ -271,6 +280,13 @@ fn render_attachments_summary(
             let age = format_relative_time(att.created.as_deref(), app.now_unix_secs);
             let sub = truncate_to_width(&format!("     {kind} · {size} · {author} ({age})"), width);
             lines.push(Line::from(Span::styled(sub, theme.muted)));
+        }
+        if attachments.iter().any(crate::domain::Attachment::is_image) {
+            lines.push(Line::raw(""));
+            lines.push(Line::from(Span::styled(
+                truncate_to_width(" Press i to open full-screen Image Viewer", width),
+                theme.muted,
+            )));
         }
     }
 
