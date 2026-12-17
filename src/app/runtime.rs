@@ -940,6 +940,13 @@ fn spawn_effects(
                         .map_err(|e| e.to_string());
                     let _ = tx.send(Msg::BoardsLoaded { seq, result });
                 }
+                Effect::FetchStatuses { seq, project_key } => {
+                    let result = backend
+                        .statuses(project_key.as_deref())
+                        .await
+                        .map_err(|e| e.to_string());
+                    let _ = tx.send(Msg::StatusesLoaded { seq, result });
+                }
                 Effect::FetchBoardConfig { seq, board_id } => {
                     let result = backend
                         .board_configuration(board_id)

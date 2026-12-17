@@ -65,7 +65,7 @@ crossterm EventStream ──Event──▶ update(&mut App, Msg) ──Vec<Effec
 
 The root screen is always `Screen::List`. Pushing onto the stack updates the top breadcrumb; `Esc` pops the topmost screen (or clears active fuzzy filter on `List`); `q` quits from `List` and pops on child screens.
 
-- **`Screen::List`**: Numbered saved JQL filter pills (`1`–`9`) with cached/live counts, built-in `m` (`:mine`) toggle for `"Mine · all statuses"` (every issue assigned to the current user regardless of status, restoring the prior saved filter or custom JQL on toggle-off), inline JQL bar (`J`) backed by the shared grapheme-aware `TextInput` (starting with cursor at end, horizontal scrolling, bracketed paste, and rejected-JQL draft recovery with a persistent inline error banner), local fuzzy filter (`/`, `nucleo-matcher`), lazy scroll-to-end pagination, status category badges, "changed since last seen" `●` indicators, and a responsive live Preview pane when terminal width ≥ `config.ui.preview_min_width` (default `160`).
+- **`Screen::List`**: Numbered saved JQL filter pills (`1`–`9`) with cached/live counts, built-in `m` (`:mine`) toggle for `"Mine · all statuses"` (every issue assigned to the current user regardless of status, restoring the prior saved filter or custom JQL on toggle-off), session-only server-side workflow status filtering (`s` / `:status`) combined cleanly with the active base query (`(<query without ORDER BY>) AND status in (...) <ORDER BY ...>`) with an active status chip bar beneath the JQL bar while keeping `J` bound to the base query and preserving unfiltered saved-filter / Mine pill counts, inline JQL bar (`J`) backed by the shared grapheme-aware `TextInput` (starting with cursor at end, horizontal scrolling, bracketed paste, and rejected-JQL draft recovery with a persistent inline error banner), local fuzzy filter (`/`, `nucleo-matcher`), lazy scroll-to-end pagination, status category badges, "changed since last seen" `●` indicators, and a responsive live Preview pane when terminal width ≥ `config.ui.preview_min_width` (default `160`).
 - **`Screen::Detail(Box<DetailState>)`**: Stacked issue detail view with four tabs:
   1. `Overview` — metadata header card (with status-change / new-comment badges), scrollable rich-text description + recent comments, plus Attachments and Subtasks/Links sidebars when wide (≥ 115 cols).
   2. `Comments` — paginated comments timeline with `NEW` unread badges, lazy inline images, and own-comment edit/delete (`e`/`d`).
@@ -85,6 +85,7 @@ Overlays render above the topmost screen and capture input until dismissed or su
 - `Overlay::UploadAttachment(Box<UploadAttachmentOverlay>)` — local file path modal (`u` / `:upload`) with `~` expansion, drag-and-drop quote unwrapping, and shell-style `Tab` path completion.
 - `Overlay::BoardPicker(Box<BoardPickerOverlay>)` — fuzzy picker over `/rest/agile/1.0/board` (`b` on Board or `:board pick`).
 - `Overlay::LinkPicker(Box<LinkPickerOverlay>)` — fuzzy hyperlink picker (`f` on Detail / `:link`) listing deduplicated URLs from description and loaded comments in reading order (`Enter` opens allowed `http`/`https`/`mailto` URLs, `Ctrl+Y` copies URL, selection stays anchored if comments finish loading while open).
+- `Overlay::StatusPicker(Box<StatusPickerOverlay>)` — multi-select workflow status filter picker (`s` on List / `:status`) fetched from `/rest/api/{3|2}/project/{key}/statuses` (when `default_project` is set) or `/rest/api/{3|2}/status`, deduplicated by name and cached for the session, grouped/coloured by `StatusCategory`, with fuzzy typing, `Space` toggle, `Ctrl+X` clear all, `Enter` apply, `Esc` cancel, `Ctrl+R`/`r` retry, and automatic fallback to statuses present in loaded issues when Jira is unreachable or offline.
 - `Overlay::Palette(Box<PaletteOverlay>)` — fuzzy command palette (`:` / `Ctrl+P`).
 - `Overlay::Help(HelpOverlay)` — scrollable shortcut reference generated live from `Keymap` (`?`), including any startup config validation warnings.
 - `Overlay::Confirm(ConfirmOverlay)` — reusable confirmation prompt (`y`/`Enter` confirm, `n`/`Esc` cancel), used for comment deletion and dirty-draft discard.
@@ -93,7 +94,7 @@ Overlays render above the topmost screen and capture input until dismissed or su
 
 ## 4. Keymap & Command Palette
 
-- **Keymap (`src/app/keymap.rs`)**: Single `(Option<KeyContext>, KeyChord) -> Action` binding table with 22 `KeyContext` variants (screens + modal states).
+- **Keymap (`src/app/keymap.rs`)**: Single `(Option<KeyContext>, KeyChord) -> Action` binding table with 23 `KeyContext` variants (screens + modal states).
   - User overrides under `[keys]` in `config.toml` may be unscoped (`"ctrl+k" = "palette"`) or scope-prefixed (`global.`, `list.`, `detail.`, `board.`, `image_viewer.`), and accept `cmd+`, `command+`, and `super+` modifiers (displayed as `Cmd+` on macOS and `Super+` elsewhere; `meta+` remains an alias of `Alt+`).
   - `normalize_key_event` maps `Cmd+P` (`KeyModifiers::SUPER` + `p`) to `Ctrl+P` in one place (`handle_key`, after checking explicit `[keys]` overrides for `SUPER` bindings) so `Cmd+P` works identically across screens, composer preview, and pickers. `has_non_text_modifier` guards all text inputs (including `ratatui-textarea`) so unbound `Cmd+<letter>` chords are ignored and never insert characters. `KeyChord::from_event` strips `SHIFT` from `BackTab` and printable chars so disambiguated keys (`Shift+Tab`, `?`, `:`, `G`, `J`, `+`) match identically.
   - User overrides are inserted ahead of defaults so footer hints (`Keymap::hints_for_with_cmd`) and `?` help sections (`Keymap::help_sections_with_cmd`) reflect active user bindings automatically; `App::show_cmd_p_hint` controls `Cmd+P` vs `Ctrl+P` hint labels as explicit state (set at runtime on macOS only when keyboard enhancement is active, defaulting to `false` for platform-deterministic tests and snapshots).
@@ -105,7 +106,7 @@ Overlays render above the topmost screen and capture input until dismissed or su
 - **Command Palette (`src/app/palette.rs`, `src/ui/palette.rs`)**:
   - Accessible from all screens via `:` or `Ctrl+P`.
   - Fuzzy-searches both context-aware commands (`MATCHING ACTIONS`) and up to 20 recently viewed/loaded issues (`RECENT ISSUES`) via `nucleo-matcher`, with `Tab` prefix autocomplete.
-  - Parses explicit commands (leading `:` optional): `open <KEY>` (or bare `PROJ-123`), `move <status>` / `transition`, `edit [field]`, `assign [me|none|<user>]`, `priority [value]`, `label [tag]`, `new [type|template]`, `subtask [template]`, `comment`, `upload [path]`, `jql [query]`, `filter <name|number>`, `mine`, `browser`, `link`, `copy key`, `copy url`, `image`, `board [id|pick|query]` / `boards`, `theme dark|light|toggle`, `refresh`, `help`, `quit`.
+  - Parses explicit commands (leading `:` optional): `open <KEY>` (or bare `PROJ-123`), `move <status>` / `transition`, `edit [field]`, `assign [me|none|<user>]`, `priority [value]`, `label [tag]`, `new [type|template]`, `subtask [template]`, `comment`, `upload [path]`, `jql [query]`, `filter <name|number>`, `mine`, `status [<name>|clear]`, `browser`, `link`, `copy key`, `copy url`, `image`, `board [id|pick|query]` / `boards`, `theme dark|light|toggle`, `refresh`, `help`, `quit`.
 
 ---
 
@@ -117,7 +118,7 @@ src/
 ├─ lib.rs                        # Crate root re-exporting all top-level modules for library/integration tests
 ├─ config.rs                     # TOML config schema, profiles, SecretString, token lookup, XDG paths, first-run wizard
 ├─ domain/
-│  ├─ mod.rs                     # Backend-neutral Jira entities (Issue, User, Comment, Attachment, Transition, Board, Sprint, PageCursor)
+│  ├─ mod.rs                     # Backend-neutral Jira entities (Issue, User, Comment, Attachment, Transition, WorkflowStatus, Board, Sprint, PageCursor)
 │  └─ doc.rs                     # Rich-text AST (Doc, BlockNode, Inline, TextMarks, PanelKind, TableRow/Cell)
 ├─ backend/
 │  ├─ mod.rs                     # JiraBackend trait, serverInfo detect(), tolerant DTOs, BackendError (thiserror)
@@ -157,6 +158,7 @@ src/
 │  ├─ overlay.rs                 # Overlay enum and picker/step state models (Transition, EditField, CreateIssue, BoardPicker, Help, Confirm)
 │  ├─ composer.rs                # ComposerOverlay state (ratatui-textarea, @ mention popup, preview toggle, dirty check, $EDITOR cmd)
 │  ├─ palette.rs                 # PaletteOverlay state, command parser, issue-key detector, and fuzzy action/recent matcher
+│  ├─ status_filter.rs           # StatusPickerOverlay state, quote-aware JQL status combination/escaping, and base-query restriction check
 │  └─ upload.rs                  # UploadAttachmentOverlay state and live filesystem Tab path completion
 └─ ui/
    ├─ mod.rs                     # Top-level pure ui::view() dispatcher (offline banner, active screen, overlay, footer)
@@ -169,6 +171,7 @@ src/
    ├─ board.rs                   # Kanban / Scrum board columns, cards, WIP badges, h-scroll, and board picker modal
    ├─ form.rs                    # Generic dynamic FormState + widgets for transitions, editmeta, and createmeta modals
    ├─ palette.rs                 # Command palette modal renderer (MATCHING ACTIONS + RECENT ISSUES)
+   ├─ status_picker.rs           # Multi-select workflow status filter modal renderer (`s` / `:status`)
    ├─ help.rs                    # Scrollable ? keyboard help overlay and config validation warnings renderer
    ├─ image_viewer.rs            # Full-screen attachment Image Viewer screen with gallery strip and zoom indicator
    ├─ upload.rs                  # Local file upload modal renderer with completion candidates
@@ -207,6 +210,7 @@ Both backends implement `#[async_trait] pub trait JiraBackend: Send + Sync` (`sr
 | Mentions | ADF `mention` node `{ id: accountId, text: "@Name" }` | Wiki `[~username]` token |
 | Assignable users | `GET /rest/api/3/user/assignable/search?issueKey=\|project=&query=` | `GET /rest/api/2/user/assignable/search?issueKey=\|project=&username=` |
 | Transitions | `GET/POST /rest/api/3/issue/{key}/transitions?expand=transitions.fields` | `GET/POST /rest/api/2/issue/{key}/transitions?expand=transitions.fields` |
+| Workflow statuses | `GET /rest/api/3/project/{key}/statuses` or `GET /rest/api/3/status` | `GET /rest/api/2/project/{key}/statuses` or `GET /rest/api/2/status` |
 | Edit metadata & update | `GET /rest/api/3/issue/{key}/editmeta`, `PUT /rest/api/3/issue/{key}` | `GET /rest/api/2/issue/{key}/editmeta`, `PUT /rest/api/2/issue/{key}` |
 | Create metadata & issue | `GET /rest/api/3/issue/createmeta/{proj}/issuetypes[/{id}]`, `POST /rest/api/3/issue` | `GET /rest/api/2/issue/createmeta/{proj}/issuetypes[/{id}]`, `POST /rest/api/2/issue` |
 | Attachments download | `GET <attachment.content_url>` following redirects | Same (`/secure/attachment/{id}/{name}`) |

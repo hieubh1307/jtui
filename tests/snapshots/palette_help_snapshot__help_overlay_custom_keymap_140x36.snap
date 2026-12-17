@@ -5,7 +5,7 @@ expression: "render_to_string(&help_app, 140, 36)"
   JIRA   ▸ PROJ ▸ Issues ▸ Current sprint                                                        :cmd  Ctrl+P palette  │  @alice  │  ? help
   1 My issues (6)    2 In progress (4)    ● 3 Current sprint (12)
   JQL: project = PROJ AND sprint in openSprints() ORDER BY updated DESC                                    Press 1-3 switch filter · J edit
-╭─────────────────────╭ Keyboard Shortcuts & Commands ──────────────────────────────────────── 1/119 · ? / Esc close ╮─────────────────────╮
+╭─────────────────────╭ Keyboard Shortcuts & Commands ──────────────────────────────────────── 1/121 · ? / Esc close ╮─────────────────────╮
 │ / Quick fuzzy filter│ ● Issue List (active)                                                                        │t sprint · Esc clear │
 ╰─────────────────────│ ────────────────────────────────────────────────                                             │─────────────────────╯
 ╭ Issues · Current spr│   n / r                     Reload active view from Jira                                     │er open · : commands ╮
@@ -22,6 +22,7 @@ expression: "render_to_string(&help_app, 140, 36)"
 │                     │   /                         Start local `/` quick fuzzy filter                               │                     │
 │                     │   J                         Edit JQL query bar                                               │                     │
 │                     │   m                         Toggle "Mine · all statuses" quick filter                        │                     │
+│                     │   s                         Filter issue list by workflow status                             │                     │
 │                     │   t                         Transition issue workflow status                                 │                     │
 │                     │   e                         Edit issue field (fuzzy field picker)                            │                     │
 │                     │   a                         Assign issue (`me` or user search)                               │                     │
@@ -29,7 +30,6 @@ expression: "render_to_string(&help_app, 140, 36)"
 │                     │   l                         Edit issue labels                                                │                     │
 │                     │   c                         Write new comment (inline or $EDITOR)                            │                     │
 │                     │   o                         Open issue in system web browser                                 │                     │
-│                     │   y                         Copy issue key to clipboard                                      │                     │
 │                     │ ──────────────────────────────────────────────────────────────────────────────────────────── │                     │
 │                     │ j/k scroll  ·  Ctrl+D/U page  ·  g/G top/bottom  ·  Esc/? close                              │                     │
 │                     ╰──────────────────────────────────────────────────────────────────────────────────────────────╯                     │

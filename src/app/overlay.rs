@@ -7,6 +7,7 @@ use crate::app::composer::ComposerOverlay;
 use crate::app::input::TextInput;
 use crate::app::keymap::KeyContext;
 use crate::app::palette::PaletteOverlay;
+use crate::app::status_filter::StatusPickerOverlay;
 use crate::app::upload::UploadAttachmentOverlay;
 use crate::config::IssueTemplate;
 use crate::doc::links::ExtractedLink;
@@ -81,6 +82,8 @@ pub enum Overlay {
     BoardPicker(Box<BoardPickerOverlay>),
     /// Rich-text hyperlink picker modal listing URLs from an issue's description and comments (`f` / `:link`).
     LinkPicker(Box<LinkPickerOverlay>),
+    /// Multi-select workflow status filter picker modal on the issue list (`s` / `:status`).
+    StatusPicker(Box<StatusPickerOverlay>),
 }
 
 /// Fuzzy-filterable transition list state.

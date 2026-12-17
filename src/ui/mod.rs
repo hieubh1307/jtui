@@ -11,6 +11,7 @@ pub mod link_picker;
 pub mod list;
 pub mod palette;
 pub mod preview;
+pub mod status_picker;
 pub mod theme;
 pub mod upload;
 
@@ -34,6 +35,7 @@ use crate::ui::layout::truncate_to_width;
 use crate::ui::link_picker::render_link_picker_overlay;
 use crate::ui::list::render_list;
 use crate::ui::palette::render_palette_overlay;
+use crate::ui::status_picker::render_status_picker_overlay;
 use crate::ui::theme::Theme;
 use crate::ui::upload::render_upload_overlay;
 
@@ -113,6 +115,16 @@ pub fn view(frame: &mut Frame<'_>, app: &App) {
                     Screen::Detail(d) if d.key == picker.issue_key && d.comments_loading
                 );
                 render_link_picker_overlay(frame, main_area, picker, comments_loading, &theme);
+            }
+            Overlay::StatusPicker(picker) => {
+                render_status_picker_overlay(
+                    frame,
+                    main_area,
+                    picker,
+                    app.deployment,
+                    app.spinner_frame(),
+                    &theme,
+                );
             }
             Overlay::Palette(palette) => {
                 render_palette_overlay(frame, main_area, palette, app.show_cmd_p_hint, &theme);

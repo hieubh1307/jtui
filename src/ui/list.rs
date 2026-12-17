@@ -7,7 +7,9 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Cell, Paragraph, Row, Table};
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{App, ListInputMode, Overlay};
+use crate::app::{
+    Action, App, KeyContext, ListInputMode, Overlay, base_query_restricts_status_or_resolution,
+};
 use crate::doc::links::escape_control_chars;
 use crate::domain::{Issue, format_relative_time};
 use crate::ui::detail::{format_priority, issue_type_glyph};
@@ -24,6 +26,7 @@ pub fn render_list(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) 
         return;
     }
 
+    let has_status_chip = app.list.has_status_filter();
     let has_inline_error = app.list.last_error.is_some()
         && (app.list.rejected_jql_draft.is_some()
             || (!app.offline.is_offline
@@ -33,6 +36,7 @@ pub fn render_list(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) 
         Constraint::Length(1),                           // Breadcrumb header
         Constraint::Length(1),                           // Saved filter pills
         Constraint::Length(1),                           // JQL bar
+        Constraint::Length(u16::from(has_status_chip)),  // Optional active status filter chip row
         Constraint::Length(u16::from(has_inline_error)), // Optional JQL/search error bar
         Constraint::Length(3),                           // Quick fuzzy filter box
         Constraint::Min(6), // Issues table (or table | preview when wide)
@@ -42,25 +46,28 @@ pub fn render_list(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) 
     render_header(frame, chunks[0], app, theme);
     render_filter_bar(frame, chunks[1], app, theme);
     render_jql_bar(frame, chunks[2], app, theme);
+    if has_status_chip {
+        render_status_filter_bar(frame, chunks[3], app, theme);
+    }
     if has_inline_error && let Some(err) = &app.list.last_error {
         render_jql_error_bar(
             frame,
-            chunks[3],
+            chunks[4],
             err,
             app.list.rejected_jql_draft.is_some(),
             app.list.input_mode == ListInputMode::JqlEdit,
             theme,
         );
     }
-    render_fuzzy_box(frame, chunks[4], app, theme);
+    render_fuzzy_box(frame, chunks[5], app, theme);
 
     if area.width >= app.config.ui.preview_min_width {
         let panes = Layout::horizontal([Constraint::Percentage(58), Constraint::Percentage(42)])
-            .split(chunks[5]);
+            .split(chunks[6]);
         render_issue_table(frame, panes[0], app, theme);
         render_preview(frame, panes[1], app, theme);
     } else {
-        render_issue_table(frame, chunks[5], app, theme);
+        render_issue_table(frame, chunks[6], app, theme);
     }
 }
 
@@ -262,6 +269,63 @@ fn render_jql_bar(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) {
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
+fn render_status_filter_bar(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) {
+    if area.height == 0 || area.width == 0 || !app.list.has_status_filter() {
+        return;
+    }
+
+    let total_width = usize::from(area.width);
+    let status_key = app
+        .keymap
+        .key_for_with_cmd(KeyContext::List, Action::FilterStatus, app.show_cmd_p_hint)
+        .unwrap_or_else(|| "s".to_string());
+    let hint = if total_width >= 76 {
+        format!("{status_key} edit · :status clear ")
+    } else {
+        ":status clear ".to_string()
+    };
+    let hint_width = UnicodeWidthStr::width(hint.as_str());
+
+    let prefix = "  Status: ";
+    let prefix_width = UnicodeWidthStr::width(prefix);
+    let max_chips_end = total_width.saturating_sub(hint_width + 2);
+
+    let mut spans = vec![Span::styled(prefix, theme.accent)];
+    let mut used = prefix_width;
+    let total_statuses = app.list.status_filter.len();
+
+    for (idx, name) in app.list.status_filter.iter().enumerate() {
+        let safe_name = escape_control_chars(name);
+        let chip_text = format!("[{safe_name}]");
+        let chip_w = UnicodeWidthStr::width(chip_text.as_str());
+        let sep_w = if idx > 0 { 1 } else { 0 };
+        let remaining = total_statuses.saturating_sub(idx);
+        let overflow_reserve = if remaining > 1 { 7 } else { 0 };
+
+        if used + sep_w + chip_w + overflow_reserve > max_chips_end && idx > 0 {
+            let more = format!(" (+{remaining})");
+            used += UnicodeWidthStr::width(more.as_str());
+            spans.push(Span::styled(more, theme.muted));
+            break;
+        }
+        if idx > 0 {
+            spans.push(Span::raw(" "));
+            used += 1;
+        }
+        let clipped = truncate_to_width(&chip_text, max_chips_end.saturating_sub(used));
+        used += UnicodeWidthStr::width(clipped.as_str());
+        let cat = app.resolve_status_category(name);
+        spans.push(Span::styled(clipped, theme.status_badge(cat)));
+    }
+
+    if used + hint_width < total_width {
+        spans.push(Span::raw(" ".repeat(total_width - used - hint_width)));
+        spans.push(Span::styled(hint, theme.muted));
+    }
+
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
 fn render_fuzzy_box(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) {
     let focused = app.list.input_mode == ListInputMode::FuzzyFilter;
     let border_style = if focused {
@@ -412,16 +476,57 @@ fn render_issue_table(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Them
 
     if app.list.filtered_indices.is_empty() {
         let empty_lines = if app.list.issues.is_empty() {
-            vec![
-                Line::from(Span::styled(
-                    "  No issues matched the active JQL query.",
-                    theme.muted,
-                )),
-                Line::from(Span::styled(
-                    "  Press J to edit JQL · 1-9 to switch filter · r to refresh",
-                    theme.muted,
-                )),
-            ]
+            if app.list.has_status_filter() {
+                let status_key = app
+                    .keymap
+                    .key_for_with_cmd(KeyContext::List, Action::FilterStatus, app.show_cmd_p_hint)
+                    .unwrap_or_else(|| "s".to_string());
+                let joined = app
+                    .list
+                    .status_filter
+                    .iter()
+                    .map(|s| escape_control_chars(s))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let headline = truncate_to_width(
+                    &format!("  No issues matched the active query with status: {joined}."),
+                    table_area.width as usize,
+                );
+                let hint = if base_query_restricts_status_or_resolution(&app.list.active_jql) {
+                    let mine_key = app
+                        .keymap
+                        .key_for_with_cmd(KeyContext::List, Action::ToggleMine, app.show_cmd_p_hint)
+                        .unwrap_or_else(|| "m".to_string());
+                    truncate_to_width(
+                        &format!(
+                            "  The base filter restricts status/resolution — press {mine_key} for all statuses, or {status_key} / :status clear."
+                        ),
+                        table_area.width as usize,
+                    )
+                } else {
+                    truncate_to_width(
+                        &format!(
+                            "  Press {status_key} or :status clear to change status filter · J to edit JQL · 1-9 to switch filter"
+                        ),
+                        table_area.width as usize,
+                    )
+                };
+                vec![
+                    Line::from(Span::styled(headline, theme.muted)),
+                    Line::from(Span::styled(hint, theme.info)),
+                ]
+            } else {
+                vec![
+                    Line::from(Span::styled(
+                        "  No issues matched the active JQL query.",
+                        theme.muted,
+                    )),
+                    Line::from(Span::styled(
+                        "  Press J to edit JQL · 1-9 to switch filter · r to refresh",
+                        theme.muted,
+                    )),
+                ]
+            }
         } else {
             vec![Line::from(Span::styled(
                 "  No issues match the quick fuzzy filter. Press Esc to clear.",

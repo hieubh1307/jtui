@@ -102,6 +102,7 @@ fn page_badge(app: &App) -> String {
             Overlay::UploadAttachment(u) => format!("[MODAL: UPLOAD · {}]", u.issue_key),
             Overlay::BoardPicker(_) => "[MODAL: SELECT BOARD]".to_string(),
             Overlay::LinkPicker(lp) => format!("[MODAL: LINKS · {}]", lp.issue_key),
+            Overlay::StatusPicker(_) => "[MODAL: STATUS FILTER]".to_string(),
             Overlay::Palette(_) => "[COMMAND PALETTE]".to_string(),
             Overlay::Help(_) => "[HELP]".to_string(),
         };

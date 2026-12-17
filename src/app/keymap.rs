@@ -26,6 +26,8 @@ pub enum KeyContext {
     BoardPicker,
     /// Picking a hyperlink from an issue's description or comments (`f` on Detail / `:link`).
     LinkPicker,
+    /// Multi-select workflow status filter picker on the issue list (`s` / `:status`).
+    StatusPicker,
     /// Picking a workflow transition inside the transition modal overlay.
     TransitionPicker,
     /// Editing required/optional fields inside the transition form overlay.
@@ -120,6 +122,8 @@ pub enum Action {
     SelectFilter(usize),
     /// Toggle the built-in "Mine · all statuses" quick filter on the issue list (`m`).
     ToggleMine,
+    /// Open the multi-select workflow status filter picker on the issue list (`s`).
+    FilterStatus,
     /// Switch to the 0-based tab on the issue detail screen.
     SelectDetailTab(usize),
     /// Cycle to the next tab on the issue detail screen.
@@ -546,6 +550,11 @@ impl Default for Keymap {
                 context: Some(KeyContext::List),
                 chord: KeyChord::plain(KeyCode::Char('m')),
                 action: Action::ToggleMine,
+            },
+            KeyBinding {
+                context: Some(KeyContext::List),
+                chord: KeyChord::plain(KeyCode::Char('s')),
+                action: Action::FilterStatus,
             },
             KeyBinding {
                 context: Some(KeyContext::List),
@@ -1314,6 +1323,7 @@ impl Keymap {
                         | KeyContext::UploadAttachment
                         | KeyContext::BoardPicker
                         | KeyContext::LinkPicker
+                        | KeyContext::StatusPicker
                         | KeyContext::Confirm
                         | KeyContext::Palette
                 ),
@@ -1329,7 +1339,8 @@ impl Keymap {
                     },
                     HelpRow {
                         keys: "Space".to_string(),
-                        description: "Toggle option in transition form".to_string(),
+                        description: "Toggle option in transition form or status filter"
+                            .to_string(),
                     },
                     HelpRow {
                         keys: "@".to_string(),
@@ -1417,6 +1428,11 @@ impl Keymap {
                     HelpRow {
                         keys: "mine".to_string(),
                         description: "Toggle \"Mine · all statuses\" quick filter (every status)"
+                            .to_string(),
+                    },
+                    HelpRow {
+                        keys: "status [<name>|clear]".to_string(),
+                        description: "Filter issue list by status (picker, fuzzy match, or clear)"
                             .to_string(),
                     },
                     HelpRow {
@@ -1620,6 +1636,9 @@ impl Keymap {
                 let mine = self
                     .key_for_with_cmd(context, Action::ToggleMine, show_cmd_p)
                     .unwrap_or_else(|| "m".to_string());
+                let status = self
+                    .key_for_with_cmd(context, Action::FilterStatus, show_cmd_p)
+                    .unwrap_or_else(|| "s".to_string());
                 let fuzzy = self
                     .key_for_with_cmd(context, Action::StartFuzzyFilter, show_cmd_p)
                     .unwrap_or_else(|| "/".to_string());
@@ -1691,6 +1710,10 @@ impl Keymap {
                     KeyHint {
                         keys: quit,
                         label: "quit",
+                    },
+                    KeyHint {
+                        keys: status,
+                        label: "status",
                     },
                 ]);
                 hints
@@ -2043,6 +2066,32 @@ impl Keymap {
                     label: "close",
                 },
             ],
+            KeyContext::StatusPicker => vec![
+                KeyHint {
+                    keys: "Type".to_string(),
+                    label: "fuzzy",
+                },
+                KeyHint {
+                    keys: "↑/↓".to_string(),
+                    label: "move",
+                },
+                KeyHint {
+                    keys: "Space".to_string(),
+                    label: "toggle",
+                },
+                KeyHint {
+                    keys: "Enter".to_string(),
+                    label: "apply",
+                },
+                KeyHint {
+                    keys: "Ctrl+X".to_string(),
+                    label: "clear all",
+                },
+                KeyHint {
+                    keys: "Esc".to_string(),
+                    label: "cancel",
+                },
+            ],
             KeyContext::TransitionPicker => vec![
                 KeyHint {
                     keys: "Type".to_string(),
@@ -2366,7 +2415,10 @@ fn default_scopes_for_action(action: Action) -> Vec<Option<KeyContext>> {
         Action::PageDown | Action::PageUp | Action::EditLabels | Action::OpenBoard => {
             vec![Some(KeyContext::List), Some(KeyContext::Detail)]
         }
-        Action::SelectFilter(_) | Action::ToggleMine | Action::StartJqlEdit => {
+        Action::SelectFilter(_)
+        | Action::ToggleMine
+        | Action::FilterStatus
+        | Action::StartJqlEdit => {
             vec![Some(KeyContext::List)]
         }
         Action::StartFuzzyFilter => vec![Some(KeyContext::List), Some(KeyContext::Board)],
@@ -2416,6 +2468,7 @@ fn action_description(action: Action, context: Option<KeyContext>) -> &'static s
         (Action::OpenSelected, _) => "Open selected issue detail",
         (Action::SelectFilter(_), _) => "Switch saved JQL filter",
         (Action::ToggleMine, _) => "Toggle \"Mine · all statuses\" quick filter",
+        (Action::FilterStatus, _) => "Filter issue list by workflow status",
         (Action::SelectDetailTab(_), _) => "Switch detail tab",
         (Action::NextTab, _) => "Next detail tab",
         (Action::PrevTab, _) => "Previous detail tab",
@@ -2479,6 +2532,9 @@ fn parse_action_name(raw: &str) -> Option<Action> {
         "prev_tab" => Some(Action::PrevTab),
         "fuzzy" | "filter" => Some(Action::StartFuzzyFilter),
         "toggle_mine" | "toggle-mine" | "mine" => Some(Action::ToggleMine),
+        "filter_status" | "filter-status" | "status_filter" | "status-filter" | "status" => {
+            Some(Action::FilterStatus)
+        }
         "jql" => Some(Action::StartJqlEdit),
         "refresh" => Some(Action::Refresh),
         "browser" | "open_browser" => Some(Action::OpenBrowser),

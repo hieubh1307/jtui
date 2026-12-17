@@ -29,4 +29,4 @@ expression: rendered
 │                                                                                              ││ │ css                                                             │
 │  Row 1 of 2  │  Epic: PROJ-980 · UX Polish Q4  │  Components: frontend, ui-table  │  Press E…││ │ .cell-title { min-width: 0; overflow: hidden; text-overflow: el │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────╯╰───────────────────────────────────────────────────────────────────╯
- j/k navigate  Enter open detail  1-2 filters  m mine  / fuzzy  t transition  c comment  J JQL  r refresh  : palette  q quit                       [PAGE: LIST]  1/2
+ j/k navigate  Enter open detail  1-2 filters  m mine  / fuzzy  t transition  c comment  J JQL  r refresh  : palette  q quit  s status             [PAGE: LIST]  1/2

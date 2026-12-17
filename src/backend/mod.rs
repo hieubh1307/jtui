@@ -24,7 +24,8 @@ use crate::doc::{adf, compose, wiki};
 use crate::domain::{
     AllowedValue, Attachment, BoardConfig, BoardPage, Comment, CommentPage, ComposedBody,
     DeploymentType, Doc, FieldMeta, Issue, IssueLink, IssueStub, IssueTypeMeta, PageCursor,
-    SearchPage, ServerInfo, Sprint, StatusCategory, Transition, User,
+    SearchPage, ServerInfo, Sprint, StatusCategory, Transition, User, WorkflowStatus,
+    deduplicate_and_sort_statuses,
 };
 
 /// Default Jira fields requested when loading the issue list screen.
@@ -224,6 +225,14 @@ pub trait JiraBackend: Send + Sync {
     /// Lists available workflow transitions for an issue (implemented in M4).
     async fn transitions(&self, _key: &str) -> Result<Vec<Transition>, BackendError> {
         Err(BackendError::NotYet("transitions"))
+    }
+
+    /// Lists deduplicated workflow statuses for `project_key` (`/project/{key}/statuses`) or globally (`/status`).
+    async fn statuses(
+        &self,
+        _project_key: Option<&str>,
+    ) -> Result<Vec<WorkflowStatus>, BackendError> {
+        Err(BackendError::NotYet("statuses"))
     }
 
     /// Executes a workflow transition with optional fields and comment (implemented in M4).
@@ -499,6 +508,48 @@ impl RawStatus {
             _ => None,
         }
     }
+
+    pub(crate) fn into_workflow_status(self) -> Option<WorkflowStatus> {
+        let name = self.name.trim().to_string();
+        if name.is_empty() {
+            return None;
+        }
+        let id = self.status_id();
+        let cat_key = self.status_category.as_ref().map(|c| c.key.as_str());
+        let category = StatusCategory::from_jira(cat_key, &name);
+        Some(WorkflowStatus { id, name, category })
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct RawProjectStatusesGroup {
+    statuses: Vec<RawStatus>,
+}
+
+/// Fetches deduplicated workflow statuses from `{api_prefix}/project/{key}/statuses` when `project_key`
+/// is non-empty, or from `{api_prefix}/status` otherwise.
+pub(crate) async fn fetch_statuses(
+    http: &HttpClient,
+    api_prefix: &str,
+    project_key: Option<&str>,
+) -> Result<Vec<WorkflowStatus>, BackendError> {
+    let clean_project = project_key.map(str::trim).filter(|p| !p.is_empty());
+    let raw_statuses: Vec<RawStatus> = if let Some(project) = clean_project {
+        let path = format!("{api_prefix}/project/{project}/statuses");
+        let groups: Vec<RawProjectStatusesGroup> =
+            http.send_json(Method::GET, &path, &[], None).await?;
+        groups.into_iter().flat_map(|g| g.statuses).collect()
+    } else {
+        let path = format!("{api_prefix}/status");
+        http.send_json(Method::GET, &path, &[], None).await?
+    };
+
+    Ok(deduplicate_and_sort_statuses(
+        raw_statuses
+            .into_iter()
+            .filter_map(RawStatus::into_workflow_status),
+    ))
 }
 
 #[derive(Debug, Default, Deserialize)]

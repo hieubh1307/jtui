@@ -1,0 +1,27 @@
+[
+  {
+    "id": "10000",
+    "name": "Backlog",
+    "statusCategory": { "key": "new", "name": "To Do" }
+  },
+  {
+    "id": "3",
+    "name": "In Progress",
+    "statusCategory": { "key": "indeterminate", "name": "In Progress" }
+  },
+  {
+    "id": "300",
+    "name": "In Progress",
+    "statusCategory": { "key": "indeterminate", "name": "In Progress" }
+  },
+  {
+    "id": "10005",
+    "name": "Code Review",
+    "statusCategory": { "key": "indeterminate", "name": "In Progress" }
+  },
+  {
+    "id": "10002",
+    "name": "Done",
+    "statusCategory": { "key": "done", "name": "Done" }
+  }
+]

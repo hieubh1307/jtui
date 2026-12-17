@@ -154,6 +154,87 @@ impl StatusCategory {
             }
         }
     }
+
+    /// Returns a deterministic workflow ordering rank (`ToDo` -> `InProgress` -> `Review` -> `Done` -> `Unknown`).
+    #[must_use]
+    pub const fn sort_rank(self) -> u8 {
+        match self {
+            Self::ToDo => 0,
+            Self::InProgress => 1,
+            Self::Review => 2,
+            Self::Done => 3,
+            Self::Unknown => 4,
+        }
+    }
+
+    /// Returns a human-readable category label for grouping and badges.
+    #[must_use]
+    pub const fn group_label(self) -> &'static str {
+        match self {
+            Self::ToDo => "To Do",
+            Self::InProgress => "In Progress",
+            Self::Review => "Review",
+            Self::Done => "Done",
+            Self::Unknown => "Other",
+        }
+    }
+}
+
+/// Workflow status option returned by Jira (`/status` or `/project/{key}/statuses`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WorkflowStatus {
+    /// Optional Jira status ID (stringified).
+    pub id: Option<String>,
+    /// Status display name (e.g. `"In Progress"`, `"Ready for staging"`).
+    pub name: String,
+    /// Semantic workflow category used for grouping and badge colour.
+    pub category: StatusCategory,
+}
+
+/// Deduplicates workflow statuses by name (case-insensitively) and orders them by category then name.
+#[must_use]
+pub fn deduplicate_and_sort_statuses(
+    statuses: impl IntoIterator<Item = WorkflowStatus>,
+) -> Vec<WorkflowStatus> {
+    let mut deduped: Vec<WorkflowStatus> = Vec::new();
+    let mut by_lower: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+
+    for mut status in statuses {
+        let trimmed = status.name.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        status.name = trimmed.to_string();
+        let lower = status.name.to_ascii_lowercase();
+        if let Some(&idx) = by_lower.get(&lower) {
+            if deduped[idx].id.is_none() && status.id.is_some() {
+                deduped[idx].id = status.id;
+            }
+            if deduped[idx].category == StatusCategory::Unknown
+                && status.category != StatusCategory::Unknown
+            {
+                deduped[idx].category = status.category;
+            }
+        } else {
+            let idx = deduped.len();
+            by_lower.insert(lower, idx);
+            deduped.push(status);
+        }
+    }
+
+    deduped.sort_by(|a, b| {
+        a.category
+            .sort_rank()
+            .cmp(&b.category.sort_rank())
+            .then_with(|| {
+                a.name
+                    .to_ascii_lowercase()
+                    .cmp(&b.name.to_ascii_lowercase())
+            })
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    deduped
 }
 
 /// Compact reference to a related or subtask issue.

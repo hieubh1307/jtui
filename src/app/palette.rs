@@ -35,6 +35,17 @@ impl ThemeChoice {
     }
 }
 
+/// Subcommand parsed from `:status [<name>|clear]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StatusFilterCmd {
+    /// Open the interactive multi-select workflow status picker (`:status`).
+    OpenPicker,
+    /// Apply a single workflow status by fuzzy name match (`:status <name>`).
+    ApplyOne(String),
+    /// Clear the active workflow status filter (`:status clear`).
+    Clear,
+}
+
 /// Parsed command executed by the command palette.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PaletteCommand {
@@ -62,6 +73,8 @@ pub enum PaletteCommand {
     Filter(Option<String>),
     /// Toggle the built-in "Mine · all statuses" quick filter (`mine`).
     ToggleMine,
+    /// Filter the issue list by workflow status (`status`, `status <name>`, or `status clear`).
+    StatusFilter(StatusFilterCmd),
     /// Open the active issue in the system web browser (`browser`).
     OpenBrowser,
     /// Open the rich-text link picker for URLs in the active issue (`link`).
@@ -377,6 +390,26 @@ impl PaletteOverlay {
                 search_aliases: "assigned me all statuses done resolved toggle_mine".to_string(),
                 autocomplete: "mine".to_string(),
                 direct_command: Some(PaletteCommand::ToggleMine),
+            },
+            PaletteEntry {
+                kind: PaletteEntryKind::Action,
+                label: ":status".to_string(),
+                description: if app.list.has_status_filter() {
+                    format!(
+                        "Filter list by status (active: {}) · :status clear",
+                        app.list.status_filter.join(", ")
+                    )
+                } else {
+                    "Filter issue list by workflow status (:status [<name>|clear])".to_string()
+                },
+                shortcut: app
+                    .keymap
+                    .key_for(KeyContext::List, Action::FilterStatus)
+                    .unwrap_or_else(|| "s".to_string()),
+                status_category: None,
+                search_aliases: "filter_status statuses workflow clear".to_string(),
+                autocomplete: "status ".to_string(),
+                direct_command: Some(PaletteCommand::StatusFilter(StatusFilterCmd::OpenPicker)),
             },
             PaletteEntry {
                 kind: PaletteEntryKind::Action,
@@ -737,6 +770,17 @@ pub fn parse_palette_command(raw: &str) -> Result<Option<PaletteCommand>, String
         "jql" => Ok(Some(PaletteCommand::Jql(non_empty_rest))),
         "filter" | "f" => Ok(Some(PaletteCommand::Filter(non_empty_rest))),
         "mine" | "toggle_mine" | "toggle-mine" => Ok(Some(PaletteCommand::ToggleMine)),
+        "status" | "statuses" | "filter_status" | "filter-status" => match non_empty_rest {
+            None => Ok(Some(PaletteCommand::StatusFilter(
+                StatusFilterCmd::OpenPicker,
+            ))),
+            Some(arg) if arg.eq_ignore_ascii_case("clear") => {
+                Ok(Some(PaletteCommand::StatusFilter(StatusFilterCmd::Clear)))
+            }
+            Some(name) => Ok(Some(PaletteCommand::StatusFilter(
+                StatusFilterCmd::ApplyOne(name),
+            ))),
+        },
         "browser" | "open-browser" | "open_browser" | "web" => {
             Ok(Some(PaletteCommand::OpenBrowser))
         }

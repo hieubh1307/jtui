@@ -1,0 +1,46 @@
+[
+  {
+    "id": "1",
+    "name": "Bug",
+    "subtask": false,
+    "statuses": [
+      {
+        "id": "1",
+        "name": "Open",
+        "statusCategory": { "key": "new", "name": "New" }
+      },
+      {
+        "id": "3",
+        "name": "In Progress",
+        "statusCategory": { "key": "indeterminate", "name": "In Progress" }
+      },
+      {
+        "id": "5",
+        "name": "Resolved",
+        "statusCategory": { "key": "done", "name": "Complete" }
+      }
+    ]
+  },
+  {
+    "id": "3",
+    "name": "Task",
+    "subtask": false,
+    "statuses": [
+      {
+        "id": "1",
+        "name": "Open",
+        "statusCategory": { "key": "new", "name": "New" }
+      },
+      {
+        "id": "10010",
+        "name": "QA Verification",
+        "statusCategory": { "key": "indeterminate", "name": "In Progress" }
+      },
+      {
+        "id": "6",
+        "name": "Closed",
+        "statusCategory": { "key": "done", "name": "Complete" }
+      }
+    ]
+  }
+]

@@ -10,6 +10,7 @@ pub mod media_state;
 pub mod overlay;
 pub mod palette;
 pub mod runtime;
+pub mod status_filter;
 pub mod terminal;
 pub mod upload;
 
@@ -50,7 +51,14 @@ pub use crate::app::overlay::{
 };
 pub use crate::app::palette::{
     MAX_RECENT_ISSUES, PaletteCommand, PaletteEntry, PaletteEntryKind, PaletteOverlay,
-    PaletteSubmit, RecentIssue, ThemeChoice, is_likely_issue_key, parse_palette_command,
+    PaletteSubmit, RecentIssue, StatusFilterCmd, ThemeChoice, is_likely_issue_key,
+    parse_palette_command,
+};
+pub use crate::app::status_filter::{
+    StatusPickerOverlay, StatusPickerState, StatusPickerStep,
+    base_query_restricts_status_or_resolution, collect_statuses_from_issues,
+    combine_jql_with_statuses, escape_jql_string, match_statuses, merge_active_status_names,
+    resolve_status_fuzzy_match, split_jql_order_by,
 };
 pub use crate::app::upload::{
     PathCandidate, UploadAttachmentOverlay, UploadKeyOutcome, UploadSource, resolve_local_path,
@@ -68,7 +76,7 @@ use crate::doc::lossless::SavePlan;
 use crate::domain::{
     Attachment, Board, BoardConfig, BoardPage, Comment, CommentPage, ComposedBody, DeploymentType,
     FieldMeta, Issue, IssueStub, IssueTypeMeta, PageCursor, SearchPage, Sprint, StatusCategory,
-    Transition, User, format_bytes,
+    Transition, User, WorkflowStatus, format_bytes,
 };
 use crate::media::{
     AttachmentIndex, ClipboardPayload, DecodedImage, PickerInit, format_pasted_image_markdown,
@@ -187,8 +195,10 @@ pub struct ListState {
     pub mine_filter_count: Option<usize>,
     /// Saved filter or custom JQL restored when toggling "Mine · all statuses" back off.
     pub previous_before_mine: Option<PreviousFilterState>,
-    /// Currently executed JQL query string.
+    /// Currently executed base JQL query string (without the session status filter applied).
     pub active_jql: String,
+    /// Session-only workflow status names applied server-side on top of `active_jql` (`s` / `:status`).
+    pub status_filter: Vec<String>,
     /// Editable draft JQL buffer used while `input_mode == ListInputMode::JqlEdit`.
     pub jql_draft: TextInput,
     /// Rejected custom JQL query retained after Jira rejects a search so pressing `J` reopens it.
@@ -255,6 +265,7 @@ impl ListState {
             mine_filter_count: None,
             previous_before_mine: None,
             active_jql,
+            status_filter: Vec::new(),
             jql_draft: TextInput::empty(),
             rejected_jql_draft: None,
             pending_jql_raw: None,
@@ -285,6 +296,18 @@ impl ListState {
             return MINE_FILTER_NAME;
         }
         "Custom JQL"
+    }
+
+    /// Returns `true` when one or more workflow statuses are filtering the issue list.
+    #[must_use]
+    pub fn has_status_filter(&self) -> bool {
+        !self.status_filter.is_empty()
+    }
+
+    /// Returns the effective JQL query sent to Jira, combining `active_jql` with `status_filter`.
+    #[must_use]
+    pub fn effective_jql(&self) -> String {
+        combine_jql_with_statuses(&self.active_jql, &self.status_filter)
     }
 
     /// Returns the currently selected issue, if any.
@@ -457,6 +480,10 @@ pub struct App {
     pub next_upload_seq: u64,
     /// Monotonic sequence counter for Agile board picker fetches.
     pub next_board_picker_seq: u64,
+    /// Workflow statuses fetched from Jira and cached for the current session only.
+    pub cached_statuses: Option<Vec<WorkflowStatus>>,
+    /// Monotonic sequence counter for workflow status fetches.
+    pub next_status_picker_seq: u64,
     /// Number of attachment uploads currently in flight (keeps spinner active and progress toast visible).
     pub active_uploads: usize,
     /// Optional transient footer toast.
@@ -555,6 +582,8 @@ impl App {
             next_composer_seq: 0,
             next_upload_seq: 0,
             next_board_picker_seq: 0,
+            cached_statuses: None,
+            next_status_picker_seq: 0,
             active_uploads: 0,
             toast: None,
             toast_expires_at: None,
@@ -648,11 +677,12 @@ impl App {
         }
     }
 
-    /// Populates the list view immediately from cached search results matching `self.list.active_jql`.
+    /// Populates the list view immediately from cached search results matching the effective JQL query.
     ///
     /// Returns `true` when cached rows were applied.
     pub fn apply_cached_search_for_active_jql(&mut self) -> bool {
-        let norm = normalize_jql_key(&self.list.active_jql);
+        let effective = self.list.effective_jql();
+        let norm = normalize_jql_key(&effective);
         let Some(cached) = self.cached_searches.get(&norm).cloned() else {
             return false;
         };
@@ -711,14 +741,17 @@ impl App {
             .total
             .map(|t| t as usize)
             .unwrap_or(cached.issues.len());
-        if let Some(idx) = self.list.active_filter
-            && let Some(slot) = self.list.filter_counts.get_mut(idx)
-        {
-            *slot = Some(count);
-        }
-        if normalize_jql_key(&self.list.active_jql) == normalize_jql_key(&self.list.mine_filter_jql)
-        {
-            self.list.mine_filter_count = Some(count);
+        if !self.list.has_status_filter() {
+            if let Some(idx) = self.list.active_filter
+                && let Some(slot) = self.list.filter_counts.get_mut(idx)
+            {
+                *slot = Some(count);
+            }
+            if normalize_jql_key(&self.list.active_jql)
+                == normalize_jql_key(&self.list.mine_filter_jql)
+            {
+                self.list.mine_filter_count = Some(count);
+            }
         }
         self.list.recompute_fuzzy();
     }
@@ -857,6 +890,7 @@ impl App {
             }
             Some(Overlay::UploadAttachment(_)) => false,
             Some(Overlay::BoardPicker(bp)) => matches!(bp.step, BoardPickerStep::Loading),
+            Some(Overlay::StatusPicker(sp)) => matches!(sp.step, StatusPickerStep::Loading),
             _ => false,
         }
     }
@@ -1005,6 +1039,7 @@ impl App {
                 Overlay::UploadAttachment(_) => KeyContext::UploadAttachment,
                 Overlay::BoardPicker(_) => KeyContext::BoardPicker,
                 Overlay::LinkPicker(_) => KeyContext::LinkPicker,
+                Overlay::StatusPicker(_) => KeyContext::StatusPicker,
                 Overlay::Confirm(_) => KeyContext::Confirm,
                 Overlay::Palette(_) => KeyContext::Palette,
                 Overlay::Help(_) => KeyContext::Help,
@@ -1551,6 +1586,150 @@ impl App {
         }]
     }
 
+    /// Opens the multi-select workflow status filter picker (`s` / `:status`) or applies a single
+    /// fuzzy-matched status when `pending_match` is `Some` (`:status <name>`).
+    pub fn open_status_picker(&mut self, pending_match: Option<String>) -> Vec<Effect> {
+        self.screens.truncate(1);
+        self.list.input_mode = ListInputMode::Normal;
+        let clean_match = pending_match
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        if let Some(statuses) = self.cached_statuses.clone() {
+            if let Some(query) = clean_match {
+                return self.apply_single_status_fuzzy_match(&statuses, &query, false);
+            }
+            self.next_status_picker_seq = self.next_status_picker_seq.saturating_add(1);
+            let seq = self.next_status_picker_seq;
+            self.overlay = Some(Overlay::StatusPicker(Box::new(StatusPickerOverlay::ready(
+                seq,
+                self.default_project.clone(),
+                statuses,
+                &self.list.status_filter,
+                None,
+            ))));
+            return Vec::new();
+        }
+
+        if self.offline.is_offline {
+            let fallback = collect_statuses_from_issues(&self.list.issues);
+            if let Some(query) = clean_match {
+                if !fallback.is_empty() {
+                    return self.apply_single_status_fuzzy_match(&fallback, &query, true);
+                }
+                self.set_toast(Toast {
+                    message: "Offline and no loaded issues have statuses to match.".to_string(),
+                    level: ToastLevel::Error,
+                });
+                return Vec::new();
+            }
+            self.next_status_picker_seq = self.next_status_picker_seq.saturating_add(1);
+            let seq = self.next_status_picker_seq;
+            if !fallback.is_empty() {
+                self.overlay = Some(Overlay::StatusPicker(Box::new(StatusPickerOverlay::ready(
+                    seq,
+                    self.default_project.clone(),
+                    fallback,
+                    &self.list.status_filter,
+                    Some("Offline · showing loaded-issue statuses · Ctrl+R retry".to_string()),
+                ))));
+            } else {
+                let mut overlay =
+                    StatusPickerOverlay::loading(seq, self.default_project.clone(), None);
+                overlay.step = StatusPickerStep::LoadError(
+                    "Offline — cannot reach Jira and no issues are loaded.".to_string(),
+                );
+                self.overlay = Some(Overlay::StatusPicker(Box::new(overlay)));
+            }
+            return Vec::new();
+        }
+
+        self.next_status_picker_seq = self.next_status_picker_seq.saturating_add(1);
+        let seq = self.next_status_picker_seq;
+        let project_key = self.default_project.clone();
+        self.overlay = Some(Overlay::StatusPicker(Box::new(
+            StatusPickerOverlay::loading(seq, project_key.clone(), clean_match),
+        )));
+        vec![Effect::FetchStatuses { seq, project_key }]
+    }
+
+    /// Replaces the session workflow status filter and triggers a server-side search.
+    pub fn apply_status_filter(&mut self, statuses: Vec<String>) -> Vec<Effect> {
+        self.list.status_filter = statuses;
+        self.list.fuzzy_query.clear();
+        self.list.rejected_jql_draft = None;
+        self.list.pending_jql_raw = None;
+        self.list.pending_jql_rollback = None;
+        self.apply_cached_search_for_active_jql();
+        vec![start_fresh_search(&mut self.list)]
+    }
+
+    /// Clears the active session workflow status filter and reloads the unfiltered base query.
+    pub fn clear_status_filter(&mut self) -> Vec<Effect> {
+        if !self.list.has_status_filter() {
+            self.set_toast(Toast {
+                message: "No status filter is active.".to_string(),
+                level: ToastLevel::Info,
+            });
+            return Vec::new();
+        }
+        self.screens.truncate(1);
+        self.list.input_mode = ListInputMode::Normal;
+        self.set_toast(Toast {
+            message: "Cleared status filter.".to_string(),
+            level: ToastLevel::Info,
+        });
+        self.apply_status_filter(Vec::new())
+    }
+
+    fn apply_single_status_fuzzy_match(
+        &mut self,
+        statuses: &[WorkflowStatus],
+        query: &str,
+        from_fallback: bool,
+    ) -> Vec<Effect> {
+        if let Some(idx) = resolve_status_fuzzy_match(statuses, query) {
+            let name = statuses[idx].name.clone();
+            let message = if from_fallback {
+                format!("Filtered by status: {name} (from loaded issues)")
+            } else {
+                format!("Filtered by status: {name}")
+            };
+            self.set_toast(Toast {
+                message,
+                level: ToastLevel::Info,
+            });
+            self.apply_status_filter(vec![name])
+        } else {
+            self.set_toast(Toast {
+                message: format!("No status matched \"{query}\"."),
+                level: ToastLevel::Error,
+            });
+            Vec::new()
+        }
+    }
+
+    /// Resolves the best known [`StatusCategory`] for a status name (for chip colouring).
+    #[must_use]
+    pub fn resolve_status_category(&self, status_name: &str) -> StatusCategory {
+        if let Some(statuses) = &self.cached_statuses
+            && let Some(found) = statuses
+                .iter()
+                .find(|s| s.name.eq_ignore_ascii_case(status_name))
+        {
+            return found.category;
+        }
+        if let Some(found) = self
+            .list
+            .issues
+            .iter()
+            .find(|i| i.status.eq_ignore_ascii_case(status_name))
+        {
+            return found.status_category;
+        }
+        StatusCategory::from_jira(None, status_name)
+    }
+
     /// Opens the rich-text link picker modal (`f` on Detail / `:link`) for URLs in the active
     /// issue's description and loaded comments.
     ///
@@ -1849,6 +2028,11 @@ impl App {
                 self.list.input_mode = ListInputMode::Normal;
                 self.toggle_mine_filter()
             }
+            PaletteCommand::StatusFilter(cmd) => match cmd {
+                StatusFilterCmd::OpenPicker => self.open_status_picker(None),
+                StatusFilterCmd::ApplyOne(name) => self.open_status_picker(Some(name)),
+                StatusFilterCmd::Clear => self.clear_status_filter(),
+            },
             PaletteCommand::OpenBrowser => {
                 if let Some(key) = self.active_issue_key().map(ToString::to_string) {
                     let url = self.issue_url(&key);
@@ -2203,6 +2387,13 @@ pub enum Msg {
         /// Loaded Agile boards page or error string.
         result: Result<BoardPage, String>,
     },
+    /// Result of listing workflow statuses (`/project/{key}/statuses` or `/status`).
+    StatusesLoaded {
+        /// Sequence number matching `StatusPickerOverlay::seq`.
+        seq: u64,
+        /// Loaded deduplicated workflow statuses or error string.
+        result: Result<Vec<WorkflowStatus>, String>,
+    },
     /// Result of fetching Agile board column configuration (`GET /rest/agile/1.0/board/{id}/configuration`).
     BoardConfigLoaded {
         /// Sequence number matching `BoardState::seq`.
@@ -2499,6 +2690,13 @@ pub enum Effect {
         /// Optional project key filter from the active profile.
         project_key: Option<String>,
     },
+    /// Call `backend.statuses(project_key)` to populate the status filter picker.
+    FetchStatuses {
+        /// Monotonic status picker sequence number.
+        seq: u64,
+        /// Optional default project key (`/project/{key}/statuses` when set, else `/status`).
+        project_key: Option<String>,
+    },
     /// Call `backend.board_configuration(board_id)` to fetch columns and status mappings.
     FetchBoardConfig {
         /// Monotonic board load sequence number.
@@ -2643,32 +2841,38 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Effect> {
                         .total
                         .map(|t| t as usize)
                         .unwrap_or(app.list.issues.len());
-                    if let Some(idx) = app.list.active_filter
-                        && let Some(slot) = app.list.filter_counts.get_mut(idx)
-                    {
-                        *slot = Some(observed_count);
-                    }
-                    if normalize_jql_key(&app.list.active_jql)
-                        == normalize_jql_key(&app.list.mine_filter_jql)
-                    {
-                        app.list.mine_filter_count = Some(observed_count);
+                    if !app.list.has_status_filter() {
+                        if let Some(idx) = app.list.active_filter
+                            && let Some(slot) = app.list.filter_counts.get_mut(idx)
+                        {
+                            *slot = Some(observed_count);
+                        }
+                        if normalize_jql_key(&app.list.active_jql)
+                            == normalize_jql_key(&app.list.mine_filter_jql)
+                        {
+                            app.list.mine_filter_count = Some(observed_count);
+                        }
                     }
 
-                    let norm_jql = normalize_jql_key(&app.list.active_jql);
+                    let effective_jql = app.list.effective_jql();
+                    let norm_jql = normalize_jql_key(&effective_jql);
                     app.cached_searches.insert(
                         norm_jql,
                         CachedSearchResult {
-                            filter_name: app
-                                .list
-                                .active_filter
-                                .and_then(|idx| app.list.filters.get(idx))
-                                .map(|f| f.name.clone())
-                                .or_else(|| {
-                                    app.list
-                                        .mine_filter_active
-                                        .then(|| MINE_FILTER_NAME.to_string())
-                                }),
-                            jql: app.list.active_jql.clone(),
+                            filter_name: if app.list.has_status_filter() {
+                                None
+                            } else {
+                                app.list
+                                    .active_filter
+                                    .and_then(|idx| app.list.filters.get(idx))
+                                    .map(|f| f.name.clone())
+                                    .or_else(|| {
+                                        app.list
+                                            .mine_filter_active
+                                            .then(|| MINE_FILTER_NAME.to_string())
+                                    })
+                            },
+                            jql: effective_jql,
                             issues: app.list.issues.clone(),
                             total: app.list.total,
                             is_last: app.list.is_last,
@@ -3036,6 +3240,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Effect> {
             result,
         } => handle_attachment_uploaded(app, seq, &key, &filename, source, result),
         Msg::BoardsLoaded { seq, result } => handle_boards_loaded(app, seq, result),
+        Msg::StatusesLoaded { seq, result } => handle_statuses_loaded(app, seq, result),
         Msg::BoardConfigLoaded {
             seq,
             board_id,
@@ -3163,6 +3368,13 @@ fn handle_paste(app: &mut App, text: &str) -> Vec<Effect> {
             Overlay::LinkPicker(picker) => {
                 if picker.query.paste(text) {
                     picker.recompute_fuzzy();
+                }
+            }
+            Overlay::StatusPicker(sp) => {
+                if let StatusPickerStep::Pick(picker) = &mut sp.step
+                    && picker.query.paste(text)
+                {
+                    picker.recompute_fuzzy(&sp.statuses);
                 }
             }
             Overlay::Confirm(_) | Overlay::Help(_) => {}
@@ -3437,6 +3649,9 @@ fn apply_action(app: &mut App, action: Action) -> Vec<Effect> {
             app.screens.truncate(1);
             app.list.input_mode = ListInputMode::Normal;
             return app.toggle_mine_filter();
+        }
+        Action::FilterStatus => {
+            return app.open_status_picker(None);
         }
         _ => {}
     }
@@ -4172,7 +4387,7 @@ fn start_fresh_search(list: &mut ListState) -> Effect {
     list.next_cursor = None;
     Effect::Search {
         seq: list.search_seq,
-        jql: list.active_jql.clone(),
+        jql: list.effective_jql(),
         cursor: None,
         append: false,
     }
@@ -4185,7 +4400,7 @@ fn maybe_paginate(list: &mut ListState) -> Vec<Effect> {
         list.loading_more = true;
         return vec![Effect::Search {
             seq: list.search_seq,
-            jql: list.active_jql.clone(),
+            jql: list.effective_jql(),
             cursor: Some(cursor),
             append: true,
         }];
@@ -4502,6 +4717,9 @@ fn handle_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
     }
     if matches!(app.overlay.as_ref(), Some(Overlay::LinkPicker(_))) {
         return handle_link_picker_overlay_key(app, key);
+    }
+    if matches!(app.overlay.as_ref(), Some(Overlay::StatusPicker(_))) {
+        return handle_status_picker_overlay_key(app, key);
     }
 
     let is_submitting = matches!(
@@ -7346,6 +7564,212 @@ fn handle_link_picker_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
                 Vec::new()
             }
         },
+    }
+}
+
+fn handle_status_picker_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
+    enum StatusAction {
+        None,
+        Close,
+        Retry,
+        Apply(Vec<String>),
+    }
+
+    let action = match app.overlay.as_mut() {
+        Some(Overlay::StatusPicker(sp)) => match &mut sp.step {
+            StatusPickerStep::Loading => {
+                if key.code == KeyCode::Esc {
+                    StatusAction::Close
+                } else {
+                    StatusAction::None
+                }
+            }
+            StatusPickerStep::LoadError(_) => match key.code {
+                KeyCode::Esc => StatusAction::Close,
+                KeyCode::Enter => StatusAction::Retry,
+                KeyCode::Char('r' | 'R') if !has_non_text_modifier(key.modifiers) => {
+                    StatusAction::Retry
+                }
+                _ => StatusAction::None,
+            },
+            StatusPickerStep::Pick(picker) => match key.code {
+                KeyCode::Esc => {
+                    if !picker.query.is_empty() {
+                        picker.query.clear();
+                        picker.recompute_fuzzy(&sp.statuses);
+                        StatusAction::None
+                    } else {
+                        StatusAction::Close
+                    }
+                }
+                KeyCode::Up => {
+                    picker.move_selection(-1);
+                    StatusAction::None
+                }
+                KeyCode::Down => {
+                    picker.move_selection(1);
+                    StatusAction::None
+                }
+                KeyCode::PageUp => {
+                    picker.move_selection(-(PAGE_JUMP_ROWS as isize));
+                    StatusAction::None
+                }
+                KeyCode::PageDown => {
+                    picker.move_selection(PAGE_JUMP_ROWS as isize);
+                    StatusAction::None
+                }
+                KeyCode::Char('p' | 'P' | 'k' | 'K')
+                    if key.modifiers.contains(KeyModifiers::CONTROL) =>
+                {
+                    picker.move_selection(-1);
+                    StatusAction::None
+                }
+                KeyCode::Char('n' | 'N' | 'j' | 'J')
+                    if key.modifiers.contains(KeyModifiers::CONTROL) =>
+                {
+                    picker.move_selection(1);
+                    StatusAction::None
+                }
+                KeyCode::Char(' ') if !has_non_text_modifier(key.modifiers) => {
+                    picker.toggle_selected();
+                    StatusAction::None
+                }
+                KeyCode::Char('x' | 'X') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    picker.clear_all();
+                    StatusAction::None
+                }
+                KeyCode::Char('r' | 'R') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    StatusAction::Retry
+                }
+                KeyCode::Enter => StatusAction::Apply(picker.checked_names(&sp.statuses)),
+                _ => {
+                    if picker.query.handle_key(key).changed() {
+                        picker.recompute_fuzzy(&sp.statuses);
+                    }
+                    StatusAction::None
+                }
+            },
+        },
+        _ => StatusAction::None,
+    };
+
+    match action {
+        StatusAction::None => Vec::new(),
+        StatusAction::Close => {
+            app.overlay = None;
+            Vec::new()
+        }
+        StatusAction::Retry => {
+            app.next_status_picker_seq = app.next_status_picker_seq.saturating_add(1);
+            let seq = app.next_status_picker_seq;
+            let project_key = app.default_project.clone();
+            if let Some(Overlay::StatusPicker(sp)) = app.overlay.as_mut() {
+                sp.seq = seq;
+                sp.project_key = project_key.clone();
+                sp.step = StatusPickerStep::Loading;
+                vec![Effect::FetchStatuses { seq, project_key }]
+            } else {
+                Vec::new()
+            }
+        }
+        StatusAction::Apply(selected) => {
+            app.overlay = None;
+            if selected == app.list.status_filter {
+                return Vec::new();
+            }
+            if selected.is_empty() {
+                app.set_toast(Toast {
+                    message: "Cleared status filter.".to_string(),
+                    level: ToastLevel::Info,
+                });
+            }
+            app.apply_status_filter(selected)
+        }
+    }
+}
+
+fn handle_statuses_loaded(
+    app: &mut App,
+    seq: u64,
+    result: Result<Vec<WorkflowStatus>, String>,
+) -> Vec<Effect> {
+    let matches_overlay = matches!(
+        app.overlay.as_ref(),
+        Some(Overlay::StatusPicker(sp)) if sp.seq == seq
+    );
+    if !matches_overlay {
+        return Vec::new();
+    }
+
+    match result {
+        Ok(statuses) => {
+            app.mark_online();
+            let effective = if statuses.is_empty() {
+                collect_statuses_from_issues(&app.list.issues)
+            } else {
+                app.cached_statuses = Some(statuses.clone());
+                statuses
+            };
+
+            let pending_match = match app.overlay.as_mut() {
+                Some(Overlay::StatusPicker(sp)) => sp.pending_match.take(),
+                _ => None,
+            };
+            if let Some(query) = pending_match {
+                app.overlay = None;
+                return app.apply_single_status_fuzzy_match(&effective, &query, false);
+            }
+
+            let merged = merge_active_status_names(effective, &app.list.status_filter);
+            let picker =
+                StatusPickerState::new(&merged, &app.list.status_filter, String::new(), None);
+            if let Some(Overlay::StatusPicker(sp)) = app.overlay.as_mut() {
+                sp.statuses = merged;
+                sp.step = StatusPickerStep::Pick(picker);
+            }
+            Vec::new()
+        }
+        Err(err) => {
+            if is_likely_network_error(&err) {
+                app.mark_offline(&err);
+            }
+            let fallback = collect_statuses_from_issues(&app.list.issues);
+            let pending_match = match app.overlay.as_mut() {
+                Some(Overlay::StatusPicker(sp)) => sp.pending_match.take(),
+                _ => None,
+            };
+
+            if let Some(query) = pending_match {
+                app.overlay = None;
+                if !fallback.is_empty() {
+                    return app.apply_single_status_fuzzy_match(&fallback, &query, true);
+                }
+                app.set_toast(Toast {
+                    message: format!("Failed to load statuses: {err}"),
+                    level: ToastLevel::Error,
+                });
+                return Vec::new();
+            }
+
+            if !fallback.is_empty() {
+                let compact = compact_error_reason(&err);
+                let notice = format!("Showing loaded-issue statuses · Ctrl+R retry ({compact})");
+                let merged = merge_active_status_names(fallback, &app.list.status_filter);
+                let picker = StatusPickerState::new(
+                    &merged,
+                    &app.list.status_filter,
+                    String::new(),
+                    Some(notice),
+                );
+                if let Some(Overlay::StatusPicker(sp)) = app.overlay.as_mut() {
+                    sp.statuses = merged;
+                    sp.step = StatusPickerStep::Pick(picker);
+                }
+            } else if let Some(Overlay::StatusPicker(sp)) = app.overlay.as_mut() {
+                sp.step = StatusPickerStep::LoadError(err);
+            }
+            Vec::new()
+        }
     }
 }
 

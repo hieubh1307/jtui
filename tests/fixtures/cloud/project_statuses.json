@@ -1,0 +1,56 @@
+[
+  {
+    "id": "10001",
+    "name": "Bug",
+    "subtask": false,
+    "statuses": [
+      {
+        "id": "10000",
+        "name": "To Do",
+        "statusCategory": { "key": "new", "name": "To Do" }
+      },
+      {
+        "id": "3",
+        "name": "In Progress",
+        "statusCategory": { "key": "indeterminate", "name": "In Progress" }
+      },
+      {
+        "id": "10004",
+        "name": "Ready for staging",
+        "statusCategory": { "key": "indeterminate", "name": "In Progress" }
+      },
+      {
+        "id": "10002",
+        "name": "Done",
+        "statusCategory": { "key": "done", "name": "Done" }
+      }
+    ]
+  },
+  {
+    "id": "10002",
+    "name": "Story",
+    "subtask": false,
+    "statuses": [
+      {
+        "id": "10000",
+        "name": "To Do",
+        "statusCategory": { "key": "new", "name": "To Do" }
+      },
+      {
+        "id": "3",
+        "name": "In Progress",
+        "statusCategory": { "key": "indeterminate", "name": "In Progress" }
+      },
+      {
+        "id": "10005",
+        "name": "Code Review",
+        "statusCategory": { "key": "indeterminate", "name": "In Progress" }
+      },
+      {
+        "id": "10002",
+        "name": "Done",
+        "statusCategory": { "key": "done", "name": "Done" }
+      }
+    ]
+  }
+]

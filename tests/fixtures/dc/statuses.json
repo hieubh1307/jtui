@@ -1,0 +1,22 @@
+[
+  {
+    "id": "1",
+    "name": "Open",
+    "statusCategory": { "key": "new", "name": "New" }
+  },
+  {
+    "id": "3",
+    "name": "In Progress",
+    "statusCategory": { "key": "indeterminate", "name": "In Progress" }
+  },
+  {
+    "id": "99",
+    "name": "open",
+    "statusCategory": { "key": "new", "name": "New" }
+  },
+  {
+    "id": "6",
+    "name": "Closed",
+    "statusCategory": { "key": "done", "name": "Complete" }
+  }
+]

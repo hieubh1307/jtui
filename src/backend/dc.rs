@@ -14,12 +14,13 @@ use crate::backend::{
     RawComment, RawCommentsResponse, RawCreatedIssue, RawEditMetaResponse, RawIssue,
     RawTransitionsResponse, RawUser, build_comment_payload, build_create_payload,
     build_edit_payload, build_transition_payload, comment_page_params, detect,
-    fetch_createmeta_fields, fetch_createmeta_issue_types, fetch_issue_fields,
+    fetch_createmeta_fields, fetch_createmeta_issue_types, fetch_issue_fields, fetch_statuses,
     upload_attachment_file,
 };
 use crate::domain::{
     Attachment, BoardConfig, BoardPage, Comment, CommentPage, ComposedBody, DeploymentType,
     FieldMeta, Issue, IssueTypeMeta, PageCursor, SearchPage, ServerInfo, Sprint, Transition, User,
+    WorkflowStatus,
 };
 
 /// Jira Data Center / Server backend speaking REST API v2 (`/rest/api/2`).
@@ -233,6 +234,13 @@ impl JiraBackend for DcBackend {
             )
             .await?;
         Ok(resp.into_domain())
+    }
+
+    async fn statuses(
+        &self,
+        project_key: Option<&str>,
+    ) -> Result<Vec<WorkflowStatus>, BackendError> {
+        fetch_statuses(&self.http, "/rest/api/2", project_key).await
     }
 
     async fn transition(

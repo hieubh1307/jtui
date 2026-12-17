@@ -1,0 +1,34 @@
+---
+source: tests/status_filter.rs
+expression: rendered_picker
+---
+  JIRA   ▸ PROJ ▸ Issues ▸ My issues                                                              :cmd  Ctrl+P palette  │  @minh  │  ? help
+  ● 1 My issues (6)    2 In progress (4)    3 Recently updated (12)
+  JQL: project = PROJ AND assignee = currentUser() AND resolution = Unresolved ORDER BY updated DESC       Press 1-3 switch filter · J edit
+  Status: [In Progress] [Ready f╭ Filter by Status · PROJ ──────────────────────── 2 selected · Esc cancel ╮         s edit · :status clear
+╭───────────────────────────────│ / Filter statuses…█                                                      │───────────────────────────────╮
+│ / Quick fuzzy filter: press / │ ──────────────────────────────────────────────────────────────────────── │  2/2 in My issues · Esc clear │
+╰───────────────────────────────│   TO DO                                                                  │───────────────────────────────╯
+╭ Issues · My issues (2/2) ─────│ ▸ [ ] To Do                                                 To Do        │────── Enter open · : commands ╮
+│   KEY         TYPE     STATUS │   IN PROGRESS                                                            │SSIGNEE   MEDIA        UPDATED │
+│                               │   [x] In Progress                                           In Progress  │                               │
+│ ▶ PROJ-1042   ● Bug    In Prog│   REVIEW                                                                 │minh            cmt:2    12m   │
+│   PROJ-1045   ● Bug    Ready f│   [ ] Code Review                                           Review       │lan             cmt:2    12m   │
+│                               │   [x] Ready for staging                                     Review       │                               │
+│                               │   DONE                                                                   │                               │
+│                               │   [ ] Done                                                  Done         │                               │
+│                               │                                                                          │                               │
+│                               │                                                                          │                               │
+│                               │                                                                          │                               │
+│                               │                                                                          │                               │
+│                               │                                                                          │                               │
+│                               │                                                                          │                               │
+│                               │ ──────────────────────────────────────────────────────────────────────── │                               │
+│                               │ Selected:  In Progress   Ready for staging                               │                               │
+│                               │ Space toggle · Enter apply · Ctrl+X clear · Esc cancel                   │                               │
+│                               ╰──────────────────────────────────────────────────────────────────────────╯                               │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│  Row 1 of 2  │  Press Enter for detail                                                                                                   │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ Type fuzzy  ↑/↓ move  Space toggle  Enter apply  Ctrl+X clear all  Esc cancel                                       [MODAL: STATUS FILTER]
