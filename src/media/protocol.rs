@@ -14,7 +14,7 @@ pub const PICKER_QUERY_TIMEOUT_MS: i32 = 400;
 /// Default fallback cell font size in pixels (`8x16`) when terminal queries time out or fail.
 pub const DEFAULT_FALLBACK_FONT_SIZE: FontSize = FontSize::new(8, 16);
 
-/// Parsed value of `ui.image_protocol` from `config.toml` (PLAN §6).
+/// Parsed value of `ui.image_protocol` from `config.toml`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ImageProtocolConfig {
     /// Auto-detect protocol via bounded stdio capability query with halfblocks fallback.

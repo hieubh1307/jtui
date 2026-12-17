@@ -136,7 +136,7 @@ pub struct ProfileConfig {
     pub templates: Vec<IssueTemplate>,
 }
 
-/// Default disk cache limit for downloaded attachments in megabytes (PLAN §6).
+/// Default disk cache limit for downloaded attachments in megabytes.
 pub const DEFAULT_IMAGE_CACHE_MAX_MB: u64 = 500;
 
 /// UI presentation and terminal behaviour settings.

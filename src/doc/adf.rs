@@ -427,7 +427,7 @@ fn parse_media_node(attrs: Option<&serde_json::Map<String, Value>>) -> BlockNode
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
 
-    // PLAN §4: ADF media.attrs.id is a Media-Services UUID; prefer attrs.alt / __fileName.
+    // ADF media.attrs.id is a Media-Services UUID; prefer attrs.alt / __fileName.
     let filename = alt
         .clone()
         .or(file_name_attr)

@@ -6,21 +6,17 @@ rust-version = "1.99"
 description = "Terminal UI client for Jira Cloud and Jira Data Center / Server"
 license = "MIT"
 readme = "README.md"
-repository = "https://github.com/your-org/jtui"
-homepage = "https://github.com/your-org/jtui"
+repository = "https://github.com/HieuDevs/jtui"
+homepage = "https://github.com/HieuDevs/jtui"
 keywords = ["jira", "tui", "terminal", "cli", "ratatui"]
 categories = ["command-line-utilities"]
 exclude = [
+    ".agy-logs/",
     ".github/",
+    ".privacy-patterns",
     "AGENTS.md",
     "dist-workspace.toml",
-    "docs/PLAN.md",
-    "docs/PROGRESS.md",
-    "docs/RELEASING.md",
-    "docs/design/CONCEPTS.md",
-    "docs/design/mockup-*.txt",
-    "docs/design/probe-images.sh",
-    "docs/tasks/",
+    "docs/",
     "packaging/",
     "scripts/",
 ]

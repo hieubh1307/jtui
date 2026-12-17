@@ -1,4 +1,4 @@
-//! Comment composer overlay (`docs/design/mockup-B.txt` screen B4) and confirmation modal renderer.
+//! Comment composer overlay (inline editor, `$EDITOR` workflow, mention popup) and confirmation modal renderer.
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -17,7 +17,7 @@ use crate::ui::detail::clamp_scroll;
 use crate::ui::layout::truncate_to_width;
 use crate::ui::theme::Theme;
 
-/// Minimum composer inner width to show the side-by-side `$EDITOR Workflow` helper panel (mockup B4).
+/// Minimum composer inner width to show the side-by-side `$EDITOR Workflow` helper panel.
 const EDITOR_HELPER_MIN_WIDTH: u16 = 108;
 
 /// Computes the vertical split `(comments_timeline_area, composer_panel_area)` inside a Detail body
@@ -43,7 +43,7 @@ pub fn composer_split_rect(body_area: Rect) -> (Rect, Rect) {
     (top, bottom)
 }
 
-/// Renders the `Compose Comment` panel matching `docs/design/mockup-B.txt` screen B4.
+/// Renders the `Compose Comment` panel with inline Markdown editor, live preview, and `$EDITOR` helper.
 ///
 /// When `anchored_on_detail_comments` is `true`, the panel aligns seamlessly beneath the Comments
 /// Timeline split; otherwise it anchors cleanly over the bottom portion of `area`.

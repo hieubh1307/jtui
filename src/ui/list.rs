@@ -14,7 +14,7 @@ use crate::ui::layout::{fit_to_width, truncate_tail_to_width, truncate_to_width}
 use crate::ui::preview::render_preview;
 use crate::ui::theme::Theme;
 
-/// Renders the issue list screen matching `docs/design/mockup-B.txt` screen B1.
+/// Renders the issue list screen (saved filter pills, JQL bar, fuzzy filter, issue table, and optional preview).
 ///
 /// When terminal width is at least `app.config.ui.preview_min_width` (default 160),
 /// splits the main area horizontally with a live issue preview pane on the right.

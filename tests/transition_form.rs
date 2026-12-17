@@ -1,4 +1,4 @@
-//! TEA workflow transition overlay tests and TestBackend snapshots matching mockup B3.
+//! TEA workflow transition overlay tests and TestBackend snapshots.
 
 use std::collections::BTreeMap;
 
@@ -524,7 +524,7 @@ fn transition_picker_and_b3_form_snapshots() {
     }
     insta::assert_snapshot!("transition_picker_140x28", render_to_string(&app, 140, 28));
 
-    // Enter selects "Ready for staging" -> opens dynamic form matching mockup B3.
+    // Enter selects "Ready for staging" -> opens dynamic required-fields transition form.
     update(
         &mut app,
         Msg::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
@@ -567,13 +567,13 @@ fn transition_picker_and_b3_form_snapshots() {
             );
         }
     }
-    // Focus back on Components (field 1) to match mockup B3 visually.
+    // Focus back on Components (field 1) for the two-column form snapshot.
     update(
         &mut app,
         Msg::Key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE)),
     );
 
-    // Snapshot 2: mockup B3 two-column form (2/2 valid).
+    // Snapshot 2: two-column transition form (2/2 valid).
     insta::assert_snapshot!("transition_form_b3_140x32", render_to_string(&app, 140, 32));
 
     // Snapshot 3: narrow single-column responsive form.

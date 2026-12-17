@@ -3,9 +3,8 @@
 # plus GitHub Releases, shell installer, and Homebrew tap publication.
 #
 # Before cutting your first release:
-# 1. Replace `your-org` in `Cargo.toml`, `dist-workspace.toml`, and this file.
-# 2. Create `your-org/homebrew-tap` and add a `HOMEBREW_TAP_TOKEN` Actions secret.
-# 3. Optionally run `dist generate` locally to keep this file synced with `cargo-dist`.
+# 1. Create `HieuDevs/homebrew-tap` and add a `HOMEBREW_TAP_TOKEN` Actions secret.
+# 2. Optionally run `dist generate` locally to keep this file synced with `cargo-dist`.
 
 name: Release
 
@@ -197,7 +196,7 @@ jobs:
             --steps=upload \
             --output-format=json > dist-manifest.json
 
-  # Push the generated Homebrew formula (`Formula/jtui.rb`) to `your-org/homebrew-tap`.
+  # Push the generated Homebrew formula (`Formula/jtui.rb`) to `HieuDevs/homebrew-tap`.
   publish-homebrew-formula:
     name: Publish Homebrew formula
     needs:
@@ -207,7 +206,7 @@ jobs:
     runs-on: ubuntu-22.04
     env:
       GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-      HOMEBREW_TAP_REPO: your-org/homebrew-tap
+      HOMEBREW_TAP_REPO: HieuDevs/homebrew-tap
     steps:
       - name: Checkout homebrew-tap repository
         uses: actions/checkout@v4

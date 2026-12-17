@@ -392,7 +392,7 @@ fn startup_surfaces_keymap_validation_errors_and_toast_expires_on_tick() {
 
 #[test]
 fn palette_b6_and_help_and_light_theme_snapshots() {
-    // 1. Command palette (full list + recent issues) matching mockup B6.
+    // 1. Command palette (full list + recent issues).
     let mut app = sample_app_with_config(Config::default());
     let _ = update(
         &mut app,
@@ -400,7 +400,7 @@ fn palette_b6_and_help_and_light_theme_snapshots() {
     );
     insta::assert_snapshot!("palette_b6_default_140x36", render_to_string(&app, 140, 36));
 
-    // 2. Command palette fuzzy-filtered on "trans" matching mockup B6.
+    // 2. Command palette fuzzy-filtered on "trans".
     type_str(&mut app, "trans");
     insta::assert_snapshot!(
         "palette_b6_fuzzy_trans_140x36",

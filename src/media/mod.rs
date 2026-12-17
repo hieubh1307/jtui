@@ -298,7 +298,7 @@ mod tests {
 
     #[test]
     fn decodes_and_encodes_probe_png_for_inline_thumb_and_viewer_zooms() {
-        let probe_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/design/probe.png");
+        let probe_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/probe.png");
         let bytes = fs::read(&probe_path).expect("probe.png should exist");
         let (img, w, h) = decode_image_bytes(&bytes).expect("probe.png should decode");
         assert!(w > 0 && h > 0);

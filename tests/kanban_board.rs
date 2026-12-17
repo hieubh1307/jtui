@@ -322,7 +322,7 @@ fn board_c1_full_width_navigation_detail_return_and_horizontal_scroll_snapshots(
     let mut app = app_with_loaded_board(Some(42));
     load_default_board_into(&mut app);
 
-    // Move column focus right (`l`) onto IN PROGRESS so PROJ-1042 is highlighted like mockup C1.
+    // Move column focus right (`l`) onto IN PROGRESS so PROJ-1042 is highlighted.
     let _ = update(
         &mut app,
         Msg::Key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE)),

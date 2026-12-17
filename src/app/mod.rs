@@ -1132,7 +1132,7 @@ impl App {
     /// Opens the comment composer overlay for the active issue (`c`).
     ///
     /// When triggered on a Detail screen, switches to the Comments tab so the Comments Timeline
-    /// stays visible above the composer (matching mockup B4).
+    /// stays visible above the composer panel.
     pub fn open_comment_composer(&mut self) -> Vec<Effect> {
         let mut effects = Vec::new();
         let key = match self.screens.last_mut() {

@@ -356,7 +356,7 @@ impl FormField {
         }
     }
 
-    /// Creates the optional multi-line transition comment field shown in mockup B3.
+    /// Creates the optional multi-line transition comment field for workflow transition forms.
     #[must_use]
     pub fn transition_comment() -> Self {
         Self {

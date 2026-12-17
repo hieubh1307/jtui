@@ -17,7 +17,7 @@ use crate::ui::detail::inline_media::{
 use crate::ui::layout::truncate_to_width;
 use crate::ui::theme::Theme;
 
-/// Renders the Overview tab matching `docs/design/mockup-B.txt` screen B2.
+/// Renders the Overview tab with scrollable description, recent comments, and wide-mode sidebars.
 pub fn render_overview(
     frame: &mut Frame<'_>,
     area: Rect,

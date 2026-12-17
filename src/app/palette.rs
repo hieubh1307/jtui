@@ -34,7 +34,7 @@ impl ThemeChoice {
     }
 }
 
-/// Parsed command executed by the command palette (PLAN §2).
+/// Parsed command executed by the command palette.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PaletteCommand {
     /// Open any Jira issue by key from anywhere (`open KEY` or bare `PROJ-123`).

@@ -555,7 +555,7 @@ async fn dc_supports_basic_auth_fallback() {
 #[tokio::test]
 async fn cloud_and_dc_download_attachment_following_redirects() {
     let probe_bytes = std::fs::read(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/design/probe.png"),
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/probe.png"),
     )
     .expect("probe.png fixture should exist");
 
@@ -1741,7 +1741,8 @@ async fn dc_createmeta_issue_types_fields_create_subtask_and_pagination() {
 async fn cloud_multipart_upload_attachment_sends_atlassian_token_and_bytes() {
     let server = MockServer::start().await;
     let expected_auth = "Basic bWluaEBleGFtcGxlLmNvbTpmYWtlLWNsb3VkLXRva2Vu";
-    let probe_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/design/probe.png");
+    let probe_path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/probe.png");
     let probe_bytes = std::fs::read(&probe_path).expect("probe.png should exist");
 
     Mock::given(method("POST"))
@@ -1846,7 +1847,8 @@ async fn cloud_multipart_upload_attachment_sends_atlassian_token_and_bytes() {
 async fn dc_multipart_upload_attachment_sends_bearer_pat_and_retries_503() {
     let server = MockServer::start().await;
     let expected_auth = "Bearer fake-dc-pat-value";
-    let probe_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/design/probe.png");
+    let probe_path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/probe.png");
     let probe_bytes = std::fs::read(&probe_path).expect("probe.png should exist");
 
     Mock::given(method("POST"))

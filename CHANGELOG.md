@@ -48,5 +48,5 @@ Initial release of `jtui`, a standalone terminal UI client for Jira Cloud and Ji
   - GitHub Actions CI workflow running `cargo fmt`, `cargo clippy -D warnings`, `cargo test`, and release build verification on PRs.
   - Homebrew tap formula template (`packaging/homebrew/Formula/jtui.rb`) and release guide (`docs/RELEASING.md`).
 
-[Unreleased]: https://github.com/your-org/jtui/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/your-org/jtui/releases/tag/v0.1.0
+[Unreleased]: https://github.com/HieuDevs/jtui/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/HieuDevs/jtui/releases/tag/v0.1.0

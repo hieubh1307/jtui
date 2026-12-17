@@ -1,6 +1,6 @@
-//! Image protocol spike for `jtui` (M0).
+//! Image protocol demo for `jtui`.
 //!
-//! Loads `docs/design/probe.png`, detects the best terminal graphics protocol
+//! Loads `tests/fixtures/probe.png`, detects the best terminal graphics protocol
 //! via `ratatui-image` (falling back to Unicode half-blocks when querying fails
 //! or stdio is not a TTY), and renders the image with a status caption.
 
@@ -27,7 +27,7 @@ use ratatui_image::StatefulImage;
 use ratatui_image::picker::{Picker, ProtocolType};
 use ratatui_image::protocol::StatefulProtocol;
 
-const PROBE_REL_PATH: &str = "docs/design/probe.png";
+const PROBE_REL_PATH: &str = "tests/fixtures/probe.png";
 
 struct DemoCaption {
     protocol: ProtocolType,

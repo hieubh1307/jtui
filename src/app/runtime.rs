@@ -125,7 +125,7 @@ pub async fn run_tui_with_cache(
 
     let mut guard = TerminalGuard::enter_raw()?;
 
-    // Query terminal image graphics capabilities before entering the alternate screen (PLAN §6).
+    // Query terminal image graphics capabilities before entering the alternate screen.
     let picker_init = detect_picker(&app.config.ui.image_protocol);
     tracing::info!(
         configured = ?picker_init.configured,

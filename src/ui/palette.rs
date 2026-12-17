@@ -1,4 +1,4 @@
-//! Command palette overlay (`:` / `Ctrl+P`) matching `docs/design/mockup-B.txt` screen B6.
+//! Command palette overlay (`:` / `Ctrl+P`) with fuzzy action and recent-issue search.
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};

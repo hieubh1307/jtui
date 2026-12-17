@@ -1,4 +1,4 @@
-//! TEA comment composer workflow tests and TestBackend snapshots matching mockup B4.
+//! TEA comment composer workflow tests and TestBackend snapshots.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use jtui::app::{

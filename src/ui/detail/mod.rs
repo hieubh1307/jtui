@@ -1,4 +1,4 @@
-//! Stacked issue detail screen matching `docs/design/mockup-B.txt` screen B2.
+//! Stacked issue detail screen (breadcrumb, tab strip, metadata card, and tab views).
 
 pub mod attachments;
 pub mod comments;
@@ -36,7 +36,7 @@ pub fn render_detail(
         detail.tab == DetailTab::Comments && matches!(app.overlay, Some(Overlay::Composer(_)));
 
     if composer_on_comments {
-        // Mockup B4 layout: breadcrumb + tab strip + divider, then Comments Timeline above Compose Comment.
+        // Composer layout: breadcrumb + tab strip + divider, then Comments Timeline above Compose Comment.
         let chunks = Layout::vertical([
             Constraint::Length(1), // Breadcrumb bar
             Constraint::Length(1), // Tab strip

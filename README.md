@@ -11,8 +11,8 @@ A fast, standalone terminal UI client for **Jira Cloud** and **Jira Data Center 
 - **Stacked Issue Detail Views**: Breadcrumb navigation stack (`Enter` pushes linked issues/subtasks, `Esc` pops back), tabs for **Overview**, **Comments**, **Attachments**, and **Links & Subtasks**, rich-text rendering (headings, lists, task lists, code blocks, callout panels, quotes, tables, mentions, links, status pills), browser launch (`o`), and clipboard copy (`y` / `Y`).
 - **Inline Images, Uploads & Full-Screen Viewer**: Auto-detected terminal graphics protocols (Kitty, iTerm2, Sixel, or Unicode half-blocks fallback), lazy inline images in descriptions and comments, Attachments tab thumbnails, local file uploads (`u` / `:upload`) with path completion and progress toasts, full-screen gallery viewer with zoom (`+`/`-`/`z`), OS open (`o`), Save to Downloads (`s`), and an LRU disk cache.
 - **Workflow Transitions, Field Editing & Issue Creation**: Fuzzy transition picker (`t` or `:move <status>`) and `editmeta`/`createmeta`-driven forms for editing fields (`e`, `a` assign, `p` priority, `l` labels) and creating issues or sub-tasks (`n` / `N` with reusable `[[profiles.<name>.templates]]`), supporting single/multi-select, tags, text, textarea, number, date/datetime, debounced assignable-user pickers, and per-field server validation errors.
-- **Markdown Comment Composer**: Inline multi-line editing (`c`) or external `$VISUAL` / `$EDITOR` (`Ctrl+E`), clipboard image paste (`Ctrl+V`, saving a temporary PNG, uploading as an issue attachment, and inserting an image reference), `@` mention autocomplete (`@[Display Name](id)` → ADF mention on Cloud / `[~username]` on DC), live rendered ADF/Wiki preview (`Ctrl+P`), and edit/delete (`e`/`d`) for your own comments.
-- **Kanban / Scrum Board**: Agile board view (`B` / `:board`) using `/rest/agile/1.0` with board-configured columns, WIP indicators, active sprint info, assignee filter chips (`w`), local fuzzy filtering (`/`), interactive board picker (`b`), and `H`/`L` card moves mapped to Jira workflow transitions.
+- **Markdown Comment Composer**: Inline multi-line editing (`c`) or external `$VISUAL` / `$EDITOR` (`Ctrl+E` / `Ctrl+G`), clipboard image paste (`Ctrl+V`, saving a temporary PNG, uploading as an issue attachment, and inserting an image reference), `@` mention autocomplete (`@[Display Name](id)` → ADF mention on Cloud / `[~username]` on DC), live rendered ADF/Wiki preview (`Ctrl+P`), and edit/delete (`e`/`d`) for your latest own comment.
+- **Kanban / Scrum Board**: Agile board view (`B` / `:board`) using `/rest/agile/1.0` with board-configured columns, WIP indicators, active sprint remaining time, assignee filter chips (`w`), local fuzzy filtering (`/`), interactive board picker (`b`), and `H`/`L` card moves mapped to Jira workflow transitions.
 - **Offline-First Local Cache & Change Highlights**: Per-profile bundled SQLite cache that hydrates issues, comments, and saved filter counts immediately on startup while refreshing in the background, shows an `OFFLINE` banner when Jira is unreachable, and highlights issues and comments updated since you last viewed them (`●` dots and `NEW` badges).
 - **Command Palette, Dynamic Help & Themes**: Fuzzy command palette (`:` / `Ctrl+P`) over actions and recent issues with `open KEY` from anywhere, `?` help overlay generated from your live keymap, configurable `[keys]` overrides with startup validation warnings, and built-in **dark** and **light** themes (`:theme dark|light|toggle`).
 
@@ -43,13 +43,13 @@ Prebuilt release binaries are packaged via `cargo-dist` for **macOS** (`arm64`, 
 ### Homebrew (macOS & Linux)
 
 ```sh
-brew install your-org/tap/jtui
+brew install HieuDevs/tap/jtui
 ```
 
 Or tap first and install:
 
 ```sh
-brew tap your-org/tap
+brew tap HieuDevs/tap
 brew install jtui
 ```
 
@@ -59,10 +59,10 @@ Install the latest release binary automatically:
 
 ```sh
 curl --proto '=https' --tlsv1.2 -LsSf \
-  https://github.com/your-org/jtui/releases/latest/download/jtui-installer.sh | sh
+  https://github.com/HieuDevs/jtui/releases/latest/download/jtui-installer.sh | sh
 ```
 
-Or download a `.tar.xz` archive and matching `.sha256` checksum directly from [GitHub Releases](https://github.com/your-org/jtui/releases) for your target (`aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`).
+Or download a `.tar.xz` archive and matching `.sha256` checksum directly from [GitHub Releases](https://github.com/HieuDevs/jtui/releases) for your target (`aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`).
 
 ### Cargo (`cargo install`)
 
@@ -77,7 +77,7 @@ cargo install jtui --locked
 From a local checkout:
 
 ```sh
-git clone https://github.com/your-org/jtui.git
+git clone https://github.com/HieuDevs/jtui.git
 cd jtui
 cargo install --path . --locked
 ```
@@ -89,9 +89,9 @@ cargo build --release --locked
 ./target/release/jtui
 ```
 
-> Maintainers: replace `your-org` with your GitHub org/username and see [docs/RELEASING.md](docs/RELEASING.md) for setting up the external `homebrew-tap` repository and cutting releases. Release notes are tracked in [CHANGELOG.md](CHANGELOG.md).
+> Release notes are tracked in [CHANGELOG.md](CHANGELOG.md); maintainers can see [docs/RELEASING.md](docs/RELEASING.md) for Homebrew tap setup and cutting releases.
 
-### CLI Flags
+## First Run & CLI Flags
 
 ```sh
 jtui [--config PATH] [--profile NAME] [--log-level info|debug|jtui=trace]
@@ -152,12 +152,12 @@ theme = "dark"                   # dark | light
 
 [keys]
 # Unscoped overrides apply to all relevant screens; optional scope prefixes:
-# `global.`, `list.`, `detail.`, `image_viewer.`
+# `global.`, `list.`, `detail.`, `board.`, `image_viewer.`
 "ctrl+k" = "palette"
-"list.n" = "refresh"
+"list.r" = "refresh"
 ```
 
-Invalid `[keys]` chords, scopes, or action names are reported as startup validation warnings on stderr, in the startup footer toast, and inside the `?` help modal.
+Invalid `[keys]` chords, scopes, or action names (and unknown `[ui].theme` values) are reported as startup validation warnings on stderr, in the startup footer toast, and inside the `?` help modal.
 
 ## Keybindings
 
@@ -168,16 +168,17 @@ Footer hints and the `?` help overlay are generated directly from the active key
 | Context | Key | Action |
 |---|---|---|
 | Global | `Ctrl+C` | Quit immediately |
-| List / Detail / Viewer | `:` or `Ctrl+P` | Open Command Palette |
-| List / Detail / Viewer | `?` | Open keyboard shortcuts help overlay |
+| List / Detail / Board / Viewer | `:` or `Ctrl+P` | Open Command Palette |
+| List / Detail / Board / Viewer | `?` | Open keyboard shortcuts help overlay |
 | List | `j` / `k`, `↓` / `↑` | Move issue selection |
 | List | `Ctrl+D` / `Ctrl+U`, `PgDn` / `PgUp` | Page down / page up |
 | List | `g` / `G`, `Home` / `End` | Jump to top / bottom |
 | List | `Enter` | Open selected issue Detail screen |
 | List | `1`–`9` | Switch saved JQL filter |
-| List | `/` | Quick local fuzzy filter (`Enter` keep, `Esc` clear) |
+| List | `/` | Quick local fuzzy filter (`Enter` apply, `Esc` clear) |
 | List | `J` | Edit custom JQL bar (`Enter` run, `Ctrl+U` clear, `Esc` cancel) |
 | List | `t` | Open workflow transition modal |
+| List | `e` | Open edit-fields fuzzy picker |
 | List | `a` / `p` / `l` | Quick-edit assignee / priority / labels |
 | List | `n` | Create new issue (supports configured templates) |
 | List | `B` | Open Kanban / Scrum board |
@@ -207,9 +208,11 @@ Footer hints and the `?` help overlay are generated directly from the active key
 | Board | `H` / `L` | Move focused card left / right (triggers Jira transition) |
 | Board | `Enter` | Open focused card in Detail screen |
 | Board | `/` / `w` / `b` | Local fuzzy filter / cycle assignee filter / switch board |
-| Board | `v` / `Esc` | Return to List screen |
+| Board | `t` / `c` / `e` / `a` / `p` / `n` | Transition / comment / edit / assign / priority / new issue |
+| Board | `o` / `y` / `Y` / `r` | Open in browser / copy key / copy URL / refresh board |
+| Board | `v` / `Esc` / `q` | Return to List screen |
 | Image Viewer | `h` / `l`, `←` / `→` | Previous / next image attachment |
-| Image Viewer | `+` / `-` | Zoom in / zoom out (`50%`–`400%`) |
+| Image Viewer | `+` (`=`) / `-` (`_`) | Zoom in / zoom out (`50%`–`400%`) |
 | Image Viewer | `z` / `f` / `0` | Toggle Fit / 100% zoom |
 | Image Viewer | `o` / `s` | Open with OS app / Save to Downloads |
 | Image Viewer | `Esc` / `q` | Return to Detail screen |
@@ -218,9 +221,9 @@ Footer hints and the `?` help overlay are generated directly from the active key
 
 | Modal | Key | Action |
 |---|---|---|
-| Transition Modal | `Type`, `↑`/`↓`, `Enter` | Fuzzy-filter and pick transition |
-| Transition Form | `Tab` / `Shift+Tab`, `j`/`k`, `Space`, `/` | Navigate fields, toggle options, filter multi-select |
-| Transition Form | `Ctrl+S` / `Esc` | Validate & apply transition / back |
+| Transition / Field / Board Picker | `Type`, `↑`/`↓`, `Enter`, `Esc` | Fuzzy-filter, select, or cancel |
+| Dynamic Forms (Transition / Edit / Create) | `Tab` / `Shift+Tab`, `j`/`k`, `Space`, `/` | Navigate fields, toggle options, filter multi-select |
+| Dynamic Forms | `Ctrl+E` (Create) / `Ctrl+S` / `Esc` | Open Markdown description composer / submit / back |
 | Comment Composer | `@` | Trigger assignable-user mention autocomplete |
 | Comment Composer | `Ctrl+V` | Paste clipboard image (uploads PNG attachment & inserts reference) or text |
 | Comment Composer | `Ctrl+E` (or `Ctrl+G`) | Suspend TUI and edit draft in `$VISUAL` / `$EDITOR` |
@@ -235,9 +238,9 @@ Supported palette commands (leading `:` optional):
 - `move <status>` / `transition [status]` — open workflow transition modal (auto-matching `<status>`)
 - `edit [field]` / `assign [me|none|<user>]` / `priority [value]` / `label [tag]` — edit issue fields
 - `new [type|template]` / `subtask [template]` — create a new issue or sub-task
-- `board [id|pick|query]` — open or switch Kanban / Scrum board
+- `board [id|pick|query]` / `boards` — open or switch Kanban / Scrum board
 - `comment` — open Markdown comment composer
-- `jql <query>` — run an arbitrary JQL query from any page (or `jql` to edit in List)
+- `jql [query]` — run an arbitrary JQL query from any page (or `jql` to edit in List)
 - `filter <name|number>` — switch saved JQL filter
 - `browser` — open active issue in web browser
 - `copy key` / `copy url` — copy issue key or browse URL to clipboard
@@ -248,7 +251,7 @@ Supported palette commands (leading `:` optional):
 
 ## Terminal Image Support Matrix
 
-`jtui` probes terminal graphics capabilities at startup (`Picker::from_query_stdio`) before entering the alternate screen and falls back cleanly when native graphics are unavailable.
+`jtui` probes terminal graphics capabilities at startup (with a bounded 400 ms timeout) before entering the alternate screen and falls back cleanly when native graphics are unavailable.
 
 | Terminal | Native Protocol | Notes |
 |---|---|---|
@@ -277,20 +280,27 @@ cargo run --example image_demo
 | Issue search pagination | `POST /rest/api/3/search/jql` (`nextPageToken` / `isLast`) | `POST /rest/api/2/search` (`startAt` / `maxResults` / `total`) |
 | Rich text & composer | Atlassian Document Format (ADF JSON) | Jira wiki markup (`h1.`, `*bold*`, `{code}`, `||table||`, `!img.png!`) |
 | Mentions | ADF `mention` node with `accountId` | Wiki `[~username]` token |
-| Assignable users | `/rest/api/3/user/assignable/search?issueKey=&query=` | `/rest/api/2/user/assignable/search?issueKey=&username=` |
+| Assignable users | `/rest/api/3/user/assignable/search?issueKey=\|project=&query=` | `/rest/api/2/user/assignable/search?issueKey=\|project=&username=` |
 | Attachments | Authenticated fetch following redirects (`content` URL); multipart upload (`X-Atlassian-Token: no-check`) to `/rest/api/3/issue/{key}/attachments` | Same download (`/secure/attachment/{id}/{name}`); multipart upload (`X-Atlassian-Token: no-check`) to `/rest/api/2/issue/{key}/attachments` |
-| Composer `Ctrl+V` pasted images | Uploads PNG attachment and inserts a `[Attachment: name.png]` text reference (see Cloud REST limitation below) | Uploads PNG attachment and inserts `!name.png\|thumbnail!` for native inline rendering |
-
-> **Jira Cloud inline image limitation (`Ctrl+V` paste):** Jira Cloud's ADF `mediaSingle` / `media` node requires an internal Atlassian Media-Services file UUID (`attrs.id`) and `collection`, which Jira Cloud's public REST attachment upload endpoint (`POST /rest/api/3/issue/{key}/attachments`) does not return (it exposes only the numeric attachment ID and `content` download URL). Because passing a numeric attachment ID in ADF `media` fails validation or renders broken media, `jtui` uploads the pasted PNG as an issue attachment and composes Markdown `![name.png](name.png)` into a clean ADF text reference (`[Attachment: name.png]`) on Cloud, while Jira Data Center / Server composes it into native `!name.png|thumbnail!` wiki markup.
+| Agile board API | `/rest/agile/1.0` | Same (`/rest/agile/1.0`) |
+| Composer `Ctrl+V` pasted images | Uploads PNG attachment and inserts `[Attachment: name.png]` text reference | Uploads PNG attachment and inserts `!name.png\|thumbnail!` for native inline rendering |
 
 ## Troubleshooting
 
 - **Terminal does not answer startup queries (slow SSH, serial consoles, minimal terminals, multiplexers):** `jtui` never crashes if a terminal ignores control-sequence queries (such as `CSI 6n` cursor-position reports or graphics capability probes). Startup uses a fullscreen viewport that does not require cursor-position replies, bounds the image capability query timeout (400 ms), logs a warning to the rolling log file, and falls back automatically to Unicode half-blocks (`8x16` default cell size) and `80x24` if terminal size queries fail. To skip startup graphics probing entirely on slow links, set `image_protocol = "halfblocks"` (or `"off"`) under `[ui]` in `config.toml`.
 - **Images render as half-blocks inside `tmux`:** `tmux` blocks terminal capability queries and native graphics escape sequences by default. Add `set -g allow-passthrough on` to `~/.tmux.conf`, reload your tmux config (`tmux source-file ~/.tmux.conf`), and restart `jtui` (or set `[ui] image_protocol = "halfblocks"` to silence the one-time tmux hint).
 
+## Known Limitations
+
+- **Jira Cloud inline pasted images (`Ctrl+V`)**: Jira Cloud's public REST attachment upload endpoint does not return the internal Media-Services UUID required for ADF `mediaSingle` nodes, so Cloud pastes attach the PNG and insert a `[Attachment: filename]` text reference (Data Center inserts native `!filename|thumbnail!` wiki markup). Clipboard image paste is also unavailable inside the create-issue description composer until the issue exists.
+- **Kanban / Scrum board**: Board view is swimlane-free and fetched live (not SQLite-cached offline). Picking a board or toggling `:theme` updates the running session without rewriting `config.toml` on disk.
+- **Editing & comments**: Custom fields outside the default detail field list open blank in the edit form (`PUT` still updates them cleanly), and `e`/`d` on the Comments tab target your most recent comment.
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#12-known-limitations) for the complete technical list.
+
 ## Development
 
-All tests run completely offline using `wiremock`, anonymised fixtures under `tests/fixtures/{cloud,dc}/`, and `insta` `TestBackend` snapshots — no live Jira instance or credentials are ever used.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the module map and architecture overview. All tests run completely offline using `wiremock`, anonymised fixtures under `tests/fixtures/{cloud,dc}/`, and `insta` `TestBackend` snapshots — no live Jira instance or credentials are ever used.
 
 ```sh
 cargo fmt --all -- --check

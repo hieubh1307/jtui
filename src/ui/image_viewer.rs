@@ -1,4 +1,4 @@
-//! Full-screen attachment Image Viewer matching `docs/design/mockup-B.txt` screen B5.
+//! Full-screen attachment Image Viewer with gallery strip, zoom controls, and protocol status.
 
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};

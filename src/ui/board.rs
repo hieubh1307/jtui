@@ -1,4 +1,4 @@
-//! Kanban / Scrum board view and Agile board picker overlay matching `docs/design/mockup-C.txt` C1.
+//! Kanban / Scrum board view and Agile board picker overlay.
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -20,7 +20,7 @@ const CARD_HEIGHT: u16 = 6;
 /// Height in terminal rows of the selected card in the focused column (includes `◀ H move  Enter open  move L ▶`).
 const SELECTED_CARD_HEIGHT: u16 = 7;
 
-/// Renders the Kanban / Scrum board screen matching `docs/design/mockup-C.txt` screen C1.
+/// Renders the Kanban / Scrum board screen with sprint header, filters, and status columns.
 pub fn render_board(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) {
     if area.width < 12 || area.height < 6 {
         return;
@@ -875,7 +875,7 @@ fn wrap_card_summary(summary: &str, max_width: usize, max_lines: usize) -> Vec<S
     lines
 }
 
-/// Compact single-character priority icon for Kanban cards matching mockup C1 (`▲`, `═`, `▼`).
+/// Compact single-character priority icon for Kanban cards (`▲`, `═`, `▼`).
 fn priority_compact_glyph(priority: Option<&str>) -> &'static str {
     match priority.unwrap_or_default().to_ascii_lowercase().as_str() {
         "highest" | "blocker" | "critical" | "high" => "▲",

@@ -79,7 +79,7 @@ impl ZoomMode {
     }
 }
 
-/// State backing the full-screen attachment Image Viewer (`docs/design/mockup-B.txt` screen B5).
+/// State backing the full-screen attachment Image Viewer screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImageViewerState {
     /// Issue key owning these attachments.

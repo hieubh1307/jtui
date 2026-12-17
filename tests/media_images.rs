@@ -30,8 +30,8 @@ const CLOUD_ISSUE_JSON: &str = include_str!("fixtures/cloud/issue_detail.json");
 const DC_ISSUE_JSON: &str = include_str!("fixtures/dc/issue_detail.json");
 
 fn load_probe_png_bytes() -> Vec<u8> {
-    fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/design/probe.png"))
-        .expect("docs/design/probe.png should exist")
+    fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/probe.png"))
+        .expect("tests/fixtures/probe.png should exist")
 }
 
 fn build_rich_cloud_issue() -> Issue {

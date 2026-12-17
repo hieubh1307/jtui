@@ -8,7 +8,7 @@ use directories::ProjectDirs;
 
 use crate::media::MediaError;
 
-/// Default maximum disk cache size in bytes (500 MB per PLAN §6).
+/// Default maximum disk cache size in bytes (500 MB).
 pub const DEFAULT_MAX_CACHE_BYTES: u64 = 500 * 1024 * 1024;
 
 /// Disk-backed LRU cache for downloaded Jira attachments.

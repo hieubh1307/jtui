@@ -8,7 +8,7 @@ use crate::domain::Attachment;
 ///
 /// Jira Cloud ADF `media.attrs.id` is a Media-Services UUID rather than the REST attachment ID,
 /// so resolution prefers `filename` matching (exact, case-insensitive, basename) before checking
-/// direct attachment ID and finally falling back to image appearance order (PLAN §4).
+/// direct attachment ID and finally falling back to image appearance order.
 #[derive(Debug, Clone, Default)]
 pub struct AttachmentIndex {
     attachments: Vec<Attachment>,
