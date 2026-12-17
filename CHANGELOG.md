@@ -1,0 +1,52 @@
+# Changelog
+
+All notable changes to `jtui` will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-17
+
+Initial release of `jtui`, a standalone terminal UI client for Jira Cloud and Jira Data Center / Server.
+
+### Added
+
+- **Backends & Authentication**:
+  - Automatic Jira Cloud (REST v3 + ADF) and Jira Data Center / Server (REST v2 + Jira wiki markup) detection via `/rest/api/2/serverInfo`.
+  - Basic (`email:token` / `username:password`) and Bearer PAT authentication via environment variables (`token_env`) or shell commands (`token_command`), with secret redaction in logs.
+  - Automatic HTTP `429 Retry-After` and `503` exponential backoff with jitter and bounded request concurrency.
+  - Multi-profile TOML configuration (`~/.config/jtui/config.toml`) and an interactive first-run setup prompt.
+- **Issue List & Responsive Preview**:
+  - Saved numbered JQL filters (`1`–`9`), inline JQL editing (`J`), local Unicode/diacritic-aware fuzzy filtering (`/`), scroll-to-end pagination, and status category badges.
+  - Automatic side-by-side preview split when terminal width reaches `preview_min_width` (default `160` cols).
+- **Stacked Issue Detail & Rich-Text Rendering**:
+  - Breadcrumb navigation stack pushing linked issues and sub-tasks (`Enter` push, `Esc` pop).
+  - Tabs for **Overview**, **Comments**, **Attachments**, and **Links & Subtasks**.
+  - Unified rich-text `Doc` renderer supporting both Atlassian Document Format (ADF) and Jira wiki markup: headings, lists, task checkboxes, fenced code blocks, quotes, callout panels, proportional wrapped tables, mentions, links, status pills, and UTF-8/CJK/Vietnamese width-safe wrapping.
+  - Open in OS browser (`o`) and copy issue key or browse URL (`y` / `Y`).
+- **Inline Images, Attachments & Viewer**:
+  - Terminal graphics protocol auto-detection (`Kitty`, `iTerm2`, `Sixel`, or Unicode half-blocks fallback) with one-time `tmux` passthrough guidance.
+  - Lazy inline image loading in Overview and Comments, Attachments tab thumbnails, LRU disk cache, and full-screen gallery Image Viewer with zoom (`+`/`-`/`z`), OS open (`o`), and Save to Downloads (`s`).
+  - Local file attachment uploads (`u` / `:upload`) with shell-style path completion and upload progress toasts.
+- **Workflow Transitions, Editing & Creation**:
+  - Fuzzy transition picker (`t` / `:move`) with dynamically generated forms for required and optional Jira fields (select, multi-select with tags, text, textarea, number, date/datetime, debounced user picker, optional Markdown note) and inline per-field validation error mapping.
+  - Field editing via `editmeta` (`e` picker plus `a` assign, `p` priority, `l` labels, and palette `:edit` / `:assign` / `:priority` / `:label`).
+  - Issue and sub-task creation via `createmeta` (`n` / `N` / `:new` / `:subtask`) with profile-configured `[[profiles.<name>.templates]]`.
+- **Markdown Comment Composer**:
+  - Inline multi-line editing (`c`) and external `$VISUAL` / `$EDITOR` round-trip (`Ctrl+E`), `@` assignable-user mention autocomplete, `Ctrl+V` clipboard image paste + upload, live rendered ADF / Wiki preview (`Ctrl+P`), and edit/delete (`e`/`d`) for your own comments.
+- **Kanban / Scrum Board**:
+  - Agile board view (`B` / `:board`) backed by `/rest/agile/1.0`, displaying board columns, WIP limits, active sprint remaining time, assignee filter chips (`w`), local fuzzy filter (`/`), board picker (`b`), and `H`/`L` card moves routed through Jira transitions.
+- **Offline-First Local Cache & Change Highlights**:
+  - Per-profile bundled SQLite cache hydrating List, Detail, Comments, and saved filter counts immediately at startup with background refresh and an `OFFLINE` banner on network failure.
+  - "Changed since last seen" indicators (`●` dots on List, status-change banners and `NEW` comment badges on Detail).
+- **Command Palette, Help & Themes**:
+  - Fuzzy command palette (`:` / `Ctrl+P`) across actions and recent issues, dynamic `?` help overlay generated from the live keymap, configurable `[keys]` overrides with startup validation warnings, and built-in dark and light themes.
+- **Packaging & CI**:
+  - `cargo-dist` configuration and GitHub Actions release pipeline for macOS (`arm64`, `x86_64`) and Linux (`x86_64`, `arm64`) binaries, shell installer, and automated Homebrew tap publishing.
+  - GitHub Actions CI workflow running `cargo fmt`, `cargo clippy -D warnings`, `cargo test`, and release build verification on PRs.
+  - Homebrew tap formula template (`packaging/homebrew/Formula/jtui.rb`) and release guide (`docs/RELEASING.md`).
+
+[Unreleased]: https://github.com/your-org/jtui/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/your-org/jtui/releases/tag/v0.1.0

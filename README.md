@@ -10,8 +10,10 @@ A fast, standalone terminal UI client for **Jira Cloud** and **Jira Data Center 
 - **Issue List & Responsive Preview**: Numbered saved JQL filters (`1`–`9`), inline JQL editing (`J`), instant local fuzzy filtering (`/`, Unicode/diacritic-aware via `nucleo-matcher`), lazy scroll-to-end pagination, status category badges, and an automatic live preview split when terminal width ≥ `preview_min_width` (default `160` cols).
 - **Stacked Issue Detail Views**: Breadcrumb navigation stack (`Enter` pushes linked issues/subtasks, `Esc` pops back), tabs for **Overview**, **Comments**, **Attachments**, and **Links & Subtasks**, rich-text rendering (headings, lists, task lists, code blocks, callout panels, quotes, tables, mentions, links, status pills), browser launch (`o`), and clipboard copy (`y` / `Y`).
 - **Inline Images, Uploads & Full-Screen Viewer**: Auto-detected terminal graphics protocols (Kitty, iTerm2, Sixel, or Unicode half-blocks fallback), lazy inline images in descriptions and comments, Attachments tab thumbnails, local file uploads (`u` / `:upload`) with path completion and progress toasts, full-screen gallery viewer with zoom (`+`/`-`/`z`), OS open (`o`), Save to Downloads (`s`), and an LRU disk cache.
-- **Workflow Transitions with Dynamic Required Fields**: Fuzzy transition picker (`t` or `:move <status>`), instant submission for field-less transitions, and dynamically generated forms for required/optional fields (single-select, multi-select with tags, text, textarea, number, date/datetime, debounced assignable-user picker, optional Markdown note) with client- and server-side per-field validation.
+- **Workflow Transitions, Field Editing & Issue Creation**: Fuzzy transition picker (`t` or `:move <status>`) and `editmeta`/`createmeta`-driven forms for editing fields (`e`, `a` assign, `p` priority, `l` labels) and creating issues or sub-tasks (`n` / `N` with reusable `[[profiles.<name>.templates]]`), supporting single/multi-select, tags, text, textarea, number, date/datetime, debounced assignable-user pickers, and per-field server validation errors.
 - **Markdown Comment Composer**: Inline multi-line editing (`c`) or external `$VISUAL` / `$EDITOR` (`Ctrl+E`), clipboard image paste (`Ctrl+V`, saving a temporary PNG, uploading as an issue attachment, and inserting an image reference), `@` mention autocomplete (`@[Display Name](id)` → ADF mention on Cloud / `[~username]` on DC), live rendered ADF/Wiki preview (`Ctrl+P`), and edit/delete (`e`/`d`) for your own comments.
+- **Kanban / Scrum Board**: Agile board view (`B` / `:board`) using `/rest/agile/1.0` with board-configured columns, WIP indicators, active sprint info, assignee filter chips (`w`), local fuzzy filtering (`/`), interactive board picker (`b`), and `H`/`L` card moves mapped to Jira workflow transitions.
+- **Offline-First Local Cache & Change Highlights**: Per-profile bundled SQLite cache that hydrates issues, comments, and saved filter counts immediately on startup while refreshing in the background, shows an `OFFLINE` banner when Jira is unreachable, and highlights issues and comments updated since you last viewed them (`●` dots and `NEW` badges).
 - **Command Palette, Dynamic Help & Themes**: Fuzzy command palette (`:` / `Ctrl+P`) over actions and recent issues with `open KEY` from anywhere, `?` help overlay generated from your live keymap, configurable `[keys]` overrides with startup validation warnings, and built-in **dark** and **light** themes (`:theme dark|light|toggle`).
 
 ## Text UI Preview
@@ -36,25 +38,64 @@ A fast, standalone terminal UI client for **Jira Cloud** and **Jira Data Center 
 
 ## Install
 
-Requires a recent stable Rust toolchain (MSRV 1.99).
+Prebuilt release binaries are packaged via `cargo-dist` for **macOS** (`arm64`, `x86_64`) and **Linux** (`x86_64`, `arm64`) with SQLite bundled and rustls TLS (no system `libsqlite3`, `OpenSSL`, or `libchafa` required).
+
+### Homebrew (macOS & Linux)
 
 ```sh
-git clone <repo-url>
+brew install your-org/tap/jtui
+```
+
+Or tap first and install:
+
+```sh
+brew tap your-org/tap
+brew install jtui
+```
+
+### Prebuilt Binary (Shell Installer / GitHub Releases)
+
+Install the latest release binary automatically:
+
+```sh
+curl --proto '=https' --tlsv1.2 -LsSf \
+  https://github.com/your-org/jtui/releases/latest/download/jtui-installer.sh | sh
+```
+
+Or download a `.tar.xz` archive and matching `.sha256` checksum directly from [GitHub Releases](https://github.com/your-org/jtui/releases) for your target (`aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`).
+
+### Cargo (`cargo install`)
+
+Requires a recent stable Rust toolchain (MSRV 1.99).
+
+From crates.io (once published):
+
+```sh
+cargo install jtui --locked
+```
+
+From a local checkout:
+
+```sh
+git clone https://github.com/your-org/jtui.git
 cd jtui
-cargo install --path .
+cargo install --path . --locked
 ```
 
 Or build without installing:
 
 ```sh
-cargo build --release
+cargo build --release --locked
 ./target/release/jtui
 ```
 
-CLI flags:
+> Maintainers: replace `your-org` with your GitHub org/username and see [docs/RELEASING.md](docs/RELEASING.md) for setting up the external `homebrew-tap` repository and cutting releases. Release notes are tracked in [CHANGELOG.md](CHANGELOG.md).
+
+### CLI Flags
 
 ```sh
 jtui [--config PATH] [--profile NAME] [--log-level info|debug|jtui=trace]
+jtui --version
 ```
 
 On first run without an existing config file, `jtui` launches an interactive setup prompt to create `~/.config/jtui/config.toml`. Tokens are never written to disk or printed to logs (`Authorization` and `Cookie` headers are redacted).
@@ -75,6 +116,13 @@ token_env = "JIRA_API_TOKEN"     # env var holding your API token
 # token_command = "security find-generic-password -s jtui -w"
 default_project = "PROJ"
 deployment = "auto"              # auto | cloud | datacenter
+# board_id = 42                  # optional default Agile board for `B` / `:board`
+
+[[profiles.cloud.templates]]
+name = "Bug report"
+issuetype = "Bug"
+summary_prefix = "[Bug] "
+description = "## Steps to reproduce\n\n1. \n\n## Expected\n\n## Actual\n"
 
 [[profiles.cloud.filters]]
 name = "My issues"
@@ -130,6 +178,9 @@ Footer hints and the `?` help overlay are generated directly from the active key
 | List | `/` | Quick local fuzzy filter (`Enter` keep, `Esc` clear) |
 | List | `J` | Edit custom JQL bar (`Enter` run, `Ctrl+U` clear, `Esc` cancel) |
 | List | `t` | Open workflow transition modal |
+| List | `a` / `p` / `l` | Quick-edit assignee / priority / labels |
+| List | `n` | Create new issue (supports configured templates) |
+| List | `B` | Open Kanban / Scrum board |
 | List | `c` | Open comment composer |
 | List | `o` | Open selected issue in web browser |
 | List | `y` / `Y` | Copy issue key / issue browse URL |
@@ -141,13 +192,22 @@ Footer hints and the `?` help overlay are generated directly from the active key
 | Detail | `i` | Open full-screen Image Viewer |
 | Detail | `t` | Open workflow transition modal |
 | Detail | `c` | Write new comment (switches to Comments tab) |
-| Detail | `e` / `d` | Edit / delete your latest comment (on Comments tab) |
+| Detail | `e` / `d` | Edit field (or edit/delete your latest comment on Comments tab) |
+| Detail | `a` / `p` / `l` | Quick-edit assignee / priority / labels |
+| Detail | `n` / `N` | Create new issue / create sub-task under current issue |
+| Detail | `B` | Open Kanban / Scrum board |
 | Detail | `o` | Open issue in browser (or open attachment with OS app on Attachments tab) |
 | Detail | `s` | Save selected attachment to Downloads (on Attachments tab) |
 | Detail | `u` | Upload a local file attachment (path input with Tab completion) |
 | Detail | `y` / `Y` | Copy issue key / issue browse URL |
 | Detail | `r` | Reload issue from Jira |
 | Detail | `Esc` / `q` | Pop back to previous screen |
+| Board | `h` / `l`, `←` / `→` | Focus previous / next column |
+| Board | `j` / `k`, `↑` / `↓`, `g` / `G` | Move card selection within column |
+| Board | `H` / `L` | Move focused card left / right (triggers Jira transition) |
+| Board | `Enter` | Open focused card in Detail screen |
+| Board | `/` / `w` / `b` | Local fuzzy filter / cycle assignee filter / switch board |
+| Board | `v` / `Esc` | Return to List screen |
 | Image Viewer | `h` / `l`, `←` / `→` | Previous / next image attachment |
 | Image Viewer | `+` / `-` | Zoom in / zoom out (`50%`–`400%`) |
 | Image Viewer | `z` / `f` / `0` | Toggle Fit / 100% zoom |
@@ -173,6 +233,9 @@ Supported palette commands (leading `:` optional):
 
 - `open <KEY>` or bare `<KEY>` (e.g. `PROJ-1042`) — jump directly to any issue from any screen
 - `move <status>` / `transition [status]` — open workflow transition modal (auto-matching `<status>`)
+- `edit [field]` / `assign [me|none|<user>]` / `priority [value]` / `label [tag]` — edit issue fields
+- `new [type|template]` / `subtask [template]` — create a new issue or sub-task
+- `board [id|pick|query]` — open or switch Kanban / Scrum board
 - `comment` — open Markdown comment composer
 - `jql <query>` — run an arbitrary JQL query from any page (or `jql` to edit in List)
 - `filter <name|number>` — switch saved JQL filter

@@ -500,3 +500,42 @@
 ### Notes for P1f
 - `rusqlite` is configured with the `bundled` feature so release artifacts built via `cargo-dist` across macOS/Linux targets do not require a preinstalled system `libsqlite3`.
 - All Definition of Done checks (`cargo fmt --all -- --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test --all`, `cargo build --release`) pass cleanly.
+
+
+## P1f — Packaging
+
+### What was built
+- **Crate packaging metadata & `cargo-dist` build profile (`Cargo.toml`, `dist-workspace.toml`)**:
+  - Completed `Cargo.toml` publish metadata (`readme`, `repository`, `homepage`, `keywords`, `categories`) and a lean `exclude` list (retaining `docs/design/probe.png` required by tests and `examples/image_demo.rs`, while excluding repo/CI/internal docs) so `cargo package` and `cargo install` produce a clean crate with zero warnings.
+  - Added `[profile.dist]` (`inherits = "release"`, `lto = "thin"`) and `dist-workspace.toml` targeting `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`, and `aarch64-unknown-linux-gnu` with `ci = "github"`, `installers = ["shell", "homebrew"]`, `tap = "your-org/homebrew-tap"`, `formula = "jtui"`, `publish-jobs = ["homebrew"]`, `pr-run-mode = "plan"`, `.tar.xz` archives, and GitHub artifact build provenance attestations.
+- **GitHub Actions CI & release pipelines (`.github/workflows/ci.yml`, `.github/workflows/release.yml`)**:
+  - Added `.github/workflows/ci.yml` running `cargo fmt --all -- --check`, `cargo clippy --all-targets --all-features --locked -- -D warnings` (Ubuntu & macOS), `cargo test --all --locked` (Ubuntu & macOS), `cargo build --release --locked` with `--version` smoke test, and `cargo package --list --locked` on PRs and pushes to `main`.
+  - Added `.github/workflows/release.yml` implementing the tag-driven `cargo-dist` pipeline (`plan` on PRs and `v*.*.*` tags, `build-local-artifacts` across the 4 macOS/Linux targets with provenance attestations, `build-global-artifacts` generating `jtui-installer.sh` + `jtui.rb` + checksums, `host` creating the draft GitHub Release, `publish-homebrew-formula` pushing `Formula/jtui.rb` to `your-org/homebrew-tap` via `HOMEBREW_TAP_TOKEN`, and `announce`).
+- **Homebrew tap formula template & release documentation (`packaging/homebrew/Formula/jtui.rb`, `docs/RELEASING.md`)**:
+  - Added a syntactically validated (`ruby -c`) Homebrew tap formula template (`class Jtui < Formula`) covering macOS ARM64/Intel and Linux ARM64/Intel `.tar.xz` archives, installing `jtui` + docs, and testing `jtui --version`.
+  - Added `docs/RELEASING.md` documenting one-time placeholder replacement (`your-org`), creating the external `homebrew-tap` repository and `HOMEBREW_TAP_TOKEN` secret, automated tag releases via `cargo-dist`, crates.io publishing for `cargo install`, manual Homebrew formula updates, and the pre-release terminal matrix check.
+- **Documentation & Changelog (`README.md`, `CHANGELOG.md`)**:
+  - Updated `README.md` with complete installation instructions (Homebrew tap, shell installer / GitHub Releases, `cargo install jtui --locked`, local checkout/source build) and refreshed feature, configuration, keybinding, and command-palette summaries for the `0.1.0` release.
+  - Started `CHANGELOG.md` at `0.1.0` following Keep a Changelog + SemVer.
+- **Packaging verification tests (`tests/packaging.rs`)**:
+  - Added integration tests validating `Cargo.toml` metadata and `[profile.dist]`, `dist-workspace.toml` targets/installers/Homebrew tap settings, `.github/workflows/{ci,release}.yml` coverage, Homebrew formula version/target alignment, and `CHANGELOG.md` / `README.md` release documentation.
+
+### Files touched
+- `Cargo.toml`
+- `dist-workspace.toml`
+- `.github/workflows/ci.yml`
+- `.github/workflows/release.yml`
+- `packaging/homebrew/Formula/jtui.rb`
+- `docs/RELEASING.md`
+- `CHANGELOG.md`
+- `README.md`
+- `tests/packaging.rs`
+- `docs/PROGRESS.md`
+
+### Known gaps / TODOs
+- Placeholder GitHub organization `your-org` is used across `Cargo.toml`, `dist-workspace.toml`, `.github/workflows/release.yml`, `packaging/homebrew/Formula/jtui.rb`, `README.md`, and `CHANGELOG.md` per repository anonymisation rules; replace `your-org` and create the external `<org>/homebrew-tap` repository + `HOMEBREW_TAP_TOKEN` secret before tagging `v0.1.0`.
+- `cargo-dist` CLI (`dist`) was not installed in the local build environment, so `.github/workflows/release.yml` was authored to match `cargo-dist` v0.31.0; run `dist plan` (and optionally `dist generate`) after substituting the real GitHub owner.
+
+### Notes for next steps
+- All planned milestones (`M0`–`M6`, `P1a`–`P1f`) from `docs/PLAN.md` are now complete.
+- Pre-release manual verification against the terminal matrix (`iTerm2`, `Kitty`/`Ghostty`, `WezTerm`, `Terminal.app`, `tmux`) is tracked in `docs/RELEASING.md`.

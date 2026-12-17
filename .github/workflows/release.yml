@@ -1,0 +1,268 @@
+# Release workflow powered by cargo-dist (https://opensource.axo.dev/cargo-dist/).
+# Configured by `dist-workspace.toml` for macOS (arm64, x86_64) and Linux (x86_64, arm64),
+# plus GitHub Releases, shell installer, and Homebrew tap publication.
+#
+# Before cutting your first release:
+# 1. Replace `your-org` in `Cargo.toml`, `dist-workspace.toml`, and this file.
+# 2. Create `your-org/homebrew-tap` and add a `HOMEBREW_TAP_TOKEN` Actions secret.
+# 3. Optionally run `dist generate` locally to keep this file synced with `cargo-dist`.
+
+name: Release
+
+permissions:
+  contents: read
+
+on:
+  pull_request:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+*"
+
+env:
+  CARGO_DIST_VERSION: "0.31.0"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # Run `dist plan` to validate `dist-workspace.toml` on PRs and compute the release matrix on tags.
+  plan:
+    name: Plan release
+    runs-on: ubuntu-22.04
+    outputs:
+      val: ${{ steps.plan.outputs.manifest }}
+      tag: ${{ !github.event.pull_request && github.ref_name || '' }}
+      tag-flag: ${{ !github.event.pull_request && format('--tag={0}', github.ref_name) || '' }}
+      publishing: ${{ !github.event.pull_request }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: Install cargo-dist
+        shell: bash
+        run: |
+          curl --proto '=https' --tlsv1.2 -LsSf \
+            "https://github.com/axodotdev/cargo-dist/releases/download/v${CARGO_DIST_VERSION}/cargo-dist-installer.sh" \
+            | sh
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Run dist plan
+        id: plan
+        shell: bash
+        run: |
+          TAG_FLAG=""
+          if [[ "${{ !github.event.pull_request }}" == "true" ]]; then
+            TAG_FLAG="--tag=${{ github.ref_name }}"
+          fi
+          dist plan ${TAG_FLAG} --output-format=json > plan-dist-manifest.json
+          echo "dist plan ran successfully"
+          cat plan-dist-manifest.json
+          echo "manifest=$(jq -c . plan-dist-manifest.json)" >> "$GITHUB_OUTPUT"
+
+  # Build target-specific archives for macOS (arm64, x86_64) and Linux (x86_64, arm64).
+  build-local-artifacts:
+    name: Build (${{ matrix.targets[0] }})
+    needs: plan
+    if: ${{ needs.plan.outputs.publishing == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.plan.outputs.val).ci.github.artifacts_matrix }}
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ join(matrix.targets, ',') }}
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+      - name: Install cargo-dist
+        shell: bash
+        run: |
+          curl --proto '=https' --tlsv1.2 -LsSf \
+            "https://github.com/axodotdev/cargo-dist/releases/download/v${CARGO_DIST_VERSION}/cargo-dist-installer.sh" \
+            | sh
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Build local artifacts
+        id: cargo-dist
+        shell: bash
+        run: |
+          dist build ${{ needs.plan.outputs.tag-flag }} \
+            --print=linkage \
+            --output-format=json \
+            ${{ matrix.dist_args }} > dist-manifest.json
+          echo "paths<<EOF" >> "$GITHUB_OUTPUT"
+          jq --raw-output ".artifacts[]?.path | select( . != null )" dist-manifest.json >> "$GITHUB_OUTPUT"
+          echo "EOF" >> "$GITHUB_OUTPUT"
+      - name: Generate artifact build provenance attestation
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            target/distrib/*.tar.xz
+            target/distrib/*.tar.gz
+      - name: Upload local artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: artifacts-build-local-${{ join(matrix.targets, '_') }}
+          path: |
+            target/distrib/*.tar.*
+            target/distrib/*.sha256
+            dist-manifest.json
+
+  # Assemble cross-platform installers (shell installer, Homebrew formula, checksums).
+  build-global-artifacts:
+    name: Build global artifacts
+    needs:
+      - plan
+      - build-local-artifacts
+    if: ${{ needs.plan.outputs.publishing == 'true' }}
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: Install cargo-dist
+        shell: bash
+        run: |
+          curl --proto '=https' --tlsv1.2 -LsSf \
+            "https://github.com/axodotdev/cargo-dist/releases/download/v${CARGO_DIST_VERSION}/cargo-dist-installer.sh" \
+            | sh
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Download local artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: artifacts-build-local-*
+          path: target/distrib/
+          merge-multiple: true
+      - name: Build global artifacts
+        shell: bash
+        run: |
+          dist build ${{ needs.plan.outputs.tag-flag }} \
+            --output-format=json \
+            --artifacts=global > dist-manifest.json
+      - name: Upload global artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: artifacts-build-global
+          path: |
+            target/distrib/*
+            dist-manifest.json
+
+  # Create a draft GitHub Release and upload all local + global release artifacts.
+  host:
+    name: Host GitHub Release
+    needs:
+      - plan
+      - build-local-artifacts
+      - build-global-artifacts
+    if: ${{ needs.plan.outputs.publishing == 'true' }}
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: Install cargo-dist
+        shell: bash
+        run: |
+          curl --proto '=https' --tlsv1.2 -LsSf \
+            "https://github.com/axodotdev/cargo-dist/releases/download/v${CARGO_DIST_VERSION}/cargo-dist-installer.sh" \
+            | sh
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: artifacts-*
+          path: target/distrib/
+          merge-multiple: true
+      - name: Create draft release and upload artifacts
+        shell: bash
+        run: |
+          dist host ${{ needs.plan.outputs.tag-flag }} \
+            --steps=create \
+            --steps=upload \
+            --output-format=json > dist-manifest.json
+
+  # Push the generated Homebrew formula (`Formula/jtui.rb`) to `your-org/homebrew-tap`.
+  publish-homebrew-formula:
+    name: Publish Homebrew formula
+    needs:
+      - plan
+      - host
+    if: ${{ needs.plan.outputs.publishing == 'true' }}
+    runs-on: ubuntu-22.04
+    env:
+      GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+      HOMEBREW_TAP_REPO: your-org/homebrew-tap
+    steps:
+      - name: Checkout homebrew-tap repository
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.HOMEBREW_TAP_REPO }}
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+      - name: Download generated Homebrew formula
+        uses: actions/download-artifact@v4
+        with:
+          name: artifacts-build-global
+          pattern: "*.rb"
+          path: Formula/
+      - name: Commit and push updated formula
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/jtui.rb
+          if git diff --cached --quiet; then
+            echo "Formula/jtui.rb is already up to date."
+          else
+            git commit -m "jtui ${{ needs.plan.outputs.tag }}"
+            git push
+          fi
+
+  # Publish the draft GitHub Release once all artifacts and Homebrew formula succeed.
+  announce:
+    name: Announce release
+    needs:
+      - plan
+      - host
+      - publish-homebrew-formula
+    if: ${{ needs.plan.outputs.publishing == 'true' }}
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - name: Install cargo-dist
+        shell: bash
+        run: |
+          curl --proto '=https' --tlsv1.2 -LsSf \
+            "https://github.com/axodotdev/cargo-dist/releases/download/v${CARGO_DIST_VERSION}/cargo-dist-installer.sh" \
+            | sh
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Publish GitHub Release
+        shell: bash
+        run: |
+          dist host ${{ needs.plan.outputs.tag-flag }} \
+            --steps=release \
+            --steps=announce \
+            --output-format=json

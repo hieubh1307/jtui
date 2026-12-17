@@ -5,6 +5,25 @@ edition = "2024"
 rust-version = "1.99"
 description = "Terminal UI client for Jira Cloud and Jira Data Center / Server"
 license = "MIT"
+readme = "README.md"
+repository = "https://github.com/your-org/jtui"
+homepage = "https://github.com/your-org/jtui"
+keywords = ["jira", "tui", "terminal", "cli", "ratatui"]
+categories = ["command-line-utilities"]
+exclude = [
+    ".github/",
+    "AGENTS.md",
+    "dist-workspace.toml",
+    "docs/PLAN.md",
+    "docs/PROGRESS.md",
+    "docs/RELEASING.md",
+    "docs/design/CONCEPTS.md",
+    "docs/design/mockup-*.txt",
+    "docs/design/probe-images.sh",
+    "docs/tasks/",
+    "packaging/",
+    "scripts/",
+]
 
 [dependencies]
 arboard = "3.7.0"
@@ -37,3 +56,8 @@ unicode-width = "0.2.3"
 insta = "1.49.0"
 pretty_assertions = "1.4.1"
 wiremock = "0.6.5"
+
+# Build profile used by cargo-dist for release binaries.
+[profile.dist]
+inherits = "release"
+lto = "thin"
