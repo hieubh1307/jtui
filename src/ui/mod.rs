@@ -11,6 +11,7 @@ pub mod list;
 pub mod palette;
 pub mod preview;
 pub mod theme;
+pub mod upload;
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout};
@@ -26,6 +27,7 @@ use crate::ui::help::render_help_overlay;
 use crate::ui::image_viewer::render_image_viewer;
 use crate::ui::list::render_list;
 use crate::ui::palette::render_palette_overlay;
+use crate::ui::upload::render_upload_overlay;
 
 /// Top-level pure TEA view function: renders the active screen, optional overlay, and footer bar without I/O.
 pub fn view(frame: &mut Frame<'_>, app: &App) {
@@ -62,6 +64,9 @@ pub fn view(frame: &mut Frame<'_>, app: &App) {
                 );
             }
             Overlay::Confirm(confirm) => render_confirm_overlay(frame, root[0], confirm, &theme),
+            Overlay::UploadAttachment(upload) => {
+                render_upload_overlay(frame, root[0], upload, &theme);
+            }
             Overlay::Palette(palette) => render_palette_overlay(frame, root[0], palette, &theme),
             Overlay::Help(help) => render_help_overlay(frame, root[0], help, app, &theme),
         }

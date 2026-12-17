@@ -37,4 +37,4 @@ expression: preview_snap
 │──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
 │  Draft: 165 chars · Markdown -> Jira ADF · unsaved                                                       Ctrl+S  Post Comment   Esc Back │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
- @ mention  Ctrl+E $EDITOR  Ctrl+P preview  Ctrl+S post  Esc cancel                                              [PAGE: COMMENTS · COMPOSE]
+ @ mention  Ctrl+V paste img  Ctrl+E $EDITOR  Ctrl+P preview  Ctrl+S post  Esc cancel                            [PAGE: COMMENTS · COMPOSE]

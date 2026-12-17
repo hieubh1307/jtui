@@ -36,6 +36,8 @@ pub enum KeyContext {
     Composer,
     /// Choosing an `@` mention candidate inside the comment composer.
     ComposerMention,
+    /// Typing a local file path with completion in the attachment upload modal.
+    UploadAttachment,
     /// Confirming a destructive action inside a confirmation modal.
     Confirm,
     /// Typing and selecting commands or recent issues in the command palette.
@@ -132,6 +134,8 @@ pub enum Action {
     SaveAttachment,
     /// Open the selected or viewed attachment with the OS default application.
     OpenAttachment,
+    /// Upload a local file attachment to the active issue (`u` on Attachments tab).
+    UploadAttachment,
     /// Show the previous image in the Image Viewer gallery.
     PrevImage,
     /// Show the next image in the Image Viewer gallery.
@@ -633,6 +637,11 @@ impl Default for Keymap {
             },
             KeyBinding {
                 context: Some(KeyContext::Detail),
+                chord: KeyChord::plain(KeyCode::Char('u')),
+                action: Action::UploadAttachment,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Detail),
                 chord: KeyChord::plain(KeyCode::Char('r')),
                 action: Action::Refresh,
             },
@@ -969,6 +978,7 @@ impl Keymap {
                         | KeyContext::CreateForm
                         | KeyContext::Composer
                         | KeyContext::ComposerMention
+                        | KeyContext::UploadAttachment
                         | KeyContext::Confirm
                         | KeyContext::Palette
                 ),
@@ -979,7 +989,8 @@ impl Keymap {
                     },
                     HelpRow {
                         keys: "Tab".to_string(),
-                        description: "Autocomplete in palette / next form field".to_string(),
+                        description: "Autocomplete in palette / upload path / next form field"
+                            .to_string(),
                     },
                     HelpRow {
                         keys: "Space".to_string(),
@@ -988,6 +999,12 @@ impl Keymap {
                     HelpRow {
                         keys: "@".to_string(),
                         description: "Trigger mention autocomplete in comment composer".to_string(),
+                    },
+                    HelpRow {
+                        keys: "Ctrl+V".to_string(),
+                        description:
+                            "Paste clipboard image (uploads attachment) or text in composer"
+                                .to_string(),
                     },
                     HelpRow {
                         keys: "Ctrl+E".to_string(),
@@ -1049,6 +1066,10 @@ impl Keymap {
                     HelpRow {
                         keys: "comment".to_string(),
                         description: "Open Markdown comment composer for active issue".to_string(),
+                    },
+                    HelpRow {
+                        keys: "upload [path]".to_string(),
+                        description: "Upload a local file attachment to active issue".to_string(),
                     },
                     HelpRow {
                         keys: "jql <query>".to_string(),
@@ -1599,6 +1620,10 @@ impl Keymap {
                     label: "mention",
                 },
                 KeyHint {
+                    keys: "Ctrl+V".to_string(),
+                    label: "paste img",
+                },
+                KeyHint {
                     keys: "Ctrl+E".to_string(),
                     label: "$EDITOR",
                 },
@@ -1609,6 +1634,28 @@ impl Keymap {
                 KeyHint {
                     keys: "Ctrl+S".to_string(),
                     label: "post",
+                },
+                KeyHint {
+                    keys: "Esc".to_string(),
+                    label: "cancel",
+                },
+            ],
+            KeyContext::UploadAttachment => vec![
+                KeyHint {
+                    keys: "Type".to_string(),
+                    label: "file path",
+                },
+                KeyHint {
+                    keys: "Tab".to_string(),
+                    label: "complete",
+                },
+                KeyHint {
+                    keys: "↑/↓".to_string(),
+                    label: "select",
+                },
+                KeyHint {
+                    keys: "Enter".to_string(),
+                    label: "upload",
                 },
                 KeyHint {
                     keys: "Esc".to_string(),
@@ -1749,6 +1796,7 @@ fn default_scopes_for_action(action: Action) -> Vec<Option<KeyContext>> {
         | Action::NextTab
         | Action::PrevTab
         | Action::OpenImageViewer
+        | Action::UploadAttachment
         | Action::NewSubtask
         | Action::EditComment
         | Action::DeleteComment => vec![Some(KeyContext::Detail)],
@@ -1796,6 +1844,7 @@ fn action_description(action: Action, context: Option<KeyContext>) -> &'static s
         (Action::OpenImageViewer, _) => "Open full-screen image viewer",
         (Action::SaveAttachment, _) => "Save attachment to Downloads",
         (Action::OpenAttachment, _) => "Open attachment in OS default app",
+        (Action::UploadAttachment, _) => "Upload local file attachment (Attachments tab)",
         (Action::PrevImage, _) => "Previous image in gallery",
         (Action::NextImage, _) => "Next image in gallery",
         (Action::ZoomIn, _) => "Zoom in",
@@ -1841,6 +1890,9 @@ fn parse_action_name(raw: &str) -> Option<Action> {
         "images" | "image_viewer" => Some(Action::OpenImageViewer),
         "save_attachment" | "save" => Some(Action::SaveAttachment),
         "open_attachment" => Some(Action::OpenAttachment),
+        "upload" | "upload_attachment" | "upload-attachment" | "attach" => {
+            Some(Action::UploadAttachment)
+        }
         "prev_image" => Some(Action::PrevImage),
         "next_image" => Some(Action::NextImage),
         "zoom_in" => Some(Action::ZoomIn),

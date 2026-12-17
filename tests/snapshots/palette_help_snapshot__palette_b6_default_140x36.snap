@@ -11,7 +11,7 @@ expression: "render_to_string(&app, 140, 36)"
 ╭ Issues · Current sprin╭ Command Palette (Ctrl+P / :) ─────────────────────────────────────────────── fuzzy match ╮nter open · : commands ╮
 │   KEY         TYPE    │ : █                                                             type command or :jql ... │  MEDIA        UPDATED │
 │                       │ ──────────────────────────────────────────────────────────────────────────────────────── │                       │
-│ ▶ PROJ-1042   ● Bug   │ MATCHING ACTIONS (context: PROJ-1042)                                              24/24 │  img:2 cmt:3    12m   │
+│ ▶ PROJ-1042   ● Bug   │ MATCHING ACTIONS (context: PROJ-1042)                                              25/25 │  img:2 cmt:3    12m   │
 │   PROJ-1048   ■ Story │ ▸ :transition           Change status of PROJ-1042 (opens required fields)             t │  img:1 cmt:2    28m   │
 │   PROJ-1045   ◆ Task  │   :open                 Jump directly to any issue by key (e.g. open PROJ-1042)    Enter │        cmt:4     1h   │
 │                       │   :edit                 Edit field on PROJ-1042 (fuzzy over editmeta fields)           e │                       │
@@ -24,9 +24,9 @@ expression: "render_to_string(&app, 140, 36)"
 │                       │   :jql                  Run custom JQL query across Jira (Jira Cloud)                  J │                       │
 │                       │   :filter               Switch saved filter (My issues, In progress, Current sprin…  1-3 │                       │
 │                       │   :image                Open full-screen image viewer for attachments (2 images)       i │                       │
+│                       │   :upload               Upload local file attachment to PROJ-1042                      u │                       │
 │                       │   :open-browser         Open https://proj.atlassian.net/browse/PROJ-1042               o │                       │
 │                       │   :copy key             Copy PROJ-1042 key to system clipboard                         y │                       │
-│                       │   :copy url             Copy PROJ-1042 browse URL to system clipboard                  Y │                       │
 │                       │ ──────────────────────────────────────────────────────────────────────────────────────── │                       │
 │                       │ Tip: Prefix with ':jql ' for arbitrary JQL, or type 'open PROJ-123' from any page.       │                       │
 │                       ╰──────────────────────────────────────────────────────────────────────────────────────────╯                       │

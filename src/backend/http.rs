@@ -221,8 +221,12 @@ impl HttpClient {
         body: Option<&serde_json::Value>,
     ) -> Result<T, BackendError> {
         let url = self.url_for(path);
+        let payload = match body {
+            Some(v) => RequestPayload::Json(v),
+            None => RequestPayload::None,
+        };
         let bytes = self
-            .execute_with_retry(&method, &url, query, body, "application/json")
+            .execute_with_retry(&method, &url, query, payload, "application/json")
             .await?;
         serde_json::from_slice(&bytes).map_err(|source| BackendError::Deserialization {
             path: path.to_string(),
@@ -239,16 +243,49 @@ impl HttpClient {
         body: Option<&serde_json::Value>,
     ) -> Result<(), BackendError> {
         let url = self.url_for(path);
+        let payload = match body {
+            Some(v) => RequestPayload::Json(v),
+            None => RequestPayload::None,
+        };
         let _ = self
-            .execute_with_retry(&method, &url, query, body, "application/json")
+            .execute_with_retry(&method, &url, query, payload, "application/json")
             .await?;
         Ok(())
+    }
+
+    /// Sends a `multipart/form-data` POST upload with header `X-Atlassian-Token: no-check`
+    /// and deserializes the JSON response, retrying on HTTP 429 and 503.
+    pub async fn post_multipart_file<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        field_name: &str,
+        filename: &str,
+        content_type: &str,
+        file_bytes: &[u8],
+    ) -> Result<T, BackendError> {
+        let url = self.url_for(path);
+        let (boundary, body) =
+            build_multipart_file_body(field_name, filename, content_type, file_bytes);
+        let content_type_header = format!("multipart/form-data; boundary={boundary}");
+        let extra_headers = [("X-Atlassian-Token", "no-check")];
+        let payload = RequestPayload::Raw {
+            content_type: &content_type_header,
+            extra_headers: &extra_headers,
+            body: &body,
+        };
+        let bytes = self
+            .execute_with_retry(&Method::POST, &url, &[], payload, "application/json")
+            .await?;
+        serde_json::from_slice(&bytes).map_err(|source| BackendError::Deserialization {
+            path: path.to_string(),
+            source,
+        })
     }
 
     /// Sends a GET request for raw bytes (e.g. attachments), following redirects.
     pub async fn get_bytes(&self, url_or_path: &str) -> Result<Vec<u8>, BackendError> {
         let url = self.url_for(url_or_path);
-        self.execute_with_retry(&Method::GET, &url, &[], None, "*/*")
+        self.execute_with_retry(&Method::GET, &url, &[], RequestPayload::None, "*/*")
             .await
     }
 
@@ -257,7 +294,7 @@ impl HttpClient {
         method: &Method,
         url: &str,
         query: &[(&str, String)],
-        body: Option<&serde_json::Value>,
+        payload: RequestPayload<'_>,
         accept: &'static str,
     ) -> Result<Vec<u8>, BackendError> {
         let mut attempt = 0_usize;
@@ -279,8 +316,22 @@ impl HttpClient {
                 if !query.is_empty() {
                     req = req.query(query);
                 }
-                if let Some(json_body) = body {
-                    req = req.json(json_body);
+                match payload {
+                    RequestPayload::None => {}
+                    RequestPayload::Json(json_body) => {
+                        req = req.json(json_body);
+                    }
+                    RequestPayload::Raw {
+                        content_type,
+                        extra_headers,
+                        body,
+                    } => {
+                        req = req.header(reqwest::header::CONTENT_TYPE, content_type);
+                        for (name, value) in extra_headers {
+                            req = req.header(*name, *value);
+                        }
+                        req = req.body(body.to_vec());
+                    }
                 }
 
                 tracing::debug!(
@@ -383,6 +434,83 @@ impl HttpClient {
             Duration::from_millis((nanos.wrapping_add(attempt as u64 * 37)) % max_jitter_ms);
         (base + jitter).min(self.max_backoff)
     }
+}
+
+#[derive(Clone, Copy)]
+enum RequestPayload<'a> {
+    None,
+    Json(&'a serde_json::Value),
+    Raw {
+        content_type: &'a str,
+        extra_headers: &'a [(&'static str, &'static str)],
+        body: &'a [u8],
+    },
+}
+
+/// Builds an RFC 7578 `multipart/form-data` single-file request body with a collision-free boundary.
+#[must_use]
+pub fn build_multipart_file_body(
+    field_name: &str,
+    filename: &str,
+    content_type: &str,
+    file_bytes: &[u8],
+) -> (String, Vec<u8>) {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pid = std::process::id();
+
+    let mut counter = 0_u32;
+    let boundary = loop {
+        let candidate = format!("----jtui-boundary-{pid}-{nanos}-{counter}");
+        if !file_bytes
+            .windows(candidate.len())
+            .any(|window| window == candidate.as_bytes())
+        {
+            break candidate;
+        }
+        counter = counter.saturating_add(1);
+    };
+
+    let safe_field = sanitize_multipart_header_value(field_name);
+    let safe_filename = sanitize_multipart_header_value(filename);
+    let safe_mime = content_type
+        .chars()
+        .filter(|&c| !c.is_control())
+        .collect::<String>();
+    let safe_mime = if safe_mime.trim().is_empty() {
+        "application/octet-stream"
+    } else {
+        safe_mime.trim()
+    };
+
+    let header = format!(
+        "--{boundary}\r\n\
+         Content-Disposition: form-data; name=\"{safe_field}\"; filename=\"{safe_filename}\"\r\n\
+         Content-Type: {safe_mime}\r\n\
+         \r\n"
+    );
+    let footer = format!("\r\n--{boundary}--\r\n");
+
+    let mut body = Vec::with_capacity(header.len() + file_bytes.len() + footer.len());
+    body.extend_from_slice(header.as_bytes());
+    body.extend_from_slice(file_bytes);
+    body.extend_from_slice(footer.as_bytes());
+    (boundary, body)
+}
+
+fn sanitize_multipart_header_value(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '\r' | '\n' | '\0' => out.push('_'),
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 /// Redacts sensitive HTTP header values (such as `Authorization` and `Cookie`) for safe logging.
@@ -563,5 +691,23 @@ mod tests {
         let scheme =
             AuthScheme::from_profile(&dc_profile, SecretString::new("pat")).expect("auto bearer");
         assert!(matches!(scheme, AuthScheme::Bearer { .. }));
+    }
+
+    #[test]
+    fn builds_valid_rfc7578_multipart_file_body() {
+        let payload = b"\x89PNG\r\n\x1a\nfake-image-bytes";
+        let (boundary, body) =
+            build_multipart_file_body("file", "screen \"shot\".png", "image/png", payload);
+        let text = String::from_utf8_lossy(&body);
+        assert!(text.starts_with(&format!("--{boundary}\r\n")));
+        assert!(text.contains(
+            "Content-Disposition: form-data; name=\"file\"; filename=\"screen \\\"shot\\\".png\"\r\n"
+        ));
+        assert!(text.contains("Content-Type: image/png\r\n\r\n"));
+        assert!(text.ends_with(&format!("\r\n--{boundary}--\r\n")));
+        assert!(
+            body.windows(payload.len())
+                .any(|window| window == payload.as_slice())
+        );
     }
 }

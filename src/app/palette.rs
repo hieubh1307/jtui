@@ -67,6 +67,8 @@ pub enum PaletteCommand {
     CopyUrl,
     /// Open the full-screen attachment Image Viewer (`image`).
     OpenImageViewer,
+    /// Upload a local file attachment (`upload` or `upload <path>`).
+    Upload(Option<String>),
     /// Switch UI theme (`theme dark|light|toggle`).
     SetTheme(ThemeChoice),
     /// Open Kanban board view (`board` — P1d placeholder notice).
@@ -365,6 +367,19 @@ impl PaletteOverlay {
                 search_aliases: "images attachments media viewer".to_string(),
                 autocomplete: "image".to_string(),
                 direct_command: Some(PaletteCommand::OpenImageViewer),
+            },
+            PaletteEntry {
+                kind: PaletteEntryKind::Action,
+                label: ":upload".to_string(),
+                description: format!("Upload local file attachment to {ctx_label}"),
+                shortcut: app
+                    .keymap
+                    .key_for(KeyContext::Detail, Action::UploadAttachment)
+                    .unwrap_or_else(|| "u".to_string()),
+                status_category: None,
+                search_aliases: "attach attachment file image screenshot".to_string(),
+                autocomplete: "upload ".to_string(),
+                direct_command: Some(PaletteCommand::Upload(None)),
             },
             PaletteEntry {
                 kind: PaletteEntryKind::Action,
@@ -694,6 +709,7 @@ pub fn parse_palette_command(raw: &str) -> Result<Option<PaletteCommand>, String
         "copy-key" | "copy_key" => Ok(Some(PaletteCommand::CopyKey)),
         "copy-url" | "copy_url" => Ok(Some(PaletteCommand::CopyUrl)),
         "image" | "images" | "viewer" => Ok(Some(PaletteCommand::OpenImageViewer)),
+        "upload" | "attach" | "u" => Ok(Some(PaletteCommand::Upload(non_empty_rest))),
         "theme" => match rest.to_ascii_lowercase().as_str() {
             "" | "toggle" => Ok(Some(PaletteCommand::SetTheme(ThemeChoice::Toggle))),
             "dark" => Ok(Some(PaletteCommand::SetTheme(ThemeChoice::Dark))),
@@ -798,6 +814,16 @@ mod tests {
         assert_eq!(
             parse_palette_command("copy url"),
             Ok(Some(PaletteCommand::CopyUrl))
+        );
+        assert_eq!(
+            parse_palette_command(":upload ./screenshot.png"),
+            Ok(Some(PaletteCommand::Upload(Some(
+                "./screenshot.png".to_string()
+            ))))
+        );
+        assert_eq!(
+            parse_palette_command("attach"),
+            Ok(Some(PaletteCommand::Upload(None)))
         );
         assert_eq!(
             parse_palette_command("theme light"),

@@ -27,7 +27,12 @@ pub fn render_footer(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme
             ToastLevel::Error => theme.error,
             ToastLevel::Info => theme.info,
         };
-        let text = crate::ui::layout::truncate_to_width(&toast.message, max_left);
+        let display_msg = if app.active_uploads > 0 && toast.level == ToastLevel::Info {
+            format!("{} {}", app.spinner_frame(), toast.message)
+        } else {
+            toast.message.clone()
+        };
+        let text = crate::ui::layout::truncate_to_width(&display_msg, max_left);
         used_width += UnicodeWidthStr::width(text.as_str());
         spans.push(Span::styled(text, style));
     } else {
@@ -90,6 +95,7 @@ fn page_badge(app: &App) -> String {
                 }
             }
             Overlay::Confirm(_) => "[MODAL: CONFIRM]".to_string(),
+            Overlay::UploadAttachment(u) => format!("[MODAL: UPLOAD · {}]", u.issue_key),
             Overlay::Palette(_) => "[COMMAND PALETTE]".to_string(),
             Overlay::Help(_) => "[HELP]".to_string(),
         };

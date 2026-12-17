@@ -1,0 +1,16 @@
+[
+  {
+    "id": "att-204",
+    "filename": "probe.png",
+    "mimeType": "image/png",
+    "size": 1024,
+    "content": "https://example-site.atlassian.net/rest/api/3/attachment/content/att-204",
+    "created": "2026-12-17T12:07:58.000+0700",
+    "author": {
+      "accountId": "5b10ac8d82e05b22cc7d4ef5",
+      "displayName": "Minh Pham",
+      "emailAddress": "minh@example.com",
+      "active": true
+    }
+  }
+]

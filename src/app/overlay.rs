@@ -6,6 +6,7 @@ use nucleo_matcher::{Config as MatcherConfig, Matcher, Utf32Str};
 use crate::app::composer::ComposerOverlay;
 use crate::app::keymap::KeyContext;
 use crate::app::palette::PaletteOverlay;
+use crate::app::upload::UploadAttachmentOverlay;
 use crate::config::IssueTemplate;
 use crate::domain::{FieldMeta, IssueTypeMeta, StatusCategory, Transition};
 use crate::ui::form::FormState;
@@ -66,6 +67,8 @@ pub enum Overlay {
     CreateIssue(Box<CreateIssueOverlay>),
     /// Comment composer overlay with inline `ratatui-textarea`, `$EDITOR`, preview, and `@` mentions (M5).
     Composer(Box<ComposerOverlay>),
+    /// Local file attachment upload modal with path completion (`u` on Attachments tab) (P1c).
+    UploadAttachment(Box<UploadAttachmentOverlay>),
     /// Generic confirmation dialog (e.g. delete own comment).
     Confirm(ConfirmOverlay),
     /// Fuzzy command palette over actions and recent issues (`:` / `Ctrl+P`) (M6).

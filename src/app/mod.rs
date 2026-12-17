@@ -8,8 +8,10 @@ pub mod media_state;
 pub mod overlay;
 pub mod palette;
 pub mod runtime;
+pub mod upload;
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -39,13 +41,18 @@ pub use crate::app::palette::{
     MAX_RECENT_ISSUES, PaletteCommand, PaletteEntry, PaletteEntryKind, PaletteOverlay,
     PaletteSubmit, RecentIssue, ThemeChoice, is_likely_issue_key, parse_palette_command,
 };
+pub use crate::app::upload::{
+    PathCandidate, UploadAttachmentOverlay, UploadKeyOutcome, UploadSource, resolve_local_path,
+};
 use crate::config::{Config, IssueTemplate, ProfileConfig, SavedFilter};
 use crate::doc::compose::{compose_body, doc_to_markdown};
 use crate::domain::{
     Attachment, Comment, CommentPage, ComposedBody, DeploymentType, FieldMeta, Issue, IssueStub,
-    IssueTypeMeta, PageCursor, SearchPage, StatusCategory, Transition, User,
+    IssueTypeMeta, PageCursor, SearchPage, StatusCategory, Transition, User, format_bytes,
 };
-use crate::media::{AttachmentIndex, DecodedImage, PickerInit};
+use crate::media::{
+    AttachmentIndex, ClipboardPayload, DecodedImage, PickerInit, format_pasted_image_markdown,
+};
 use crate::ui::detail::inline_media::{
     LAZY_LOOKAHEAD_ROWS, attachments_thumbnail_canvas_size, build_scrollable_comments,
     build_scrollable_overview, comments_pane_inner_size, image_viewer_canvas_size,
@@ -331,6 +338,10 @@ pub struct App {
     pub next_create_seq: u64,
     /// Monotonic sequence counter for comment composer submissions and external editor launches.
     pub next_composer_seq: u64,
+    /// Monotonic sequence counter for attachment uploads (Attachments tab and composer paste).
+    pub next_upload_seq: u64,
+    /// Number of attachment uploads currently in flight (keeps spinner active and progress toast visible).
+    pub active_uploads: usize,
     /// Optional transient footer toast.
     pub toast: Option<Toast>,
     /// Optional Unix timestamp when `toast` auto-dismisses on `Msg::Tick`.
@@ -406,6 +417,8 @@ impl App {
             next_edit_seq: 0,
             next_create_seq: 0,
             next_composer_seq: 0,
+            next_upload_seq: 0,
+            active_uploads: 0,
             toast: None,
             toast_expires_at: None,
             spinner_tick: 0,
@@ -436,6 +449,12 @@ impl App {
         self.toast_expires_at = Some(self.now_unix_secs.saturating_add(TOAST_TTL_SECS));
     }
 
+    /// Sets a footer toast that remains visible until explicitly replaced or cleared (e.g. upload progress).
+    pub fn set_persistent_toast(&mut self, toast: Toast) {
+        self.toast = Some(toast);
+        self.toast_expires_at = None;
+    }
+
     /// Clears any active footer toast.
     pub fn clear_toast(&mut self) {
         self.toast = None;
@@ -445,7 +464,11 @@ impl App {
     /// Returns `true` while any asynchronous network or image operation is in flight.
     #[must_use]
     pub fn is_loading(&self) -> bool {
-        if self.list.loading || self.list.loading_more || self.preview_loading_key.is_some() {
+        if self.list.loading
+            || self.list.loading_more
+            || self.preview_loading_key.is_some()
+            || self.active_uploads > 0
+        {
             return true;
         }
         if self.screens.iter().any(|screen| match screen {
@@ -483,8 +506,9 @@ impl App {
                     )
             }
             Some(Overlay::Composer(c)) => {
-                c.submitting || c.mention.as_ref().is_some_and(|m| m.loading)
+                c.submitting || c.uploading_image || c.mention.as_ref().is_some_and(|m| m.loading)
             }
+            Some(Overlay::UploadAttachment(_)) => false,
             _ => false,
         }
     }
@@ -627,6 +651,7 @@ impl App {
                         KeyContext::Composer
                     }
                 }
+                Overlay::UploadAttachment(_) => KeyContext::UploadAttachment,
                 Overlay::Confirm(_) => KeyContext::Confirm,
                 Overlay::Palette(_) => KeyContext::Palette,
                 Overlay::Help(_) => KeyContext::Help,
@@ -936,6 +961,57 @@ impl App {
         effects
     }
 
+    /// Opens the attachment upload modal (`u` on Attachments tab / `:upload [path]`).
+    ///
+    /// When `initial_path` resolves directly to an existing local regular file, starts uploading
+    /// immediately with a progress toast; otherwise opens the path completion modal pre-filled.
+    pub fn open_upload_modal(&mut self, initial_path: Option<String>) -> Vec<Effect> {
+        let Some(key) = self.active_issue_key().map(ToString::to_string) else {
+            self.set_toast(Toast {
+                message: "No issue selected to upload an attachment.".to_string(),
+                level: ToastLevel::Info,
+            });
+            return Vec::new();
+        };
+
+        let prefill = initial_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+
+        if let Some(raw_path) = &prefill {
+            let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            if let Some(resolved) = resolve_local_path(raw_path, &cwd)
+                && let Ok(meta) = std::fs::metadata(&resolved)
+                && meta.is_file()
+            {
+                let filename = resolved
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("attachment")
+                    .to_string();
+                return begin_attachment_upload(
+                    self,
+                    key,
+                    resolved,
+                    filename,
+                    meta.len(),
+                    UploadSource::AttachmentTab,
+                );
+            }
+        }
+
+        self.next_upload_seq = self.next_upload_seq.saturating_add(1);
+        let seq = self.next_upload_seq;
+        self.overlay = Some(Overlay::UploadAttachment(Box::new(
+            UploadAttachmentOverlay::new(seq, key, prefill.unwrap_or_default()),
+        )));
+        Vec::new()
+    }
+
     /// Opens the composer pre-filled with the current user's latest comment on the Comments tab (`e`).
     pub fn open_edit_own_comment(&mut self) -> Vec<Effect> {
         let Some((key, comment)) = self.latest_own_comment_on_comments_tab() else {
@@ -1200,6 +1276,7 @@ impl App {
                     Vec::new()
                 }
             },
+            PaletteCommand::Upload(path) => self.open_upload_modal(path),
             PaletteCommand::SetTheme(choice) => {
                 let next = choice.resolve(self.theme_kind);
                 self.theme_kind = next;
@@ -1413,6 +1490,28 @@ pub enum Msg {
         /// Updated Markdown text read from the temp file, or an error string.
         result: Result<String, String>,
     },
+    /// Result of inspecting the OS clipboard after pressing `Ctrl+V` inside the composer.
+    ComposerClipboardRead {
+        /// Sequence number matching `ComposerOverlay::seq`.
+        seq: u64,
+        /// Issue key (or project key for description composer) owning the composer.
+        issue_key: String,
+        /// Extracted clipboard image (saved as temp PNG) or text, or an error string.
+        result: Result<ClipboardPayload, String>,
+    },
+    /// Result of uploading a local attachment file to Jira (`POST /issue/{key}/attachments`).
+    AttachmentUploaded {
+        /// Monotonic upload sequence number.
+        seq: u64,
+        /// Target issue key.
+        key: String,
+        /// Uploaded filename for toast feedback on failure.
+        filename: String,
+        /// Origin of the upload (Attachments tab vs Composer `Ctrl+V` image paste).
+        source: UploadSource,
+        /// Created Jira attachment metadata or error string.
+        result: Result<Attachment, String>,
+    },
     /// Transient toast notification emitted by an external effect (browser / clipboard / files).
     ActionFeedback(Toast),
     /// Signal or explicit termination request.
@@ -1613,6 +1712,31 @@ pub enum Effect {
         issue_key: String,
         /// Current draft text written into the temp file before invoking the editor.
         initial_text: String,
+    },
+    /// Read the OS clipboard via `arboard` on a blocking worker for composer `Ctrl+V` paste.
+    ReadClipboardForComposer {
+        /// Sequence number matching `ComposerOverlay::seq`.
+        seq: u64,
+        /// Target issue key (or project key when creating a new issue).
+        issue_key: String,
+    },
+    /// Upload a local file via multipart `POST /rest/api/{3|2}/issue/{key}/attachments`.
+    UploadAttachment {
+        /// Monotonic upload sequence number.
+        seq: u64,
+        /// Target Jira issue key.
+        key: String,
+        /// Local filesystem path to upload.
+        path: PathBuf,
+        /// Basename sent to Jira and shown in toast feedback.
+        filename: String,
+        /// Origin of the upload (Attachments tab vs Composer image paste).
+        source: UploadSource,
+    },
+    /// Delete a temporary pasted PNG file (and its enclosing temp dir) when upload is skipped.
+    CleanupTempFile {
+        /// Path to the temporary PNG file to remove.
+        path: PathBuf,
     },
 }
 
@@ -1934,6 +2058,18 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Effect> {
             handle_external_editor_finished(app, seq, result);
             Vec::new()
         }
+        Msg::ComposerClipboardRead {
+            seq,
+            issue_key,
+            result,
+        } => handle_composer_clipboard_read(app, seq, issue_key, result),
+        Msg::AttachmentUploaded {
+            seq,
+            key,
+            filename,
+            source,
+            result,
+        } => handle_attachment_uploaded(app, seq, &key, &filename, source, result),
         Msg::Key(key) => handle_key(app, key),
     }
 }
@@ -2235,6 +2371,10 @@ fn apply_detail_action(app: &mut App, action: Action) -> Vec<Effect> {
             return vec![Effect::SaveAttachmentToDownloads { attachment: att }];
         }
         return Vec::new();
+    }
+
+    if action == Action::UploadAttachment {
+        return app.open_upload_modal(None);
     }
 
     if action == Action::OpenSelected {
@@ -3069,6 +3209,9 @@ fn handle_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
     if matches!(app.overlay.as_ref(), Some(Overlay::Composer(_))) {
         return handle_composer_overlay_key(app, key);
     }
+    if matches!(app.overlay.as_ref(), Some(Overlay::UploadAttachment(_))) {
+        return handle_upload_overlay_key(app, key);
+    }
     if matches!(app.overlay.as_ref(), Some(Overlay::Confirm(_))) {
         return handle_confirm_overlay_key(app, key);
     }
@@ -3728,6 +3871,10 @@ fn handle_composer_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
             issue_key: composer.issue_key.clone(),
             initial_text: composer.markdown_text(),
         }],
+        ComposerKeyOutcome::PasteClipboard => vec![Effect::ReadClipboardForComposer {
+            seq: composer.seq,
+            issue_key: composer.issue_key.clone(),
+        }],
         ComposerKeyOutcome::SearchMention { query, seq } => vec![Effect::SearchAssignableUsers {
             field_key: MENTION_SEARCH_FIELD_KEY.to_string(),
             issue_key: composer.issue_key.clone(),
@@ -4140,6 +4287,280 @@ fn handle_external_editor_finished(app: &mut App, seq: u64, result: Result<Strin
         }
     };
     app.set_toast(toast);
+}
+
+fn begin_attachment_upload(
+    app: &mut App,
+    key: String,
+    path: PathBuf,
+    filename: String,
+    size_bytes: u64,
+    source: UploadSource,
+) -> Vec<Effect> {
+    app.next_upload_seq = app.next_upload_seq.saturating_add(1);
+    let seq = app.next_upload_seq;
+    app.active_uploads = app.active_uploads.saturating_add(1);
+
+    let size_hint = if size_bytes > 0 {
+        format!(" ({})", format_bytes(size_bytes))
+    } else {
+        String::new()
+    };
+    app.set_persistent_toast(Toast {
+        message: format!("Uploading {filename}{size_hint} to {key}…"),
+        level: ToastLevel::Info,
+    });
+
+    vec![Effect::UploadAttachment {
+        seq,
+        key,
+        path,
+        filename,
+        source,
+    }]
+}
+
+fn handle_upload_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
+    let outcome = match app.overlay.as_mut() {
+        Some(Overlay::UploadAttachment(upload)) => {
+            let issue_key = upload.issue_key.clone();
+            (upload.handle_key(key), issue_key)
+        }
+        _ => return Vec::new(),
+    };
+
+    match outcome.0 {
+        UploadKeyOutcome::Consumed => Vec::new(),
+        UploadKeyOutcome::Close => {
+            app.overlay = None;
+            Vec::new()
+        }
+        UploadKeyOutcome::Submit {
+            path,
+            filename,
+            size_bytes,
+        } => {
+            app.overlay = None;
+            begin_attachment_upload(
+                app,
+                outcome.1,
+                path,
+                filename,
+                size_bytes,
+                UploadSource::AttachmentTab,
+            )
+        }
+    }
+}
+
+fn handle_composer_clipboard_read(
+    app: &mut App,
+    seq: u64,
+    issue_key: String,
+    result: Result<ClipboardPayload, String>,
+) -> Vec<Effect> {
+    let is_description_composer = match app.overlay.as_ref() {
+        Some(Overlay::Composer(c)) if c.seq == seq => false,
+        Some(Overlay::CreateIssue(ci)) => matches!(
+            &ci.step,
+            CreateIssueStep::ComposeDescription { composer, .. } if composer.seq == seq
+        ),
+        _ => {
+            // Composer closed before clipboard read finished; clean up any temp PNG file.
+            if let Ok(ClipboardPayload::Image { temp_path, .. }) = result {
+                return vec![Effect::CleanupTempFile { path: temp_path }];
+            }
+            return Vec::new();
+        }
+    };
+
+    match result {
+        Ok(ClipboardPayload::Text(text)) => {
+            if let Some(Overlay::Composer(c)) = app.overlay.as_mut() {
+                c.insert_text_at_cursor(&text);
+            } else if let Some(Overlay::CreateIssue(ci)) = app.overlay.as_mut()
+                && let CreateIssueStep::ComposeDescription { composer, .. } = &mut ci.step
+            {
+                composer.insert_text_at_cursor(&text);
+            }
+            Vec::new()
+        }
+        Ok(ClipboardPayload::Image {
+            temp_path,
+            filename,
+            byte_len,
+            ..
+        }) => {
+            if is_description_composer {
+                app.set_toast(Toast {
+                    message: "Create the issue first before pasting image attachments (Jira requires an issue key)."
+                        .to_string(),
+                    level: ToastLevel::Info,
+                });
+                return vec![Effect::CleanupTempFile { path: temp_path }];
+            }
+            if let Some(Overlay::Composer(c)) = app.overlay.as_mut() {
+                c.uploading_image = true;
+                c.error = None;
+            }
+            begin_attachment_upload(
+                app,
+                issue_key,
+                temp_path,
+                filename,
+                byte_len,
+                UploadSource::Composer {
+                    composer_seq: seq,
+                    delete_temp_after: true,
+                },
+            )
+        }
+        Err(err) => {
+            app.set_toast(Toast {
+                message: err,
+                level: ToastLevel::Info,
+            });
+            Vec::new()
+        }
+    }
+}
+
+fn handle_attachment_uploaded(
+    app: &mut App,
+    _seq: u64,
+    key: &str,
+    filename: &str,
+    source: UploadSource,
+    result: Result<Attachment, String>,
+) -> Vec<Effect> {
+    app.active_uploads = app.active_uploads.saturating_sub(1);
+
+    let composer_seq = match &source {
+        UploadSource::Composer { composer_seq, .. } => Some(*composer_seq),
+        UploadSource::AttachmentTab => None,
+    };
+
+    if let Some(c_seq) = composer_seq
+        && let Some(Overlay::Composer(c)) = app.overlay.as_mut()
+        && c.seq == c_seq
+    {
+        c.uploading_image = false;
+    }
+
+    match result {
+        Ok(attachment) => {
+            apply_uploaded_attachment_to_state(
+                app,
+                key,
+                &attachment,
+                matches!(source, UploadSource::AttachmentTab),
+            );
+
+            let size_label = format_bytes(attachment.size_bytes);
+            if let Some(c_seq) = composer_seq {
+                if let Some(Overlay::Composer(c)) = app.overlay.as_mut()
+                    && c.seq == c_seq
+                {
+                    let md_ref = format_pasted_image_markdown(&attachment.filename);
+                    c.insert_text_at_cursor(&md_ref);
+                }
+                let toast_msg = if app.deployment.is_cloud() {
+                    format!(
+                        "Attached {} ({size_label}) & inserted reference (Cloud REST lacks media UUID for inline ADF)",
+                        attachment.filename
+                    )
+                } else {
+                    format!(
+                        "Attached {} ({size_label}) & inserted !{}|thumbnail!",
+                        attachment.filename, attachment.filename
+                    )
+                };
+                app.set_toast(Toast {
+                    message: toast_msg,
+                    level: ToastLevel::Info,
+                });
+            } else {
+                app.set_toast(Toast {
+                    message: format!("Uploaded {} ({size_label}) to {key}", attachment.filename),
+                    level: ToastLevel::Info,
+                });
+            }
+
+            let mut effects = Vec::new();
+            for screen in &mut app.screens {
+                if let Screen::Detail(detail) = screen
+                    && detail.key == key
+                {
+                    app.next_detail_seq = app.next_detail_seq.saturating_add(1);
+                    let detail_seq = app.next_detail_seq;
+                    detail.seq = detail_seq;
+                    detail.loading = true;
+                    detail.error = None;
+                    effects.push(Effect::FetchIssue {
+                        seq: detail_seq,
+                        key: detail.key.clone(),
+                    });
+                }
+            }
+            effects.extend(plan_visible_media_effects(app));
+            effects
+        }
+        Err(err) => {
+            if let Some(c_seq) = composer_seq
+                && let Some(Overlay::Composer(c)) = app.overlay.as_mut()
+                && c.seq == c_seq
+            {
+                c.error = Some(format!("Image upload failed: {err}"));
+            }
+            app.set_toast(Toast {
+                message: format!("Upload failed for {filename}: {err}"),
+                level: ToastLevel::Error,
+            });
+            Vec::new()
+        }
+    }
+}
+
+fn apply_uploaded_attachment_to_state(
+    app: &mut App,
+    key: &str,
+    attachment: &Attachment,
+    select_on_attachments_tab: bool,
+) {
+    let is_image = attachment.is_image();
+
+    if let Some(cached) = app.issue_cache.get_mut(key) {
+        if !cached.attachments.iter().any(|a| a.id == attachment.id) {
+            cached.attachments.push(attachment.clone());
+        }
+        cached.attachment_count = cached.attachments.len();
+        cached.image_count = cached.attachments.iter().filter(|a| a.is_image()).count();
+    }
+
+    for issue in &mut app.list.issues {
+        if issue.key == key {
+            issue.attachment_count = issue.attachment_count.saturating_add(1);
+            if is_image {
+                issue.image_count = issue.image_count.saturating_add(1);
+            }
+        }
+    }
+
+    for screen in &mut app.screens {
+        if let Screen::Detail(detail) = screen
+            && detail.key == key
+            && let Some(issue) = detail.issue.as_mut()
+        {
+            if !issue.attachments.iter().any(|a| a.id == attachment.id) {
+                issue.attachments.push(attachment.clone());
+            }
+            issue.attachment_count = issue.attachments.len();
+            issue.image_count = issue.attachments.iter().filter(|a| a.is_image()).count();
+            if select_on_attachments_tab && detail.tab == DetailTab::Attachments {
+                detail.attachment_selected = issue.attachments.len().saturating_sub(1);
+            }
+        }
+    }
 }
 
 fn project_key_from_issue_key(key: &str) -> Option<String> {
@@ -4716,6 +5137,10 @@ fn handle_create_description_composer_key(app: &mut App, key: KeyEvent) -> Vec<E
             seq: outcome.2,
             issue_key: outcome.1,
             initial_text: outcome.3,
+        }],
+        ComposerKeyOutcome::PasteClipboard => vec![Effect::ReadClipboardForComposer {
+            seq: outcome.2,
+            issue_key: outcome.1,
         }],
         ComposerKeyOutcome::SearchMention { query, seq } => vec![Effect::SearchAssignableUsers {
             field_key: MENTION_SEARCH_FIELD_KEY.to_string(),

@@ -28,6 +28,7 @@ const CLOUD_CREATEMETA_BUG: &str = include_str!("fixtures/cloud/createmeta_field
 const CLOUD_CREATEMETA_SUBTASK: &str =
     include_str!("fixtures/cloud/createmeta_fields_subtask.json");
 const CLOUD_ISSUE_CREATED: &str = include_str!("fixtures/cloud/issue_created.json");
+const CLOUD_ATTACHMENT_UPLOADED: &str = include_str!("fixtures/cloud/attachment_uploaded.json");
 
 const DC_SERVER_INFO: &str = include_str!("fixtures/dc/server_info.json");
 const DC_MYSELF: &str = include_str!("fixtures/dc/myself.json");
@@ -43,6 +44,7 @@ const DC_EDITMETA: &str = include_str!("fixtures/dc/editmeta.json");
 const DC_CREATEMETA_TYPES: &str = include_str!("fixtures/dc/createmeta_issuetypes.json");
 const DC_CREATEMETA_BUG: &str = include_str!("fixtures/dc/createmeta_fields_bug.json");
 const DC_ISSUE_CREATED: &str = include_str!("fixtures/dc/issue_created.json");
+const DC_ATTACHMENT_UPLOADED: &str = include_str!("fixtures/dc/attachment_uploaded.json");
 
 fn fast_http_config(base_url: String, auth: AuthScheme) -> HttpClientConfig {
     let mut cfg = HttpClientConfig::new(base_url, auth);
@@ -155,13 +157,6 @@ async fn cloud_detect_myself_and_token_pagination() {
     assert_eq!(page2.issues[0].status_category, StatusCategory::Review);
     assert_eq!(page2.issues[1].key, "PROJ-1033");
     assert_eq!(page2.issues[1].status_category, StatusCategory::Done);
-
-    // P1c+ methods return BackendError::NotYet cleanly without panicking.
-    let err = backend
-        .upload("PROJ-1042", std::path::Path::new("nonexistent.png"))
-        .await
-        .unwrap_err();
-    assert!(matches!(err, BackendError::NotYet("upload")));
 }
 
 #[tokio::test]
@@ -1728,4 +1723,173 @@ async fn dc_createmeta_issue_types_fields_create_subtask_and_pagination() {
         .await
         .expect("dc sub-task create should succeed");
     assert_eq!(created_sub.key, "PROJ-1089");
+}
+
+#[tokio::test]
+async fn cloud_multipart_upload_attachment_sends_atlassian_token_and_bytes() {
+    let server = MockServer::start().await;
+    let expected_auth = "Basic bWluaEBleGFtcGxlLmNvbTpmYWtlLWNsb3VkLXRva2Vu";
+    let probe_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/design/probe.png");
+    let probe_bytes = std::fs::read(&probe_path).expect("probe.png should exist");
+
+    Mock::given(method("POST"))
+        .and(path("/rest/api/3/issue/PROJ-1042/attachments"))
+        .and(header("authorization", expected_auth))
+        .and(header("x-atlassian-token", "no-check"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(CLOUD_ATTACHMENT_UPLOADED, "application/json"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/rest/api/3/issue/PROJ-403/attachments"))
+        .and(header("authorization", expected_auth))
+        .and(header("x-atlassian-token", "no-check"))
+        .respond_with(ResponseTemplate::new(403).set_body_string("attachments disabled"))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let cfg = fast_http_config(
+        server.uri(),
+        AuthScheme::Basic {
+            username: "minh@example.com".to_string(),
+            secret: SecretString::new("fake-cloud-token"),
+        },
+    );
+    let backend = connect_with_http_config(cfg, DeploymentMode::Cloud)
+        .await
+        .expect("cloud connects");
+
+    let uploaded = backend
+        .upload("PROJ-1042", &probe_path)
+        .await
+        .expect("cloud multipart upload should succeed");
+    assert_eq!(uploaded.id, "att-204");
+    assert_eq!(uploaded.filename, "probe.png");
+    assert_eq!(uploaded.mime_type, "image/png");
+    assert!(uploaded.is_image());
+    assert_eq!(
+        uploaded.author.as_ref().map(|u| u.display_name.as_str()),
+        Some("Minh Pham")
+    );
+
+    // Inspect the actual multipart HTTP request captured by wiremock.
+    let requests = server
+        .received_requests()
+        .await
+        .expect("received requests should be recorded");
+    assert_eq!(requests.len(), 1);
+    let req = &requests[0];
+    let content_type = req
+        .headers
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .expect("content-type header");
+    let boundary = content_type
+        .strip_prefix("multipart/form-data; boundary=")
+        .expect("multipart/form-data boundary");
+    let body_str = String::from_utf8_lossy(&req.body);
+    assert!(body_str.starts_with(&format!("--{boundary}\r\n")));
+    assert!(
+        body_str
+            .contains("Content-Disposition: form-data; name=\"file\"; filename=\"probe.png\"\r\n")
+    );
+    assert!(body_str.contains("Content-Type: image/png\r\n\r\n"));
+    assert!(body_str.ends_with(&format!("\r\n--{boundary}--\r\n")));
+    assert!(
+        req.body
+            .windows(probe_bytes.len())
+            .any(|w| w == probe_bytes.as_slice()),
+        "multipart body must carry exact PNG payload bytes"
+    );
+
+    // HTTP 403 maps to BackendError::Auth.
+    let auth_err = backend
+        .upload("PROJ-403", &probe_path)
+        .await
+        .expect_err("403 should return auth error");
+    assert!(matches!(auth_err, BackendError::Auth { status: 403, .. }));
+
+    // Missing file and directories fail locally with BackendError::Io without hitting Jira.
+    let missing_err = backend
+        .upload("PROJ-1042", std::path::Path::new("/no/such/file.png"))
+        .await
+        .expect_err("missing file should fail locally");
+    assert!(matches!(missing_err, BackendError::Io(_)));
+
+    let dir_err = backend
+        .upload(
+            "PROJ-1042",
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
+        )
+        .await
+        .expect_err("directory should fail locally");
+    assert!(matches!(dir_err, BackendError::Io(_)));
+}
+
+#[tokio::test]
+async fn dc_multipart_upload_attachment_sends_bearer_pat_and_retries_503() {
+    let server = MockServer::start().await;
+    let expected_auth = "Bearer fake-dc-pat-value";
+    let probe_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/design/probe.png");
+    let probe_bytes = std::fs::read(&probe_path).expect("probe.png should exist");
+
+    Mock::given(method("POST"))
+        .and(path("/rest/api/2/issue/PROJ-1039/attachments"))
+        .and(header("authorization", expected_auth))
+        .and(header("x-atlassian-token", "no-check"))
+        .respond_with(ResponseTemplate::new(503).set_body_string("temporarily busy"))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path("/rest/api/2/issue/PROJ-1039/attachments"))
+        .and(header("authorization", expected_auth))
+        .and(header("x-atlassian-token", "no-check"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(DC_ATTACHMENT_UPLOADED, "application/json"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let cfg = fast_http_config(
+        server.uri(),
+        AuthScheme::Bearer {
+            token: SecretString::new("fake-dc-pat-value"),
+        },
+    );
+    let backend = connect_with_http_config(cfg, DeploymentMode::DataCenter)
+        .await
+        .expect("dc connects");
+
+    let uploaded = backend
+        .upload("PROJ-1039", &probe_path)
+        .await
+        .expect("dc multipart upload should succeed after 503 retry");
+    assert_eq!(uploaded.id, "dc-att-205");
+    assert_eq!(uploaded.filename, "probe.png");
+    assert_eq!(
+        uploaded.author.as_ref().map(|u| u.id.as_str()),
+        Some("alice")
+    );
+
+    let requests = server
+        .received_requests()
+        .await
+        .expect("received requests should be recorded");
+    assert_eq!(requests.len(), 2);
+    for req in &requests {
+        assert!(
+            req.body
+                .windows(probe_bytes.len())
+                .any(|w| w == probe_bytes.as_slice()),
+            "retried multipart upload must preserve full file bytes"
+        );
+    }
 }

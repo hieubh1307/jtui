@@ -28,9 +28,9 @@ use crate::backend::{BackendError, DEFAULT_LIST_FIELDS, JiraBackend};
 use crate::config::default_log_dir;
 use crate::domain::Attachment;
 use crate::media::{
-    DecodedImage, DiskCache, decode_image_bytes, detect_picker, encode_inline_sliced,
-    encode_thumbnail, encode_viewer, open_path_with_os, sanitize_attachment_id,
-    save_bytes_to_downloads,
+    DecodedImage, DiskCache, cleanup_temp_paste_file, decode_image_bytes, detect_picker,
+    encode_inline_sliced, encode_thumbnail, encode_viewer, open_path_with_os,
+    read_clipboard_for_composer, sanitize_attachment_id, save_bytes_to_downloads,
 };
 use crate::ui;
 use crate::ui::form::FormSubmitError;
@@ -605,6 +605,53 @@ fn spawn_effects(
                 }
                 Effect::OpenExternalEditor { .. } => {
                     // Handled synchronously on the TUI event loop before spawning async effects.
+                }
+                Effect::ReadClipboardForComposer { seq, issue_key } => {
+                    let result =
+                        tokio::task::spawn_blocking(move || read_clipboard_for_composer(seq))
+                            .await
+                            .unwrap_or_else(|err| Err(format!("clipboard worker failed: {err}")));
+                    let _ = tx.send(Msg::ComposerClipboardRead {
+                        seq,
+                        issue_key,
+                        result,
+                    });
+                }
+                Effect::UploadAttachment {
+                    seq,
+                    key,
+                    path,
+                    filename,
+                    source,
+                } => {
+                    let delete_temp = matches!(
+                        source,
+                        crate::app::UploadSource::Composer {
+                            delete_temp_after: true,
+                            ..
+                        }
+                    );
+                    let result = backend.upload(&key, &path).await.map_err(|e| e.to_string());
+                    if delete_temp {
+                        let cleanup_path = path.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            cleanup_temp_paste_file(&cleanup_path);
+                        })
+                        .await;
+                    }
+                    let _ = tx.send(Msg::AttachmentUploaded {
+                        seq,
+                        key,
+                        filename,
+                        source,
+                        result,
+                    });
+                }
+                Effect::CleanupTempFile { path } => {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        cleanup_temp_paste_file(&path);
+                    })
+                    .await;
                 }
             }
         });

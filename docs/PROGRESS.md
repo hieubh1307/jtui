@@ -369,3 +369,46 @@
 ### Notes for P1c
 - `tests/backend_wiremock.rs` now asserts `BackendError::NotYet("upload")` on `CloudBackend`; P1c should update that assertion once `upload` is implemented.
 - `ComposerOverlay` now supports `ComposerTarget::{New, Edit, IssueDescription}` so clipboard image paste in P1c will naturally work for both comments and issue descriptions.
+
+
+## P1c — Upload + paste image
+
+### What was built
+- **Multipart attachment upload backends (`src/backend/{http,mod,cloud,dc}.rs`)**:
+  - Added `HttpClient::post_multipart_file` and RFC 7578 `build_multipart_file_body` (collision-free boundary generation, filename header escaping, `X-Atlassian-Token: no-check`, and full 429/503 retry + concurrency-semaphore reuse without extra crate dependencies).
+  - Added `BackendError::Io`, `guess_mime_type`, tolerant `RawUploadedAttachments` (supporting Jira's array response `[RawAttachment]` and single-object fallback), and `upload_attachment_file` reading local files via `spawn_blocking`.
+  - Implemented `JiraBackend::upload(key, path)` on both `CloudBackend` (`POST /rest/api/3/issue/{key}/attachments`) and `DcBackend` (`POST /rest/api/2/issue/{key}/attachments`).
+- **Attachments tab `u` upload modal with path completion & progress toast (`src/app/upload.rs`, `src/ui/upload.rs`, `src/app/{overlay,keymap,palette,mod,runtime}.rs`, `src/ui/{mod,footer,detail/attachments}.rs`)**:
+  - Added `Overlay::UploadAttachment`, `UploadAttachmentOverlay`, `Action::UploadAttachment` (`u` on Detail / Attachments tab), `KeyContext::UploadAttachment`, and palette command `:upload [path]` (uploading immediately if `<path>` points to an existing local regular file, or opening the completion modal pre-filled).
+  - Implemented live filesystem path completion: directories sorted before files, hidden dotfiles skipped unless `.` typed, `~`/`~/` home expansion, drag-and-drop quote/backslash-space unwrapping, shell-style `Tab` longest-common-prefix completion, `Ctrl+W` segment delete, and `Enter` directory traversal / file validation.
+  - Added persistent upload progress toasts with animated spinner (`App::active_uploads`, `App::set_persistent_toast`) while uploads are in flight, optimistic attachment insertion + selection on completion, background `FetchIssue` refresh, and immediate thumbnail planning via `plan_visible_media_effects`.
+- **Composer `Ctrl+V` clipboard image paste & Markdown image composition (`src/media/clipboard.rs`, `src/doc/compose.rs`, `src/app/composer.rs`, `src/ui/detail/composer.rs`, `README.md`)**:
+  - Added `src/media/clipboard.rs` (`read_clipboard_for_composer` via `arboard`, `save_rgba_as_temp_png` encoding RGBA pixels to PNG inside a per-paste temp directory with clean `pasted-YYYYMMDD-HHMMSS.png` filenames, and automatic temp cleanup after upload).
+  - Wired `Ctrl+V` in `ComposerOverlay` (`ComposerKeyOutcome::PasteClipboard`) with two-step TEA flow (`ReadClipboardForComposer` → `ComposerClipboardRead` → `UploadAttachment` → `AttachmentUploaded`), uploading clipboard images as attachments and inserting `![filename](filename)`, falling back to plain-text paste when no image is on the clipboard, and guarding `ComposerTarget::IssueDescription` (where no issue key exists yet) with temp-file cleanup and an informative toast.
+  - Extended `src/doc/compose.rs` to parse Markdown `![alt](filename)` into `BlockNode::Image`: Data Center composes to native `!filename|thumbnail!` wiki markup, while Cloud composes to a clean ADF paragraph text reference (`[Attachment: `filename`]`) because Jira Cloud's public REST attachment upload endpoint does not return the internal Media-Services UUID required by ADF `mediaSingle`/`media` nodes. Documented this Cloud REST limitation in code comments and `README.md`.
+- **Fixtures & tests**:
+  - Handcrafted anonymised fixtures `tests/fixtures/{cloud,dc}/attachment_uploaded.json`.
+  - Added wiremock multipart upload tests for both Cloud (Basic auth, `X-Atlassian-Token: no-check`, exact multipart framing & PNG payload bytes, HTTP 403, local missing-file/dir `BackendError::Io`) and Data Center (Bearer PAT, `X-Atlassian-Token: no-check`, HTTP 503 retry preserving full multipart bytes) in `tests/backend_wiremock.rs`, removing the obsolete `BackendError::NotYet("upload")` assertion.
+  - Added unit tests in `src/backend/http.rs`, `src/media/clipboard.rs`, `src/app/upload.rs`, `src/app/composer.rs`, and `src/doc/compose.rs`, plus end-to-end TEA & `TestBackend` `insta` snapshot tests in `tests/upload_and_paste.rs` (`upload_attachment_modal_140x26`, `upload_progress_toast_140x20`, `composer_pasted_image_cloud_preview_140x32`).
+
+### Files touched
+- `src/backend/{http,mod,cloud,dc}.rs`
+- `src/media/{clipboard,mod}.rs`
+- `src/doc/compose.rs`
+- `src/app/{upload,composer,overlay,keymap,palette,mod,runtime}.rs`
+- `src/ui/{upload,mod,footer}.rs`, `src/ui/detail/{attachments,composer}.rs`
+- `README.md`
+- `tests/fixtures/{cloud,dc}/attachment_uploaded.json`
+- `tests/backend_wiremock.rs`, `tests/upload_and_paste.rs`
+- `tests/snapshots/upload_and_paste__*.snap`
+- `tests/snapshots/{composer_snapshot,detail_snapshot,media_images,palette_help_snapshot}__*.snap` (updated hints/palette/help for `u upload`, `:upload`, and `Ctrl+V paste img`)
+- `docs/PROGRESS.md`
+
+### Known gaps / TODOs
+- Jira Cloud's public REST v3 attachment upload API (`POST /rest/api/3/issue/{key}/attachments`) does not expose Atlassian Media-Services UUIDs needed for inline ADF `mediaSingle` embedding, so Cloud `Ctrl+V` paste attaches the PNG and inserts a `[Attachment: filename]` text reference (documented in `README.md` and `src/doc/compose.rs`).
+- Pasting clipboard images inside the create-issue description composer (`ComposerTarget::IssueDescription`) is intentionally deferred until after issue creation because Jira requires an existing issue key before uploading attachments.
+- Kanban board (`P1d`), SQLite offline cache (`P1e`), and packaging (`P1f`) remain for subsequent milestones.
+
+### Notes for P1d
+- All `JiraBackend` trait methods from PLAN §4 are now implemented across both `CloudBackend` and `DcBackend`.
+- `src/backend/agile.rs` and `src/ui/board.rs` remain M0 stubs ready for the P1d Kanban board implementation, and `PaletteCommand::Board` is already parsed and routed in `App::execute_palette_command`.

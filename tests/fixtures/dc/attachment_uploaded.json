@@ -1,0 +1,17 @@
+[
+  {
+    "id": "dc-att-205",
+    "filename": "probe.png",
+    "mimeType": "image/png",
+    "size": 1024,
+    "content": "https://jira.example.internal/secure/attachment/dc-att-205/probe.png",
+    "created": "2026-12-17T12:07:58.000+0700",
+    "author": {
+      "name": "alice",
+      "key": "alice",
+      "displayName": "Alice Nguyen",
+      "emailAddress": "alice@example.com",
+      "active": true
+    }
+  }
+]

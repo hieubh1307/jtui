@@ -103,6 +103,8 @@ pub enum ComposerKeyOutcome {
     Submit,
     /// Suspend the TUI and launch `$VISUAL`/`$EDITOR` on a temp `.md` file (`Ctrl+E` / `Ctrl+G`).
     OpenEditor,
+    /// Inspect the OS clipboard (`Ctrl+V`) to upload a pasted PNG image or insert pasted text.
+    PasteClipboard,
     /// Trigger a debounced assignable-user lookup for the active `@` mention query.
     SearchMention {
         /// Query text after `@`.
@@ -139,6 +141,8 @@ pub struct ComposerOverlay {
     pub confirm_discard: bool,
     /// True while `add_comment` / `update_comment` HTTP request is in flight.
     pub submitting: bool,
+    /// True while a clipboard image pasted via `Ctrl+V` is being uploaded as an attachment.
+    pub uploading_image: bool,
     /// Optional validation or submission error banner.
     pub error: Option<String>,
     /// Detected external editor display name (e.g. `"nvim"`, `"vim"`, `"vi"`).
@@ -232,6 +236,7 @@ impl ComposerOverlay {
             mention_seq: 0,
             confirm_discard: false,
             submitting: false,
+            uploading_image: false,
             error: None,
             detected_editor,
         }
@@ -255,6 +260,28 @@ impl ComposerOverlay {
         self.textarea.move_cursor(CursorMove::End);
         self.mention = None;
         self.confirm_discard = false;
+        self.error = None;
+    }
+
+    /// Inserts `text` (single-line or multi-line) at the current cursor position in the editor.
+    pub fn insert_text_at_cursor(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let normalized = text.replace("\r\n", "\n");
+        let mut parts = normalized.split('\n');
+        if let Some(first) = parts.next() {
+            if !first.is_empty() {
+                self.textarea.insert_str(first);
+            }
+            for part in parts {
+                self.textarea.insert_newline();
+                if !part.is_empty() {
+                    self.textarea.insert_str(part);
+                }
+            }
+        }
+        self.mention = None;
         self.error = None;
     }
 
@@ -359,6 +386,14 @@ impl ComposerOverlay {
             self.mention = None;
             self.toggle_preview();
             return ComposerKeyOutcome::Consumed;
+        }
+        if ctrl && matches!(key.code, KeyCode::Char('v' | 'V')) {
+            if self.uploading_image {
+                return ComposerKeyOutcome::Consumed;
+            }
+            self.mention = None;
+            self.mode = ComposerMode::Write;
+            return ComposerKeyOutcome::PasteClipboard;
         }
 
         // Preview mode navigation.
@@ -837,5 +872,32 @@ mod tests {
             vec!["/opt/homebrew/bin/nvim", "-u", "NONE"]
         );
         assert_eq!(editor_display_name("/usr/bin/nvim -u NONE"), "nvim");
+    }
+
+    #[test]
+    fn ctrl_v_triggers_clipboard_paste_and_inserts_text_at_cursor() {
+        let mut composer = ComposerOverlay::with_initial_text(
+            1,
+            "PROJ-1042".to_string(),
+            DeploymentType::Cloud,
+            ComposerTarget::New,
+            "See screenshot:\n".to_string(),
+            "nvim".to_string(),
+        );
+        composer.textarea.move_cursor(CursorMove::Bottom);
+        composer.textarea.move_cursor(CursorMove::End);
+
+        assert_eq!(
+            composer.handle_key(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::CONTROL)),
+            ComposerKeyOutcome::PasteClipboard
+        );
+
+        composer.insert_text_at_cursor(
+            "![pasted-20261217-120758.png](pasted-20261217-120758.png)\nSecond line",
+        );
+        assert_eq!(
+            composer.markdown_text(),
+            "See screenshot:\n![pasted-20261217-120758.png](pasted-20261217-120758.png)\nSecond line"
+        );
     }
 }

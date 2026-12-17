@@ -42,7 +42,7 @@ pub fn render_attachments(
         )
         .title_top(
             Line::from(Span::styled(
-                " j/k select · Enter/i view · o open · s save ",
+                " j/k select · Enter/i view · u upload · o open · s save ",
                 theme.muted,
             ))
             .right_aligned(),
@@ -76,7 +76,7 @@ pub fn render_attachments(
             ))]
         } else {
             vec![Line::from(Span::styled(
-                "  No attachments on this issue.",
+                "  No attachments on this issue. Press u to upload a file.",
                 theme.muted,
             ))]
         };
@@ -103,9 +103,9 @@ pub fn render_attachments(
 
     let footer_hint = if let Some(att) = attachments.get(selected) {
         let action_hint = if att.is_image() {
-            "Enter/i full-screen viewer · o open with OS app · s save to Downloads"
+            "Enter/i full-screen viewer · u upload · o open with OS app · s save to Downloads"
         } else {
-            "Enter/o open with OS app · s save to Downloads"
+            "Enter/o open with OS app · u upload · s save to Downloads"
         };
         let dims = app
             .media

@@ -1,0 +1,30 @@
+---
+source: tests/upload_and_paste.rs
+expression: modal_rendered
+---
+  JIRA   ▸ PROJ ▸ Current sprint ▸ PROJ-1042                                                      :cmd  Ctrl+P palette  │  @minh  │  ? help
+  1 Overview    2 Comments (0)    ● 3 Attachments (1)    4 Links & Subtasks (0)                          Tab / [ ] switch tabs  ·  Esc back
+──────────────────────────╭ Upload Attachment · PROJ-1042 ────────────────────────── Tab complete · Enter upload ╮──────────────────────────
+╭─────────────────────────│ Path: screenshots/█                                                                  │─────────────────────────╮
+│ ● PROJ-1042  Sửa lỗi hiể│──────────────────────────────────────────────────────────────────────────────────────│             In Progress │
+│ Type: Bug    Priority: ▲│ MATCHING PATHS (2)                                      cwd: /workspace/demo-uploads │                         │
+│ Updated: 12m ago        │ ▸ login-error.png                                                               4 KB │                         │
+╰─────────────────────────│   login-mobile.png                                                              8 KB │─────────────────────────╯
+╭ Attachments · PROJ-1042 │                                                                                      │upload · o open · s save ╮
+│   #   FILENAME          │                                                                                      │──────────── Halfblocks ╮│
+│                         │                                                                                      │                        ││
+│ ▸  1  screenshot.png    │                                                                                      │)                       ││
+│                         │                                                                                      │                        ││
+│                         │                                                                                      │                        ││
+│                         │                                                                                      │                        ││
+│                         │                                                                                      │                        ││
+│                         │                                                                                      │umbnail…                ││
+│                         │                                                                                      │                        ││
+│                         │                                                                                      │                        ││
+│                         │                                                                                      │                        ││
+│                         │──────────────────────────────────────────────────────────────────────────────────────│                        ││
+│                         │ Tip: Tab completes paths · Ctrl+W deletes segment · ~/ expands home · Esc cancel     │ save                   ││
+│                         ╰──────────────────────────────────────────────────────────────────────────────────────╯────────────────────────╯│
+│  Selected: screenshot.png (248 KB)  │  Enter/i full-screen viewer · u upload · o open with OS app · s save to Downloads                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ Type file path  Tab complete  ↑/↓ select  Enter upload  Esc cancel                                             [MODAL: UPLOAD · PROJ-1042]

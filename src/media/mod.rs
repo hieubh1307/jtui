@@ -2,6 +2,7 @@
 //! and OS file open/save helpers.
 
 pub mod cache;
+pub mod clipboard;
 pub mod index;
 pub mod protocol;
 
@@ -23,6 +24,10 @@ use thiserror::Error;
 pub use crate::media::cache::{
     DEFAULT_MAX_CACHE_BYTES, DiskCache, default_attachment_cache_dir, sanitize_attachment_id,
     site_hash,
+};
+pub use crate::media::clipboard::{
+    ClipboardPayload, cleanup_temp_paste_file, format_pasted_image_filename,
+    format_pasted_image_markdown, read_clipboard_for_composer, save_rgba_as_temp_png,
 };
 pub use crate::media::index::AttachmentIndex;
 pub use crate::media::protocol::{

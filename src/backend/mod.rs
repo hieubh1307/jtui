@@ -119,6 +119,10 @@ pub enum BackendError {
         message: String,
     },
 
+    /// Local filesystem error (e.g. reading an attachment file for upload).
+    #[error("local file error: {0}")]
+    Io(String),
+
     /// Underlying transport/network error.
     #[error("HTTP request error: {0}")]
     Http(#[from] reqwest::Error),
@@ -576,6 +580,27 @@ pub(crate) struct RawAttachment {
     pub created: Option<String>,
 }
 
+impl RawAttachment {
+    pub(crate) fn into_domain(self, cloud: bool) -> Attachment {
+        Attachment {
+            id: self.id,
+            filename: self.filename,
+            mime_type: self.mime_type,
+            size_bytes: self.size,
+            content_url: self.content,
+            author: self.author.map(|u| u.into_domain(cloud)),
+            created: self.created,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum RawUploadedAttachments {
+    List(Vec<RawAttachment>),
+    Single(Box<RawAttachment>),
+}
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub(crate) struct RawIssueFields {
@@ -626,15 +651,7 @@ impl RawIssue {
             .fields
             .attachment
             .into_iter()
-            .map(|a| Attachment {
-                id: a.id,
-                filename: a.filename,
-                mime_type: a.mime_type,
-                size_bytes: a.size,
-                content_url: a.content,
-                author: a.author.map(|u| u.into_domain(cloud)),
-                created: a.created,
-            })
+            .map(|a| a.into_domain(cloud))
             .collect();
         let image_count = attachments.iter().filter(|a| a.is_image()).count();
         let attachment_count = attachments.len();
@@ -1246,4 +1263,95 @@ fn resolve_comment_body(composed: &ComposedBody, cloud: bool) -> Option<Value> {
     } else {
         Value::String(compose::markdown_to_wiki(trimmed))
     })
+}
+
+/// Uploads a local file to `POST {api_prefix}/issue/{key}/attachments` as `multipart/form-data`
+/// with header `X-Atlassian-Token: no-check`.
+pub(crate) async fn upload_attachment_file(
+    http: &HttpClient,
+    api_prefix: &str,
+    key: &str,
+    file_path: &Path,
+    cloud: bool,
+) -> Result<Attachment, BackendError> {
+    let clean_key = key.trim();
+    if clean_key.is_empty() {
+        return Err(BackendError::InvalidConfig(
+            "issue key cannot be empty when uploading an attachment".to_string(),
+        ));
+    }
+
+    let path_owned = file_path.to_path_buf();
+    let (filename, bytes) =
+        tokio::task::spawn_blocking(move || -> Result<(String, Vec<u8>), BackendError> {
+            let meta = std::fs::metadata(&path_owned).map_err(|err| {
+                BackendError::Io(format!("cannot access `{}`: {err}", path_owned.display()))
+            })?;
+            if !meta.is_file() {
+                return Err(BackendError::Io(format!(
+                    "`{}` is not a regular file",
+                    path_owned.display()
+                )));
+            }
+            let filename = path_owned
+                .file_name()
+                .and_then(|s| s.to_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    BackendError::Io(format!(
+                        "cannot determine filename for `{}`",
+                        path_owned.display()
+                    ))
+                })?
+                .to_string();
+            let bytes = std::fs::read(&path_owned).map_err(|err| {
+                BackendError::Io(format!("failed to read `{}`: {err}", path_owned.display()))
+            })?;
+            Ok((filename, bytes))
+        })
+        .await
+        .map_err(|err| BackendError::Io(format!("attachment read task failed: {err}")))??;
+
+    let mime_type = guess_mime_type(&filename);
+    let path = format!("{api_prefix}/issue/{clean_key}/attachments");
+    let raw: RawUploadedAttachments = http
+        .post_multipart_file(&path, "file", &filename, mime_type, &bytes)
+        .await?;
+
+    let first = match raw {
+        RawUploadedAttachments::List(mut items) => items.drain(..).next(),
+        RawUploadedAttachments::Single(item) => Some(*item),
+    };
+
+    first.map(|att| att.into_domain(cloud)).ok_or_else(|| {
+        BackendError::InvalidConfig(format!(
+            "Jira returned an empty attachment list when uploading `{filename}` to {clean_key}"
+        ))
+    })
+}
+
+/// Infers a best-effort MIME type from a filename extension for multipart attachment uploads.
+#[must_use]
+pub fn guess_mime_type(filename: &str) -> &'static str {
+    let ext = Path::new(filename)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    match ext.as_deref() {
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("bmp") => "image/bmp",
+        Some("svg") => "image/svg+xml",
+        Some("pdf") => "application/pdf",
+        Some("txt" | "log" | "md" | "markdown") => "text/plain",
+        Some("csv") => "text/csv",
+        Some("json" | "har") => "application/json",
+        Some("xml") => "application/xml",
+        Some("zip") => "application/zip",
+        Some("gz" | "tgz") => "application/gzip",
+        _ => "application/octet-stream",
+    }
 }

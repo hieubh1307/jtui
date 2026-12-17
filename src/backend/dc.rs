@@ -1,5 +1,7 @@
 //! Jira Data Center / Server backend (REST v2 + wiki markup).
 
+use std::path::Path;
+
 use async_trait::async_trait;
 use reqwest::Method;
 use serde::Deserialize;
@@ -11,7 +13,7 @@ use crate::backend::{
     RawComment, RawCommentsResponse, RawCreatedIssue, RawEditMetaResponse, RawIssue,
     RawTransitionsResponse, RawUser, build_comment_payload, build_create_payload,
     build_edit_payload, build_transition_payload, comment_page_params, detect,
-    fetch_createmeta_fields, fetch_createmeta_issue_types,
+    fetch_createmeta_fields, fetch_createmeta_issue_types, upload_attachment_file,
 };
 use crate::domain::{
     Attachment, Comment, CommentPage, ComposedBody, DeploymentType, FieldMeta, Issue,
@@ -197,6 +199,10 @@ impl JiraBackend for DcBackend {
             )));
         }
         self.http.get_bytes(url).await
+    }
+
+    async fn upload(&self, key: &str, file_path: &Path) -> Result<Attachment, BackendError> {
+        upload_attachment_file(&self.http, "/rest/api/2", key, file_path, false).await
     }
 
     async fn transitions(&self, key: &str) -> Result<Vec<Transition>, BackendError> {

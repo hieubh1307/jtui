@@ -538,6 +538,11 @@ fn render_status_bar(frame: &mut Frame<'_>, area: Rect, composer: &ComposerOverl
             "Posting"
         };
         (format!("  {verb} comment to Jira…"), theme.info)
+    } else if composer.uploading_image {
+        (
+            "  Uploading clipboard image as attachment…".to_string(),
+            theme.info,
+        )
     } else if let Some(err) = &composer.error {
         (format!("  ! {err}"), theme.error)
     } else {

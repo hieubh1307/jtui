@@ -259,7 +259,10 @@ fn try_consume_mention<'a>(
 
 enum Container {
     Document(Vec<BlockNode>),
-    Paragraph(Vec<Inline>),
+    Paragraph {
+        inlines: Vec<Inline>,
+        emitted_image: bool,
+    },
     Heading {
         level: u8,
         inlines: Vec<Inline>,
@@ -287,6 +290,11 @@ struct ActiveLink {
     marks: TextMarks,
 }
 
+struct ActiveImage {
+    dest_url: String,
+    alt: String,
+}
+
 struct DocBuilder {
     containers: Vec<Container>,
     marks: TextMarks,
@@ -294,6 +302,7 @@ struct DocBuilder {
     em_depth: usize,
     strike_depth: usize,
     active_link: Option<ActiveLink>,
+    active_image: Option<ActiveImage>,
 }
 
 impl Default for DocBuilder {
@@ -305,6 +314,7 @@ impl Default for DocBuilder {
             em_depth: 0,
             strike_depth: 0,
             active_link: None,
+            active_image: None,
         }
     }
 }
@@ -327,12 +337,16 @@ impl DocBuilder {
     }
 
     fn push_inline(&mut self, inline: Inline) {
+        if let Some(img) = self.active_image.as_mut() {
+            img.alt.push_str(&inline.plain_text());
+            return;
+        }
         if let Some(link) = self.active_link.as_mut() {
             link.text.push_str(&inline.plain_text());
             return;
         }
         match self.containers.last_mut() {
-            Some(Container::Paragraph(inlines))
+            Some(Container::Paragraph { inlines, .. })
             | Some(Container::Heading { inlines, .. })
             | Some(Container::ListItem {
                 tight_inlines: inlines,
@@ -360,6 +374,10 @@ impl DocBuilder {
         if text.is_empty() {
             return;
         }
+        if let Some(img) = self.active_image.as_mut() {
+            img.alt.push_str(text);
+            return;
+        }
         if let Some(link) = self.active_link.as_mut() {
             link.text.push_str(text);
             return;
@@ -372,6 +390,10 @@ impl DocBuilder {
 
     fn push_inline_code(&mut self, code: &str) {
         if code.is_empty() {
+            return;
+        }
+        if let Some(img) = self.active_image.as_mut() {
+            img.alt.push_str(code);
             return;
         }
         if let Some(link) = self.active_link.as_mut() {
@@ -441,7 +463,10 @@ impl DocBuilder {
         match tag {
             Tag::Paragraph => {
                 self.flush_tight_inlines_if_in_list_item();
-                self.containers.push(Container::Paragraph(Vec::new()));
+                self.containers.push(Container::Paragraph {
+                    inlines: Vec::new(),
+                    emitted_image: false,
+                });
             }
             Tag::Heading { level, .. } => {
                 self.flush_tight_inlines_if_in_list_item();
@@ -508,6 +533,12 @@ impl DocBuilder {
                     marks: self.marks.clone(),
                 });
             }
+            Tag::Image { dest_url, .. } => {
+                self.active_image = Some(ActiveImage {
+                    dest_url: dest_url.to_string(),
+                    alt: String::new(),
+                });
+            }
             _ => {}
         }
     }
@@ -515,7 +546,12 @@ impl DocBuilder {
     fn end_tag(&mut self, tag_end: TagEnd) {
         match tag_end {
             TagEnd::Paragraph => {
-                if let Some(Container::Paragraph(inlines)) = self.containers.pop() {
+                if let Some(Container::Paragraph {
+                    inlines,
+                    emitted_image,
+                }) = self.containers.pop()
+                    && (!emitted_image || has_non_whitespace_inlines(&inlines))
+                {
                     self.push_block(BlockNode::Paragraph(inlines));
                 }
             }
@@ -599,6 +635,42 @@ impl DocBuilder {
                     });
                 }
             }
+            TagEnd::Image => {
+                if let Some(image) = self.active_image.take() {
+                    let filename = image.dest_url.trim().to_string();
+                    let alt_clean = image.alt.trim().to_string();
+                    let alt = (!alt_clean.is_empty()).then_some(alt_clean);
+                    let effective_name = if filename.is_empty() {
+                        alt.clone().unwrap_or_else(|| "image.png".to_string())
+                    } else {
+                        filename
+                    };
+                    let image_block = BlockNode::Image {
+                        filename: effective_name,
+                        alt,
+                        width: None,
+                        height: None,
+                    };
+                    if let Some(Container::Paragraph {
+                        inlines,
+                        emitted_image: _,
+                    }) = self.containers.pop()
+                    {
+                        if has_non_whitespace_inlines(&inlines) {
+                            self.push_block(BlockNode::Paragraph(inlines));
+                        }
+                        self.push_block(image_block);
+                        self.containers.push(Container::Paragraph {
+                            inlines: Vec::new(),
+                            emitted_image: true,
+                        });
+                    } else if let Some(link) = self.active_link.as_mut() {
+                        link.text.push_str(&image_block.plain_text());
+                    } else {
+                        self.push_block(image_block);
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -606,8 +678,13 @@ impl DocBuilder {
     fn finish(mut self) -> Vec<BlockNode> {
         while self.containers.len() > 1 {
             match self.containers.pop() {
-                Some(Container::Paragraph(inlines)) => {
-                    self.push_block(BlockNode::Paragraph(inlines));
+                Some(Container::Paragraph {
+                    inlines,
+                    emitted_image,
+                }) => {
+                    if !emitted_image || has_non_whitespace_inlines(&inlines) {
+                        self.push_block(BlockNode::Paragraph(inlines));
+                    }
                 }
                 Some(Container::Heading { level, inlines }) => {
                     self.push_block(BlockNode::Heading {
@@ -653,6 +730,13 @@ impl DocBuilder {
             _ => Vec::new(),
         }
     }
+}
+
+fn has_non_whitespace_inlines(inlines: &[Inline]) -> bool {
+    inlines.iter().any(|inline| match inline {
+        Inline::Text { text, .. } => !text.trim().is_empty(),
+        _ => true,
+    })
 }
 
 fn push_merged_inline(inlines: &mut Vec<Inline>, next: Inline) {
@@ -769,7 +853,56 @@ fn block_to_adf(block: &BlockNode) -> Option<Value> {
             }))
         }
         BlockNode::Rule => Some(json!({ "type": "rule" })),
-        BlockNode::Table { .. } | BlockNode::Image { .. } | BlockNode::Unsupported { .. } => {
+        // Jira Cloud's ADF `mediaSingle`/`media` node requires an internal Atlassian
+        // Media-Services UUID (`attrs.id`) + `collection`, which Jira Cloud's public REST
+        // attachment upload API (`POST /rest/api/3/issue/{key}/attachments`) does not return
+        // (it only exposes the numeric attachment ID and `content` URL). Sending a numeric ID
+        // in ADF `media` fails validation or renders broken media, so Cloud emits a clean
+        // `!name.png!`-equivalent text reference (`[Attachment: name.png]`) while the file
+        // itself is attached to the issue.
+        BlockNode::Image { filename, alt, .. } => {
+            let trimmed = filename.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+                let label = alt
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(trimmed);
+                return Some(json!({
+                    "type": "paragraph",
+                    "content": [{
+                        "type": "text",
+                        "text": label,
+                        "marks": [{ "type": "link", "attrs": { "href": trimmed } }]
+                    }]
+                }));
+            }
+            let mut content = vec![
+                json!({ "type": "text", "text": "[Attachment: " }),
+                json!({
+                    "type": "text",
+                    "text": trimmed,
+                    "marks": [{ "type": "code" }]
+                }),
+            ];
+            if let Some(caption) = alt
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case(trimmed))
+            {
+                content.push(json!({ "type": "text", "text": format!(" — {caption}]") }));
+            } else {
+                content.push(json!({ "type": "text", "text": "]" }));
+            }
+            Some(json!({
+                "type": "paragraph",
+                "content": content,
+            }))
+        }
+        BlockNode::Table { .. } | BlockNode::Unsupported { .. } => {
             let plain = block.plain_text();
             if plain.is_empty() {
                 None
@@ -972,9 +1105,15 @@ fn block_to_wiki(block: &BlockNode, list_prefix: &str) -> String {
             format!("{header}\n{}\n{{{tag}}}", inner.join("\n\n"))
         }
         BlockNode::Rule => "----".to_string(),
-        BlockNode::Table { .. } | BlockNode::Image { .. } | BlockNode::Unsupported { .. } => {
-            block.plain_text()
+        BlockNode::Image { filename, .. } => {
+            let trimmed = filename.trim();
+            if trimmed.is_empty() {
+                String::new()
+            } else {
+                format!("!{trimmed}|thumbnail!")
+            }
         }
+        BlockNode::Table { .. } | BlockNode::Unsupported { .. } => block.plain_text(),
     }
 }
 
@@ -1181,6 +1320,14 @@ fn block_to_markdown(block: &BlockNode, indent: usize) -> String {
                 .join("\n")
         }
         BlockNode::Rule => "---".to_string(),
+        BlockNode::Image { filename, alt, .. } => {
+            let label = alt
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(filename.as_str());
+            format!("![{label}]({filename})")
+        }
         other => other.plain_text(),
     }
 }
@@ -1317,5 +1464,32 @@ fn check() -> bool {
         let back = doc_to_markdown(&doc);
         assert!(back.contains("@[Lan Tran](acc-lan)"));
         assert!(back.contains("**bold**"));
+    }
+
+    #[test]
+    fn composes_markdown_image_reference_for_cloud_and_dc() {
+        let md = "Captured screenshot:\n\n![pasted-20261217-120758.png](pasted-20261217-120758.png)\n\nPlease review.";
+
+        // Data Center emits native Jira wiki inline image markup (`!name.png|thumbnail!`).
+        let wiki = markdown_to_wiki(md);
+        assert!(wiki.contains("!pasted-20261217-120758.png|thumbnail!"));
+        let dc_preview = preview_doc(md, DeploymentType::DataCenter);
+        assert!(dc_preview.blocks.iter().any(|b| matches!(
+            b,
+            BlockNode::Image { filename, .. } if filename == "pasted-20261217-120758.png"
+        )));
+
+        // Cloud emits a clean ADF paragraph text reference because REST v3 does not expose Media UUIDs.
+        let adf = markdown_to_adf(md);
+        let content = adf["content"].as_array().expect("content array");
+        assert_eq!(content.len(), 3);
+        let img_para = &content[1];
+        assert_eq!(img_para["type"], "paragraph");
+        let cloud_preview = preview_doc(md, DeploymentType::Cloud);
+        assert!(
+            cloud_preview
+                .plain_text()
+                .contains("[Attachment: pasted-20261217-120758.png]")
+        );
     }
 }

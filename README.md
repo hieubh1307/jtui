@@ -9,9 +9,9 @@ A fast, standalone terminal UI client for **Jira Cloud** and **Jira Data Center 
 - **Jira Cloud & Data Center / Server**: Automatic deployment detection via `/rest/api/2/serverInfo`, REST v3 + ADF on Cloud, REST v2 + Jira wiki markup on Data Center / Server, Basic (`email:token` / `user:pass`) and Bearer PAT authentication, and automatic `429 Retry-After` / `503` backoff.
 - **Issue List & Responsive Preview**: Numbered saved JQL filters (`1`–`9`), inline JQL editing (`J`), instant local fuzzy filtering (`/`, Unicode/diacritic-aware via `nucleo-matcher`), lazy scroll-to-end pagination, status category badges, and an automatic live preview split when terminal width ≥ `preview_min_width` (default `160` cols).
 - **Stacked Issue Detail Views**: Breadcrumb navigation stack (`Enter` pushes linked issues/subtasks, `Esc` pops back), tabs for **Overview**, **Comments**, **Attachments**, and **Links & Subtasks**, rich-text rendering (headings, lists, task lists, code blocks, callout panels, quotes, tables, mentions, links, status pills), browser launch (`o`), and clipboard copy (`y` / `Y`).
-- **Inline Images & Full-Screen Viewer**: Auto-detected terminal graphics protocols (Kitty, iTerm2, Sixel, or Unicode half-blocks fallback), lazy inline images in descriptions and comments, Attachments tab thumbnails, full-screen gallery viewer with zoom (`+`/`-`/`z`), OS open (`o`), Save to Downloads (`s`), and an LRU disk cache.
+- **Inline Images, Uploads & Full-Screen Viewer**: Auto-detected terminal graphics protocols (Kitty, iTerm2, Sixel, or Unicode half-blocks fallback), lazy inline images in descriptions and comments, Attachments tab thumbnails, local file uploads (`u` / `:upload`) with path completion and progress toasts, full-screen gallery viewer with zoom (`+`/`-`/`z`), OS open (`o`), Save to Downloads (`s`), and an LRU disk cache.
 - **Workflow Transitions with Dynamic Required Fields**: Fuzzy transition picker (`t` or `:move <status>`), instant submission for field-less transitions, and dynamically generated forms for required/optional fields (single-select, multi-select with tags, text, textarea, number, date/datetime, debounced assignable-user picker, optional Markdown note) with client- and server-side per-field validation.
-- **Markdown Comment Composer**: Inline multi-line editing (`c`) or external `$VISUAL` / `$EDITOR` (`Ctrl+E`), `@` mention autocomplete (`@[Display Name](id)` → ADF mention on Cloud / `[~username]` on DC), live rendered ADF/Wiki preview (`Ctrl+P`), and edit/delete (`e`/`d`) for your own comments.
+- **Markdown Comment Composer**: Inline multi-line editing (`c`) or external `$VISUAL` / `$EDITOR` (`Ctrl+E`), clipboard image paste (`Ctrl+V`, saving a temporary PNG, uploading as an issue attachment, and inserting an image reference), `@` mention autocomplete (`@[Display Name](id)` → ADF mention on Cloud / `[~username]` on DC), live rendered ADF/Wiki preview (`Ctrl+P`), and edit/delete (`e`/`d`) for your own comments.
 - **Command Palette, Dynamic Help & Themes**: Fuzzy command palette (`:` / `Ctrl+P`) over actions and recent issues with `open KEY` from anywhere, `?` help overlay generated from your live keymap, configurable `[keys]` overrides with startup validation warnings, and built-in **dark** and **light** themes (`:theme dark|light|toggle`).
 
 ## Text UI Preview
@@ -144,6 +144,7 @@ Footer hints and the `?` help overlay are generated directly from the active key
 | Detail | `e` / `d` | Edit / delete your latest comment (on Comments tab) |
 | Detail | `o` | Open issue in browser (or open attachment with OS app on Attachments tab) |
 | Detail | `s` | Save selected attachment to Downloads (on Attachments tab) |
+| Detail | `u` | Upload a local file attachment (path input with Tab completion) |
 | Detail | `y` / `Y` | Copy issue key / issue browse URL |
 | Detail | `r` | Reload issue from Jira |
 | Detail | `Esc` / `q` | Pop back to previous screen |
@@ -161,9 +162,11 @@ Footer hints and the `?` help overlay are generated directly from the active key
 | Transition Form | `Tab` / `Shift+Tab`, `j`/`k`, `Space`, `/` | Navigate fields, toggle options, filter multi-select |
 | Transition Form | `Ctrl+S` / `Esc` | Validate & apply transition / back |
 | Comment Composer | `@` | Trigger assignable-user mention autocomplete |
+| Comment Composer | `Ctrl+V` | Paste clipboard image (uploads PNG attachment & inserts reference) or text |
 | Comment Composer | `Ctrl+E` (or `Ctrl+G`) | Suspend TUI and edit draft in `$VISUAL` / `$EDITOR` |
 | Comment Composer | `Ctrl+P` | Toggle live rendered ADF / Wiki preview |
 | Comment Composer | `Ctrl+S` / `Esc` | Post comment / close (prompts if draft is dirty) |
+| Upload Attachment | `Type`, `Tab`, `↑`/`↓`, `Ctrl+W`, `Enter`, `Esc` | Path input, shell-style completion, upload, or cancel |
 | Command Palette | `↑`/`↓`, `Ctrl+J`/`Ctrl+K`, `Tab`, `Enter`, `Esc` | Navigate, autocomplete, execute, or close |
 
 Supported palette commands (leading `:` optional):
@@ -176,6 +179,7 @@ Supported palette commands (leading `:` optional):
 - `browser` — open active issue in web browser
 - `copy key` / `copy url` — copy issue key or browse URL to clipboard
 - `image` — open full-screen Image Viewer
+- `upload [path]` / `attach [path]` — upload a local file attachment (opens path-completion modal or uploads immediately)
 - `theme dark|light|toggle` — switch colour theme live
 - `refresh` / `help` / `quit`
 
@@ -211,7 +215,10 @@ cargo run --example image_demo
 | Rich text & composer | Atlassian Document Format (ADF JSON) | Jira wiki markup (`h1.`, `*bold*`, `{code}`, `||table||`, `!img.png!`) |
 | Mentions | ADF `mention` node with `accountId` | Wiki `[~username]` token |
 | Assignable users | `/rest/api/3/user/assignable/search?issueKey=&query=` | `/rest/api/2/user/assignable/search?issueKey=&username=` |
-| Attachments | Authenticated fetch following redirects (`content` URL) | Same (`/secure/attachment/{id}/{name}`) |
+| Attachments | Authenticated fetch following redirects (`content` URL); multipart upload (`X-Atlassian-Token: no-check`) to `/rest/api/3/issue/{key}/attachments` | Same download (`/secure/attachment/{id}/{name}`); multipart upload (`X-Atlassian-Token: no-check`) to `/rest/api/2/issue/{key}/attachments` |
+| Composer `Ctrl+V` pasted images | Uploads PNG attachment and inserts a `[Attachment: name.png]` text reference (see Cloud REST limitation below) | Uploads PNG attachment and inserts `!name.png\|thumbnail!` for native inline rendering |
+
+> **Jira Cloud inline image limitation (`Ctrl+V` paste):** Jira Cloud's ADF `mediaSingle` / `media` node requires an internal Atlassian Media-Services file UUID (`attrs.id`) and `collection`, which Jira Cloud's public REST attachment upload endpoint (`POST /rest/api/3/issue/{key}/attachments`) does not return (it exposes only the numeric attachment ID and `content` download URL). Because passing a numeric attachment ID in ADF `media` fails validation or renders broken media, `jtui` uploads the pasted PNG as an issue attachment and composes Markdown `![name.png](name.png)` into a clean ADF text reference (`[Attachment: name.png]`) on Cloud, while Jira Data Center / Server composes it into native `!name.png|thumbnail!` wiki markup.
 
 ## Development
 

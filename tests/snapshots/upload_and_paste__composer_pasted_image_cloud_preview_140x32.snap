@@ -1,0 +1,36 @@
+---
+source: tests/upload_and_paste.rs
+expression: cloud_preview
+---
+  JIRA   ▸ PROJ ▸ Current sprint ▸ PROJ-1042 ▸ Comments  [⠋ loading…]                             :cmd  Ctrl+P palette  │  @minh  │  ? help
+  1 Overview    ● 2 Comments (0)    3 Attachments (2)    4 Links & Subtasks (0)                          Tab / [ ] switch tabs  ·  Esc back
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╭ Comments Timeline · PROJ-1042 (0) ──────────────────────────────────────────────────────────────────── j/k scroll · c comment · i images ╮
+│ Loading comments…                                                                                                                        │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ Compose Comment · PROJ-1042 ───────────────────────────────────────────────────────────────────────────────── Ctrl+E open $EDITOR (nvim) ╮
+│  Write (Markdown)   ● Preview (ADF)   Ctrl+E Launch $EDITOR   Ctrl+P Toggle Preview                                     Target: Jira ADF │
+│──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
+│  Reproduced on staging:                                                                                                                  │
+│                                                                                                                                          │
+│  [Attachment: `pasted-20261217-120758.png`]                                                                                              │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│                                                                                                                                          │
+│──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────│
+│  Draft: 81 chars · Markdown -> Jira ADF · unsaved                                                        Ctrl+S  Post Comment   Esc Back │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ @ mention  Ctrl+V paste img  Ctrl+E $EDITOR  Ctrl+P preview  Ctrl+S post  Esc cancel                            [PAGE: COMMENTS · COMPOSE]
