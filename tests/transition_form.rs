@@ -143,6 +143,7 @@ fn sample_transitions() -> Vec<Transition> {
             id: "11".to_string(),
             name: "Start Progress".to_string(),
             to_status: "In Progress".to_string(),
+            to_status_id: Some("3".to_string()),
             to_category: StatusCategory::InProgress,
             has_screen: false,
             fields: Vec::new(),
@@ -151,6 +152,7 @@ fn sample_transitions() -> Vec<Transition> {
             id: "31".to_string(),
             name: "Ready for staging".to_string(),
             to_status: "Ready for staging".to_string(),
+            to_status_id: Some("10001".to_string()),
             to_category: StatusCategory::Review,
             has_screen: true,
             fields: vec![
@@ -221,6 +223,7 @@ fn sample_transitions() -> Vec<Transition> {
             id: "41".to_string(),
             name: "Close Issue".to_string(),
             to_status: "Done".to_string(),
+            to_status_id: Some("10002".to_string()),
             to_category: StatusCategory::Done,
             has_screen: true,
             fields: vec![FieldMeta {

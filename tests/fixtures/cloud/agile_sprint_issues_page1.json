@@ -1,0 +1,137 @@
+{
+  "startAt": 0,
+  "maxResults": 4,
+  "total": 6,
+  "issues": [
+    {
+      "id": "10048",
+      "key": "PROJ-1048",
+      "fields": {
+        "summary": "Add multi-currency rounding for VNĐ & USD",
+        "issuetype": { "name": "Story" },
+        "status": {
+          "id": "10000",
+          "name": "New",
+          "statusCategory": { "key": "new" }
+        },
+        "priority": { "name": "High" },
+        "assignee": {
+          "accountId": "acc-alice",
+          "displayName": "Alice Nguyen",
+          "emailAddress": "alice@example.com",
+          "active": true
+        },
+        "updated": "2026-12-17T09:52:00.000+0700",
+        "comment": { "total": 2, "comments": [] },
+        "attachment": [
+          {
+            "id": "att-201",
+            "filename": "rounding-spec.png",
+            "mimeType": "image/png",
+            "size": 42000,
+            "content": "https://example-site.atlassian.net/rest/api/3/attachment/content/201"
+          }
+        ]
+      }
+    },
+    {
+      "id": "10042",
+      "key": "PROJ-1042",
+      "fields": {
+        "summary": "Sửa lỗi hiển thị danh sách khi tên dài có dấu",
+        "issuetype": { "name": "Bug" },
+        "status": {
+          "id": "3",
+          "name": "In Progress",
+          "statusCategory": { "key": "indeterminate" }
+        },
+        "priority": { "name": "High" },
+        "assignee": {
+          "accountId": "acc-minh",
+          "displayName": "Minh Pham",
+          "emailAddress": "minh@example.com",
+          "active": true
+        },
+        "updated": "2026-12-17T10:08:00.000+0700",
+        "comment": { "total": 3, "comments": [] },
+        "attachment": [
+          {
+            "id": "att-101",
+            "filename": "screenshot.png",
+            "mimeType": "image/png",
+            "size": 254000,
+            "content": "https://example-site.atlassian.net/rest/api/3/attachment/content/101"
+          },
+          {
+            "id": "att-102",
+            "filename": "mobile.png",
+            "mimeType": "image/png",
+            "size": 124000,
+            "content": "https://example-site.atlassian.net/rest/api/3/attachment/content/102"
+          }
+        ]
+      }
+    },
+    {
+      "id": "10045",
+      "key": "PROJ-1045",
+      "fields": {
+        "summary": "Cập nhật bộ lọc tìm kiếm theo ngày nhận phòng",
+        "issuetype": { "name": "Task" },
+        "status": {
+          "id": "10001",
+          "name": "Ready for staging",
+          "statusCategory": { "key": "indeterminate" }
+        },
+        "priority": { "name": "Medium" },
+        "assignee": {
+          "accountId": "acc-lan",
+          "displayName": "Lan Tran",
+          "emailAddress": "lan@example.com",
+          "active": true
+        },
+        "updated": "2026-12-17T09:20:00.000+0700",
+        "comment": { "total": 4, "comments": [] },
+        "attachment": []
+      }
+    },
+    {
+      "id": "10033",
+      "key": "PROJ-1033",
+      "fields": {
+        "summary": "Hiển thị cảnh báo hết phòng trên màn hình QT",
+        "issuetype": { "name": "Story" },
+        "status": {
+          "id": "10002",
+          "name": "Done",
+          "statusCategory": { "key": "done" }
+        },
+        "priority": { "name": "Medium" },
+        "assignee": {
+          "accountId": "acc-bob",
+          "displayName": "Bob Wilson",
+          "emailAddress": "bob@example.com",
+          "active": true
+        },
+        "updated": "2026-12-16T10:20:00.000+0700",
+        "comment": { "total": 6, "comments": [] },
+        "attachment": [
+          {
+            "id": "att-301",
+            "filename": "alert-a.png",
+            "mimeType": "image/png",
+            "size": 18000,
+            "content": "https://example-site.atlassian.net/rest/api/3/attachment/content/301"
+          },
+          {
+            "id": "att-302",
+            "filename": "alert-b.png",
+            "mimeType": "image/png",
+            "size": 19000,
+            "content": "https://example-site.atlassian.net/rest/api/3/attachment/content/302"
+          }
+        ]
+      }
+    }
+  ]
+}

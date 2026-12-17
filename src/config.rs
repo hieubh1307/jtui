@@ -126,6 +126,8 @@ pub struct ProfileConfig {
     pub token_command: Option<String>,
     /// Optional default project key used for breadcrumbs and default filters.
     pub default_project: Option<String>,
+    /// Optional default Jira Agile board ID used when opening the Kanban board (`B` / `:board`).
+    pub board_id: Option<u64>,
     /// Deployment override (`auto`, `cloud`, or `datacenter`).
     pub deployment: DeploymentMode,
     /// Saved JQL filters shown on the issue list screen.
@@ -464,6 +466,7 @@ pub fn run_first_run_setup<R: BufRead, W: Write>(
         token_env: Some(token_env),
         token_command: None,
         default_project,
+        board_id: None,
         deployment,
         filters,
         templates: Vec::new(),
@@ -523,6 +526,7 @@ email = "alice@example.com"
 auth = "auto"
 token_env = "EXAMPLE_TOKEN_VAR"
 default_project = "PROJ"
+board_id = 42
 deployment = "auto"
 unknown_extra_field = "ignored gracefully"
 
@@ -563,6 +567,7 @@ theme = "dark"
         assert_eq!(profile.base_url, "https://example-site.atlassian.net");
         assert_eq!(profile.email.as_deref(), Some("alice@example.com"));
         assert_eq!(profile.auth, AuthMode::Auto);
+        assert_eq!(profile.board_id, Some(42));
         assert_eq!(profile.deployment, DeploymentMode::Auto);
         assert_eq!(profile.filters.len(), 2);
         assert_eq!(profile.filters[1].name, "Current sprint");
@@ -594,6 +599,7 @@ token_env = "TEST_PAT_VAR"
         let (name, profile) = cfg.resolve_profile(None).expect("sole profile resolves");
         assert_eq!(name, "dc");
         assert_eq!(profile.auth, AuthMode::Auto);
+        assert_eq!(profile.board_id, None);
         assert_eq!(profile.deployment, DeploymentMode::Auto);
         assert_eq!(profile.effective_filters().len(), 3);
     }

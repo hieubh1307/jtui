@@ -1,0 +1,38 @@
+{
+  "id": 55,
+  "name": "PROJ Kanban Ops",
+  "type": "kanban",
+  "columnConfig": {
+    "columns": [
+      {
+        "name": "To Do",
+        "statuses": [
+          {
+            "id": "1",
+            "self": "https://jira.example.internal/rest/api/2/status/1"
+          }
+        ]
+      },
+      {
+        "name": "In Progress",
+        "statuses": [
+          {
+            "id": "3",
+            "self": "https://jira.example.internal/rest/api/2/status/3"
+          }
+        ],
+        "max": 4
+      },
+      {
+        "name": "Done",
+        "statuses": [
+          {
+            "id": "6",
+            "self": "https://jira.example.internal/rest/api/2/status/6"
+          }
+        ]
+      }
+    ],
+    "constraintType": "issueCount"
+  }
+}

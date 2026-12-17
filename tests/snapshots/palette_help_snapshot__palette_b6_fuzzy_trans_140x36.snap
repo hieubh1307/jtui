@@ -17,7 +17,7 @@ expression: "render_to_string(&app, 140, 36)"
 │                       │   :new                  Create a new issue in PROJ (pick issue type or template)       n │                       │
 │                       │   :upload               Upload local file attachment to PROJ-1042                      u │                       │
 │                       │   :open-browser         Open https://proj.atlassian.net/browse/PROJ-1042               o │                       │
-│                       │   :board                Switch to Kanban board view (scheduled for P1d)                  │                       │
+│                       │   :board                Switch to Kanban board view (or :board pick / :board <id>)     B │                       │
 │                       │   :help                 Show keyboard shortcuts generated from active keymap           ? │                       │
 │                       │   :filter               Switch saved filter (My issues, In progress, Current sprin…  1-3 │                       │
 │                       │   :edit                 Edit field on PROJ-1042 (fuzzy over editmeta fields)           e │                       │

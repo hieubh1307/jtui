@@ -1,5 +1,6 @@
 //! Application state, TEA update loop, screen stack, fuzzy filtering, and keymap dispatch.
 
+pub mod board;
 pub mod composer;
 pub mod detail;
 pub mod image_viewer;
@@ -18,6 +19,10 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config as MatcherConfig, Matcher, Utf32Str};
 
+pub use crate::app::board::{
+    BoardMoveResolution, BoardState, MAX_BOARD_AUTO_PAGES, MIN_BOARD_COLUMN_WIDTH,
+    resolve_board_column_transitions,
+};
 pub use crate::app::composer::{
     ComposerKeyOutcome, ComposerMode, ComposerOverlay, ComposerTarget, MENTION_SEARCH_FIELD_KEY,
     MentionPopupState,
@@ -32,9 +37,10 @@ pub use crate::app::media_state::{
     ViewerProtoKey,
 };
 pub use crate::app::overlay::{
-    ConfirmAction, ConfirmOverlay, CreateIssueOverlay, CreateIssueStep, CreateIssueTypePickerState,
-    CreatePickerItem, EditFieldOverlay, EditFieldStep, FieldPickerState, HelpOverlay, Overlay,
-    TransitionOverlay, TransitionPickerState, TransitionStep, resolve_create_picker_hint,
+    BoardPickerOverlay, BoardPickerState, BoardPickerStep, ConfirmAction, ConfirmOverlay,
+    CreateIssueOverlay, CreateIssueStep, CreateIssueTypePickerState, CreatePickerItem,
+    EditFieldOverlay, EditFieldStep, FieldPickerState, HelpOverlay, Overlay, TransitionOverlay,
+    TransitionPickerState, TransitionStep, match_boards, resolve_create_picker_hint,
     resolve_issue_type_for_template, resolve_target_field, resolve_target_transition,
 };
 pub use crate::app::palette::{
@@ -47,8 +53,9 @@ pub use crate::app::upload::{
 use crate::config::{Config, IssueTemplate, ProfileConfig, SavedFilter};
 use crate::doc::compose::{compose_body, doc_to_markdown};
 use crate::domain::{
-    Attachment, Comment, CommentPage, ComposedBody, DeploymentType, FieldMeta, Issue, IssueStub,
-    IssueTypeMeta, PageCursor, SearchPage, StatusCategory, Transition, User, format_bytes,
+    Attachment, Board, BoardConfig, BoardPage, Comment, CommentPage, ComposedBody, DeploymentType,
+    FieldMeta, Issue, IssueStub, IssueTypeMeta, PageCursor, SearchPage, Sprint, StatusCategory,
+    Transition, User, format_bytes,
 };
 use crate::media::{
     AttachmentIndex, ClipboardPayload, DecodedImage, PickerInit, format_pasted_image_markdown,
@@ -82,6 +89,8 @@ pub enum Screen {
     Detail(Box<DetailState>),
     /// Full-screen attachment image viewer with zoom and prev/next navigation.
     ImageViewer(Box<ImageViewerState>),
+    /// Kanban / Scrum board screen driven by Jira Agile board configuration (`B` / `:board`).
+    Board,
 }
 
 /// Active input mode inside the issue list screen.
@@ -294,6 +303,8 @@ pub struct App {
     pub overlay: Option<Overlay>,
     /// Issue list screen state.
     pub list: ListState,
+    /// Kanban / Scrum board screen state (`B` / `:board`).
+    pub board: BoardState,
     /// Active keymap table.
     pub keymap: Keymap,
     /// Active UI theme (`Dark` or `Light`), switchable via `config.toml` or `:theme`.
@@ -310,6 +321,8 @@ pub struct App {
     pub project_label: String,
     /// Optional default project key configured on the active profile (used for `n` new issue).
     pub default_project: Option<String>,
+    /// Optional default Jira Agile board ID configured on the active profile (`board_id`).
+    pub default_board_id: Option<u64>,
     /// Optional issue creation templates configured on the active profile (`[[profiles.x.templates]]`).
     pub templates: Vec<IssueTemplate>,
     /// Connected Jira deployment flavour.
@@ -340,6 +353,8 @@ pub struct App {
     pub next_composer_seq: u64,
     /// Monotonic sequence counter for attachment uploads (Attachments tab and composer paste).
     pub next_upload_seq: u64,
+    /// Monotonic sequence counter for Agile board picker fetches.
+    pub next_board_picker_seq: u64,
     /// Number of attachment uploads currently in flight (keeps spinner active and progress toast visible).
     pub active_uploads: usize,
     /// Optional transient footer toast.
@@ -395,6 +410,7 @@ impl App {
             screens: vec![Screen::List],
             overlay: None,
             list,
+            board: BoardState::default(),
             keymap,
             theme_kind: theme.kind,
             startup_warnings,
@@ -403,6 +419,7 @@ impl App {
             base_url,
             project_label,
             default_project,
+            default_board_id: profile.board_id,
             templates,
             deployment,
             current_user: None,
@@ -418,6 +435,7 @@ impl App {
             next_create_seq: 0,
             next_composer_seq: 0,
             next_upload_seq: 0,
+            next_board_picker_seq: 0,
             active_uploads: 0,
             toast: None,
             toast_expires_at: None,
@@ -466,6 +484,7 @@ impl App {
     pub fn is_loading(&self) -> bool {
         if self.list.loading
             || self.list.loading_more
+            || self.board.is_loading()
             || self.preview_loading_key.is_some()
             || self.active_uploads > 0
         {
@@ -473,7 +492,7 @@ impl App {
         }
         if self.screens.iter().any(|screen| match screen {
             Screen::Detail(d) => d.loading || d.comments_loading,
-            Screen::List | Screen::ImageViewer(_) => false,
+            Screen::List | Screen::Board | Screen::ImageViewer(_) => false,
         }) {
             return true;
         }
@@ -509,6 +528,7 @@ impl App {
                 c.submitting || c.uploading_image || c.mention.as_ref().is_some_and(|m| m.loading)
             }
             Some(Overlay::UploadAttachment(_)) => false,
+            Some(Overlay::BoardPicker(bp)) => matches!(bp.step, BoardPickerStep::Loading),
             _ => false,
         }
     }
@@ -565,12 +585,13 @@ impl App {
         self.screens.last().unwrap_or(&Screen::List)
     }
 
-    /// Returns the active issue key (top detail/viewer screen key, or selected list row key).
+    /// Returns the active issue key (top detail/viewer screen key, or selected list/board issue key).
     #[must_use]
     pub fn active_issue_key(&self) -> Option<&str> {
         match self.active_screen() {
             Screen::Detail(detail) => Some(detail.key.as_str()),
             Screen::ImageViewer(viewer) => Some(viewer.issue_key.as_str()),
+            Screen::Board => self.board.selected_issue().map(|i| i.key.as_str()),
             Screen::List => self.list.selected_issue().map(|i| i.key.as_str()),
         }
     }
@@ -602,7 +623,7 @@ impl App {
             .iter()
             .filter_map(|screen| match screen {
                 Screen::Detail(d) => Some(d.key.as_str()),
-                Screen::List | Screen::ImageViewer(_) => None,
+                Screen::List | Screen::Board | Screen::ImageViewer(_) => None,
             })
             .collect()
     }
@@ -652,6 +673,7 @@ impl App {
                     }
                 }
                 Overlay::UploadAttachment(_) => KeyContext::UploadAttachment,
+                Overlay::BoardPicker(_) => KeyContext::BoardPicker,
                 Overlay::Confirm(_) => KeyContext::Confirm,
                 Overlay::Palette(_) => KeyContext::Palette,
                 Overlay::Help(_) => KeyContext::Help,
@@ -663,6 +685,13 @@ impl App {
                 ListInputMode::FuzzyFilter => KeyContext::ListFilter,
                 ListInputMode::JqlEdit => KeyContext::ListJql,
             },
+            Screen::Board => {
+                if self.board.filter_input_active {
+                    KeyContext::BoardFilter
+                } else {
+                    KeyContext::Board
+                }
+            }
             Screen::Detail(_) => KeyContext::Detail,
             Screen::ImageViewer(_) => KeyContext::ImageViewer,
         }
@@ -923,6 +952,9 @@ impl App {
         if let Some(cached) = self.issue_cache.get(key) {
             return Some(cached.clone());
         }
+        if let Some(issue) = self.board.issues.iter().find(|i| i.key == key) {
+            return Some(issue.clone());
+        }
         self.list.issues.iter().find(|i| i.key == key).cloned()
     }
 
@@ -943,6 +975,16 @@ impl App {
                 None => {
                     self.toast = Some(Toast {
                         message: "No issue selected to comment on.".to_string(),
+                        level: ToastLevel::Info,
+                    });
+                    return Vec::new();
+                }
+            },
+            Some(Screen::Board) => match self.board.selected_issue() {
+                Some(issue) => issue.key.clone(),
+                None => {
+                    self.set_toast(Toast {
+                        message: "No card selected to comment on.".to_string(),
                         level: ToastLevel::Info,
                     });
                     return Vec::new();
@@ -1109,8 +1151,125 @@ impl App {
                     effective.status_category,
                 )
             }),
+            Screen::Board => self.board.selected_issue().map(|issue| {
+                let effective = self.issue_cache.get(&issue.key).unwrap_or(issue);
+                (
+                    effective.key.clone(),
+                    effective.summary.clone(),
+                    effective.status.clone(),
+                    effective.status_category,
+                )
+            }),
             Screen::ImageViewer(_) => None,
         }
+    }
+
+    /// Opens the Kanban / Scrum board screen (`B`, `:board [pick|<id>|<query>]`).
+    ///
+    /// Uses the already-loaded board or `default_board_id` from `config.toml` when present;
+    /// otherwise opens the fuzzy Agile board picker modal.
+    pub fn open_board(&mut self, arg: Option<String>) -> Vec<Effect> {
+        let trimmed = arg.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        if let Some(raw) = trimmed {
+            if matches!(
+                raw.to_ascii_lowercase().as_str(),
+                "pick" | "list" | "select" | "switch"
+            ) {
+                return self.open_board_picker(String::new());
+            }
+            if let Ok(board_id) = raw.parse::<u64>() {
+                return self.activate_board(board_id, None);
+            }
+            return self.open_board_picker(raw.to_string());
+        }
+
+        if let Some(board_id) = self.board.board_id {
+            self.ensure_board_screen_active();
+            if self.board.has_loaded_config() {
+                self.board
+                    .ensure_focused_column_visible(self.terminal_size.0);
+                return Vec::new();
+            }
+            return self.activate_board(board_id, None);
+        }
+
+        if let Some(default_id) = self.default_board_id {
+            return self.activate_board(default_id, None);
+        }
+
+        self.open_board_picker(String::new())
+    }
+
+    /// Opens the fuzzy Agile board picker modal (`b` on Board or when `board_id` is absent).
+    pub fn open_board_picker(&mut self, initial_query: String) -> Vec<Effect> {
+        self.next_board_picker_seq = self.next_board_picker_seq.saturating_add(1);
+        let seq = self.next_board_picker_seq;
+        self.overlay = Some(Overlay::BoardPicker(Box::new(BoardPickerOverlay::loading(
+            seq,
+            initial_query,
+        ))));
+        vec![Effect::FetchBoards {
+            seq,
+            project_key: self.default_project.clone(),
+        }]
+    }
+
+    /// Switches to `Screen::Board` and begins loading `board_id` configuration, sprint, and issues.
+    pub fn activate_board(&mut self, board_id: u64, board_meta: Option<&Board>) -> Vec<Effect> {
+        self.ensure_board_screen_active();
+        let seq = self.board.begin_load(board_id, board_meta);
+        vec![Effect::FetchBoardConfig { seq, board_id }]
+    }
+
+    /// Ensures `Screen::Board` is the active screen directly above the root `Screen::List`.
+    fn ensure_board_screen_active(&mut self) {
+        self.screens.truncate(1);
+        self.screens.push(Screen::Board);
+        self.board.filter_input_active = false;
+    }
+
+    /// Returns from the Kanban board back to the issue list screen (`v`).
+    pub fn switch_to_list(&mut self) {
+        self.board.filter_input_active = false;
+        self.screens.truncate(1);
+    }
+
+    /// Initiates a Kanban card move left (`delta = -1`, `H`) or right (`delta = 1`, `L`)
+    /// by resolving a workflow transition into a status of the adjacent target column.
+    pub fn move_board_card(&mut self, delta: isize) -> Vec<Effect> {
+        let Some(issue) = self.board.selected_issue().cloned() else {
+            self.set_toast(Toast {
+                message: "No card selected to move.".to_string(),
+                level: ToastLevel::Info,
+            });
+            return Vec::new();
+        };
+        let Some((_, target_col)) = self.board.adjacent_column(delta) else {
+            let edge = if delta < 0 { "first" } else { "last" };
+            self.set_toast(Toast {
+                message: format!("{} is already in the {edge} column.", issue.key),
+                level: ToastLevel::Info,
+            });
+            return Vec::new();
+        };
+
+        let target_col = target_col.clone();
+        self.next_transition_seq = self.next_transition_seq.saturating_add(1);
+        let seq = self.next_transition_seq;
+        self.overlay = Some(Overlay::Transition(Box::new(
+            TransitionOverlay::loading_for_board_move(
+                seq,
+                issue.key.clone(),
+                issue.summary,
+                issue.status,
+                issue.status_category,
+                target_col,
+            ),
+        )));
+        vec![Effect::FetchTransitions {
+            seq,
+            key: issue.key,
+        }]
     }
 
     /// Produces initial startup effects (`myself` + default filter search) and surfaces one-time startup hints.
@@ -1260,8 +1419,8 @@ impl App {
             PaletteCommand::OpenImageViewer => match self.active_screen() {
                 Screen::Detail(_) => open_image_viewer_from_detail(self, None),
                 Screen::ImageViewer(_) => Vec::new(),
-                Screen::List => {
-                    if let Some(key) = self.list.selected_issue().map(|i| i.key.clone())
+                Screen::List | Screen::Board => {
+                    if let Some(key) = self.active_issue_key().map(ToString::to_string)
                         && let Some(cached) = self.issue_cache.get(&key).cloned()
                         && let Some(viewer) = ImageViewerState::new(key, cached.attachments, None)
                     {
@@ -1287,15 +1446,16 @@ impl App {
                 });
                 Vec::new()
             }
-            PaletteCommand::Board => {
-                self.set_toast(Toast {
-                    message: "Kanban board view is scheduled for P1d.".to_string(),
-                    level: ToastLevel::Info,
-                });
-                Vec::new()
-            }
+            PaletteCommand::Board(arg) => self.open_board(arg),
             PaletteCommand::Refresh => match self.active_screen() {
                 Screen::List => vec![start_fresh_search(&mut self.list)],
+                Screen::Board => {
+                    if let Some(board_id) = self.board.board_id {
+                        self.activate_board(board_id, None)
+                    } else {
+                        self.open_board_picker(String::new())
+                    }
+                }
                 Screen::Detail(_) => apply_detail_action(self, Action::Refresh),
                 Screen::ImageViewer(_) => plan_visible_media_effects(self),
             },
@@ -1511,6 +1671,42 @@ pub enum Msg {
         source: UploadSource,
         /// Created Jira attachment metadata or error string.
         result: Result<Attachment, String>,
+    },
+    /// Result of listing Jira Agile boards (`GET /rest/agile/1.0/board`).
+    BoardsLoaded {
+        /// Sequence number matching `BoardPickerOverlay::seq`.
+        seq: u64,
+        /// Loaded Agile boards page or error string.
+        result: Result<BoardPage, String>,
+    },
+    /// Result of fetching Agile board column configuration (`GET /rest/agile/1.0/board/{id}/configuration`).
+    BoardConfigLoaded {
+        /// Sequence number matching `BoardState::seq`.
+        seq: u64,
+        /// Requested board ID.
+        board_id: u64,
+        /// Loaded board configuration or error string.
+        result: Result<BoardConfig, String>,
+    },
+    /// Result of fetching the active sprint for a Scrum board (`GET /rest/agile/1.0/board/{id}/sprint?state=active`).
+    BoardActiveSprintLoaded {
+        /// Sequence number matching `BoardState::seq`.
+        seq: u64,
+        /// Requested board ID.
+        board_id: u64,
+        /// Active sprint (`None` for Kanban or sprintless Scrum boards) or error string.
+        result: Result<Option<Sprint>, String>,
+    },
+    /// Result of fetching a page of board or active-sprint issues.
+    BoardIssuesLoaded {
+        /// Sequence number matching `BoardState::seq`.
+        seq: u64,
+        /// Requested board ID.
+        board_id: u64,
+        /// `true` when appending a subsequent page; `false` when replacing page 1.
+        append: bool,
+        /// Loaded issues page or error string.
+        result: Result<SearchPage, String>,
     },
     /// Transient toast notification emitted by an external effect (browser / clipboard / files).
     ActionFeedback(Toast),
@@ -1738,6 +1934,51 @@ pub enum Effect {
         /// Path to the temporary PNG file to remove.
         path: PathBuf,
     },
+    /// Call `backend.boards(project_key, None)` to populate the Agile board picker.
+    FetchBoards {
+        /// Monotonic board picker sequence number.
+        seq: u64,
+        /// Optional project key filter from the active profile.
+        project_key: Option<String>,
+    },
+    /// Call `backend.board_configuration(board_id)` to fetch columns and status mappings.
+    FetchBoardConfig {
+        /// Monotonic board load sequence number.
+        seq: u64,
+        /// Target Jira Agile board ID.
+        board_id: u64,
+    },
+    /// Call `backend.board_active_sprint(board_id)` to discover the active Scrum sprint.
+    FetchBoardActiveSprint {
+        /// Monotonic board load sequence number.
+        seq: u64,
+        /// Target Jira Agile board ID.
+        board_id: u64,
+    },
+    /// Call `backend.board_issues(board_id, DEFAULT_LIST_FIELDS, cursor)` for Kanban/sprintless boards.
+    FetchBoardIssues {
+        /// Monotonic board load sequence number.
+        seq: u64,
+        /// Target Jira Agile board ID.
+        board_id: u64,
+        /// Pagination cursor (`None` for page 1).
+        cursor: Option<PageCursor>,
+        /// Whether results append to existing board issues.
+        append: bool,
+    },
+    /// Call `backend.sprint_issues(sprint_id, DEFAULT_LIST_FIELDS, cursor)` for active Scrum sprints.
+    FetchSprintIssues {
+        /// Monotonic board load sequence number.
+        seq: u64,
+        /// Owning Jira Agile board ID.
+        board_id: u64,
+        /// Active sprint ID.
+        sprint_id: u64,
+        /// Pagination cursor (`None` for page 1).
+        cursor: Option<PageCursor>,
+        /// Whether results append to existing board issues.
+        append: bool,
+    },
 }
 
 /// Pure TEA state transition: applies `msg` to `app` and returns async [`Effect`]s to run.
@@ -1749,6 +1990,7 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Effect> {
         }
         Msg::Resize(w, h) => {
             app.terminal_size = (w, h);
+            app.board.ensure_focused_column_visible(w);
             let mut effects = maybe_fetch_preview(app);
             effects.extend(plan_visible_media_effects(app));
             effects
@@ -2070,6 +2312,23 @@ pub fn update(app: &mut App, msg: Msg) -> Vec<Effect> {
             source,
             result,
         } => handle_attachment_uploaded(app, seq, &key, &filename, source, result),
+        Msg::BoardsLoaded { seq, result } => handle_boards_loaded(app, seq, result),
+        Msg::BoardConfigLoaded {
+            seq,
+            board_id,
+            result,
+        } => handle_board_config_loaded(app, seq, board_id, result),
+        Msg::BoardActiveSprintLoaded {
+            seq,
+            board_id,
+            result,
+        } => handle_board_active_sprint_loaded(app, seq, board_id, result),
+        Msg::BoardIssuesLoaded {
+            seq,
+            board_id,
+            append,
+            result,
+        } => handle_board_issues_loaded(app, seq, board_id, append, result),
         Msg::Key(key) => handle_key(app, key),
     }
 }
@@ -2094,6 +2353,10 @@ fn handle_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
             ListInputMode::JqlEdit => return handle_jql_input(app, key),
             ListInputMode::Normal => {}
         }
+    }
+
+    if matches!(app.active_screen(), Screen::Board) && app.board.filter_input_active {
+        return handle_board_filter_input(app, key);
     }
 
     let context = app.active_key_context();
@@ -2193,6 +2456,11 @@ fn apply_action(app: &mut App, action: Action) -> Vec<Effect> {
             return Vec::new();
         }
         Action::Back => {
+            if matches!(app.active_screen(), Screen::Board) && !app.board.fuzzy_query.is_empty() {
+                app.board.fuzzy_query.clear();
+                app.board.clamp_selections();
+                return Vec::new();
+            }
             if app.screens.len() > 1 {
                 app.screens.pop();
                 return plan_visible_media_effects(app);
@@ -2282,11 +2550,15 @@ fn apply_action(app: &mut App, action: Action) -> Vec<Effect> {
             app.open_help();
             return Vec::new();
         }
+        Action::OpenBoard => {
+            return app.open_board(None);
+        }
         _ => {}
     }
 
     match app.active_screen() {
         Screen::List => apply_list_action(app, action),
+        Screen::Board => apply_board_action(app, action),
         Screen::Detail(_) => apply_detail_action(app, action),
         Screen::ImageViewer(_) => apply_image_viewer_action(app, action),
     }
@@ -2682,7 +2954,7 @@ pub fn plan_visible_media_effects(app: &mut App) -> Vec<Effect> {
     let theme = app.theme();
 
     match app.active_screen() {
-        Screen::List => return Vec::new(),
+        Screen::List | Screen::Board => return Vec::new(),
         Screen::Detail(detail) => match detail.tab {
             DetailTab::Overview => {
                 if let Some(issue) = &detail.issue {
@@ -3021,13 +3293,57 @@ fn handle_transitions_loaded(
                 return Vec::new();
             }
 
-            let target_query = match app.overlay.as_ref() {
-                Some(Overlay::Transition(tr)) => tr.target_status.clone(),
-                _ => None,
+            let (target_query, target_column, from_status) = match app.overlay.as_ref() {
+                Some(Overlay::Transition(tr)) => (
+                    tr.target_status.clone(),
+                    tr.target_column.clone(),
+                    tr.from_status.clone(),
+                ),
+                _ => (None, None, String::new()),
             };
 
             if let Some(Overlay::Transition(tr)) = app.overlay.as_mut() {
                 tr.transitions = transitions;
+            }
+
+            if let Some(target_col) = target_column {
+                let resolution = match app.overlay.as_ref() {
+                    Some(Overlay::Transition(tr)) => {
+                        resolve_board_column_transitions(&tr.transitions, &target_col)
+                    }
+                    _ => BoardMoveResolution::None,
+                };
+                match resolution {
+                    BoardMoveResolution::Single(chosen) => {
+                        return choose_transition(app, chosen);
+                    }
+                    BoardMoveResolution::Multiple(matching) => {
+                        if let Some(Overlay::Transition(tr)) = app.overlay.as_mut() {
+                            tr.transitions = matching;
+                            tr.step = TransitionStep::PickTransition(TransitionPickerState::new(
+                                &tr.transitions,
+                                String::new(),
+                            ));
+                        }
+                        return Vec::new();
+                    }
+                    BoardMoveResolution::None => {
+                        app.overlay = None;
+                        let from_label = if from_status.trim().is_empty() {
+                            "current status"
+                        } else {
+                            from_status.as_str()
+                        };
+                        app.set_toast(Toast {
+                            message: format!(
+                                "No transition from \"{from_label}\" into \"{}\" for {key}.",
+                                target_col.name
+                            ),
+                            level: ToastLevel::Error,
+                        });
+                        return Vec::new();
+                    }
+                }
             }
 
             if let Some(query) = target_query {
@@ -3128,6 +3444,18 @@ fn handle_transition_submitted(
 
     match result {
         Ok(()) => {
+            let (was_board_move, to_status_id, to_category) = match app.overlay.as_ref() {
+                Some(Overlay::Transition(tr)) => (
+                    tr.target_column.is_some(),
+                    tr.submitting_transition
+                        .as_ref()
+                        .and_then(|t| t.to_status_id.clone()),
+                    tr.submitting_transition
+                        .as_ref()
+                        .map_or(StatusCategory::Unknown, |t| t.to_category),
+                ),
+                _ => (false, None, StatusCategory::Unknown),
+            };
             app.overlay = None;
             app.issue_cache.remove(key);
             let target_label = if to_status.is_empty() {
@@ -3135,7 +3463,7 @@ fn handle_transition_submitted(
             } else {
                 to_status
             };
-            app.toast = Some(Toast {
+            app.set_toast(Toast {
                 message: format!("Transitioned {key} → {target_label}"),
                 level: ToastLevel::Info,
             });
@@ -3155,6 +3483,19 @@ fn handle_transition_submitted(
                         seq: detail_seq,
                         key: detail.key.clone(),
                     });
+                }
+            }
+            if app.board.board_id.is_some() {
+                app.board.apply_issue_status_update(
+                    key,
+                    target_label,
+                    to_status_id.as_deref(),
+                    to_category,
+                    was_board_move,
+                    app.terminal_size.0,
+                );
+                if let Some(refresh_eff) = start_board_issues_refresh(&mut app.board) {
+                    effects.push(refresh_eff);
                 }
             }
             // Refresh the list so updated status is reflected immediately.
@@ -3220,6 +3561,9 @@ fn handle_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
     }
     if matches!(app.overlay.as_ref(), Some(Overlay::CreateIssue(_))) {
         return handle_create_issue_overlay_key(app, key);
+    }
+    if matches!(app.overlay.as_ref(), Some(Overlay::BoardPicker(_))) {
+        return handle_board_picker_overlay_key(app, key);
     }
 
     let is_submitting = matches!(
@@ -3813,6 +4157,11 @@ fn handle_issue_edited(
                         key: detail.key.clone(),
                     });
                 }
+            }
+            if app.board.board_id.is_some()
+                && let Some(refresh_eff) = start_board_issues_refresh(&mut app.board)
+            {
+                effects.push(refresh_eff);
             }
             effects.push(start_fresh_search(&mut app.list));
             effects
@@ -5273,6 +5622,11 @@ fn handle_issue_created(
             // Push Detail screen of the newly created issue (fetches full issue details).
             effects.extend(push_detail_screen(app, key, Some(created)));
             // Refresh list in background so the new issue appears in the table.
+            if app.board.board_id.is_some()
+                && let Some(refresh_eff) = start_board_issues_refresh(&mut app.board)
+            {
+                effects.push(refresh_eff);
+            }
             effects.push(start_fresh_search(&mut app.list));
             effects
         }
@@ -5307,6 +5661,423 @@ fn handle_issue_created(
                 level: ToastLevel::Error,
             });
             Vec::new()
+        }
+    }
+}
+
+fn apply_board_action(app: &mut App, action: Action) -> Vec<Effect> {
+    match action {
+        Action::PrevColumn => {
+            app.board.move_column(-1, app.terminal_size.0);
+            Vec::new()
+        }
+        Action::NextColumn => {
+            app.board.move_column(1, app.terminal_size.0);
+            Vec::new()
+        }
+        Action::MoveDown => {
+            app.board.move_card(1);
+            maybe_paginate_board(&mut app.board)
+        }
+        Action::MoveUp => {
+            app.board.move_card(-1);
+            Vec::new()
+        }
+        Action::JumpTop => {
+            app.board.jump_top();
+            Vec::new()
+        }
+        Action::JumpBottom => {
+            app.board.jump_bottom();
+            maybe_paginate_board(&mut app.board)
+        }
+        Action::MoveCardLeft => app.move_board_card(-1),
+        Action::MoveCardRight => app.move_board_card(1),
+        Action::OpenSelected => {
+            if let Some(issue) = app.board.selected_issue().cloned() {
+                push_detail_screen(app, issue.key.clone(), Some(issue))
+            } else {
+                Vec::new()
+            }
+        }
+        Action::SwitchToList => {
+            app.switch_to_list();
+            Vec::new()
+        }
+        Action::StartFuzzyFilter => {
+            app.board.filter_input_active = true;
+            Vec::new()
+        }
+        Action::CycleAssigneeFilter => {
+            app.board.cycle_assignee_filter();
+            Vec::new()
+        }
+        Action::PickBoard => app.open_board_picker(String::new()),
+        Action::Refresh => {
+            if let Some(board_id) = app.board.board_id {
+                app.activate_board(board_id, None)
+            } else {
+                app.open_board_picker(String::new())
+            }
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn handle_board_filter_input(app: &mut App, key: KeyEvent) -> Vec<Effect> {
+    match key.code {
+        KeyCode::Esc => {
+            app.board.fuzzy_query.clear();
+            app.board.filter_input_active = false;
+            app.board.clamp_selections();
+        }
+        KeyCode::Enter => {
+            app.board.filter_input_active = false;
+            app.board.clamp_selections();
+        }
+        KeyCode::Backspace => {
+            app.board.fuzzy_query.pop();
+            app.board.clamp_selections();
+        }
+        KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            app.board.fuzzy_query.clear();
+            app.board.clamp_selections();
+        }
+        KeyCode::Char(c)
+            if !key.modifiers.contains(KeyModifiers::CONTROL)
+                && !key.modifiers.contains(KeyModifiers::ALT) =>
+        {
+            app.board.fuzzy_query.push(c);
+            app.board.clamp_selections();
+        }
+        _ => {}
+    }
+    Vec::new()
+}
+
+fn handle_board_picker_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
+    enum PickerAction {
+        None,
+        Close,
+        Retry,
+        Select(Board),
+    }
+
+    let action = match app.overlay.as_mut() {
+        Some(Overlay::BoardPicker(bp)) => match &mut bp.step {
+            BoardPickerStep::Loading => {
+                if key.code == KeyCode::Esc {
+                    PickerAction::Close
+                } else {
+                    PickerAction::None
+                }
+            }
+            BoardPickerStep::LoadError(_) => match key.code {
+                KeyCode::Esc => PickerAction::Close,
+                KeyCode::Char('r') | KeyCode::Enter => PickerAction::Retry,
+                _ => PickerAction::None,
+            },
+            BoardPickerStep::Pick(picker) => match key.code {
+                KeyCode::Esc => {
+                    if !picker.query.is_empty() {
+                        picker.query.clear();
+                        picker.recompute_fuzzy(&bp.boards);
+                        PickerAction::None
+                    } else {
+                        PickerAction::Close
+                    }
+                }
+                KeyCode::Up => {
+                    picker.move_selection(-1);
+                    PickerAction::None
+                }
+                KeyCode::Down => {
+                    picker.move_selection(1);
+                    PickerAction::None
+                }
+                KeyCode::Char('p' | 'k') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    picker.move_selection(-1);
+                    PickerAction::None
+                }
+                KeyCode::Char('n' | 'j') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    picker.move_selection(1);
+                    PickerAction::None
+                }
+                KeyCode::Enter => {
+                    if let Some(board) = picker.selected_board(&bp.boards).cloned() {
+                        PickerAction::Select(board)
+                    } else {
+                        PickerAction::None
+                    }
+                }
+                KeyCode::Backspace => {
+                    picker.query.pop();
+                    picker.recompute_fuzzy(&bp.boards);
+                    PickerAction::None
+                }
+                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    picker.query.clear();
+                    picker.recompute_fuzzy(&bp.boards);
+                    PickerAction::None
+                }
+                KeyCode::Char(c)
+                    if !key.modifiers.contains(KeyModifiers::CONTROL)
+                        && !key.modifiers.contains(KeyModifiers::ALT) =>
+                {
+                    picker.query.push(c);
+                    picker.recompute_fuzzy(&bp.boards);
+                    PickerAction::None
+                }
+                _ => PickerAction::None,
+            },
+        },
+        _ => PickerAction::None,
+    };
+
+    match action {
+        PickerAction::None => Vec::new(),
+        PickerAction::Close => {
+            app.overlay = None;
+            Vec::new()
+        }
+        PickerAction::Retry => {
+            let project_key = app.default_project.clone();
+            if let Some(Overlay::BoardPicker(bp)) = app.overlay.as_mut() {
+                bp.step = BoardPickerStep::Loading;
+                vec![Effect::FetchBoards {
+                    seq: bp.seq,
+                    project_key,
+                }]
+            } else {
+                Vec::new()
+            }
+        }
+        PickerAction::Select(board) => {
+            app.overlay = None;
+            app.activate_board(board.id, Some(&board))
+        }
+    }
+}
+
+fn handle_boards_loaded(app: &mut App, seq: u64, result: Result<BoardPage, String>) -> Vec<Effect> {
+    let matches_overlay = matches!(
+        app.overlay.as_ref(),
+        Some(Overlay::BoardPicker(bp)) if bp.seq == seq
+    );
+    if !matches_overlay {
+        return Vec::new();
+    }
+
+    match result {
+        Ok(page) => {
+            if page.boards.is_empty() {
+                app.overlay = None;
+                app.set_toast(Toast {
+                    message: "No Jira Agile boards found for this account.".to_string(),
+                    level: ToastLevel::Info,
+                });
+                return Vec::new();
+            }
+
+            if let Some(Overlay::BoardPicker(bp)) = app.overlay.as_mut() {
+                let query = bp.initial_query.clone();
+                bp.boards = page.boards;
+                bp.step = BoardPickerStep::Pick(BoardPickerState::new(&bp.boards, query));
+            }
+            Vec::new()
+        }
+        Err(err) => {
+            if let Some(Overlay::BoardPicker(bp)) = app.overlay.as_mut() {
+                bp.step = BoardPickerStep::LoadError(err);
+            }
+            Vec::new()
+        }
+    }
+}
+
+fn handle_board_config_loaded(
+    app: &mut App,
+    seq: u64,
+    board_id: u64,
+    result: Result<BoardConfig, String>,
+) -> Vec<Effect> {
+    if app.board.seq != seq || app.board.board_id != Some(board_id) {
+        return Vec::new();
+    }
+
+    match result {
+        Ok(config) => {
+            let is_kanban = config.board_type.eq_ignore_ascii_case("kanban");
+            app.board.apply_config(config);
+            app.board.ensure_focused_column_visible(app.terminal_size.0);
+
+            if is_kanban {
+                app.board.loading_issues = true;
+                vec![Effect::FetchBoardIssues {
+                    seq,
+                    board_id,
+                    cursor: None,
+                    append: false,
+                }]
+            } else {
+                app.board.loading_issues = true;
+                vec![Effect::FetchBoardActiveSprint { seq, board_id }]
+            }
+        }
+        Err(err) => {
+            app.board.loading_config = false;
+            app.board.loading_issues = false;
+            app.board.error = Some(err.clone());
+            app.set_toast(Toast {
+                message: format!("Failed to load board #{board_id}: {err}"),
+                level: ToastLevel::Error,
+            });
+            Vec::new()
+        }
+    }
+}
+
+fn handle_board_active_sprint_loaded(
+    app: &mut App,
+    seq: u64,
+    board_id: u64,
+    result: Result<Option<Sprint>, String>,
+) -> Vec<Effect> {
+    if app.board.seq != seq || app.board.board_id != Some(board_id) {
+        return Vec::new();
+    }
+
+    match result {
+        Ok(Some(sprint)) => {
+            let sprint_id = sprint.id;
+            app.board.active_sprint = Some(sprint);
+            app.board.loading_issues = true;
+            vec![Effect::FetchSprintIssues {
+                seq,
+                board_id,
+                sprint_id,
+                cursor: None,
+                append: false,
+            }]
+        }
+        Ok(None) | Err(_) => {
+            // Kanban or Scrum board without an active sprint: fall back cleanly to board issues.
+            app.board.active_sprint = None;
+            app.board.loading_issues = true;
+            vec![Effect::FetchBoardIssues {
+                seq,
+                board_id,
+                cursor: None,
+                append: false,
+            }]
+        }
+    }
+}
+
+fn handle_board_issues_loaded(
+    app: &mut App,
+    seq: u64,
+    board_id: u64,
+    append: bool,
+    result: Result<SearchPage, String>,
+) -> Vec<Effect> {
+    if app.board.seq != seq || app.board.board_id != Some(board_id) {
+        return Vec::new();
+    }
+
+    app.board.loading_issues = false;
+    app.board.loading_more = false;
+
+    match result {
+        Ok(page) => {
+            app.board.error = None;
+            if append {
+                for issue in page.issues {
+                    if !app
+                        .board
+                        .issues
+                        .iter()
+                        .any(|existing| existing.key == issue.key)
+                    {
+                        app.board.issues.push(issue);
+                    }
+                }
+            } else {
+                app.board.issues = page.issues;
+                app.board.pages_loaded = 0;
+            }
+            app.board.pages_loaded = app.board.pages_loaded.saturating_add(1);
+            app.board.next_cursor = page.next;
+            app.board.total = page.total;
+            app.board.is_last = page.is_last;
+
+            if !append {
+                app.board
+                    .focus_first_non_empty_if_empty(app.terminal_size.0);
+            }
+            app.board.clamp_selections();
+
+            // Auto-fetch remaining pages up to MAX_BOARD_AUTO_PAGES so every column shows complete cards.
+            if !app.board.is_last
+                && app.board.pages_loaded < MAX_BOARD_AUTO_PAGES
+                && let Some(cursor) = app.board.next_cursor.clone()
+            {
+                app.board.loading_more = true;
+                return vec![next_board_issues_effect(&app.board, Some(cursor), true)];
+            }
+            Vec::new()
+        }
+        Err(err) => {
+            app.board.error = Some(err.clone());
+            app.set_toast(Toast {
+                message: format!("Failed to load board issues: {err}"),
+                level: ToastLevel::Error,
+            });
+            Vec::new()
+        }
+    }
+}
+
+fn start_board_issues_refresh(board: &mut BoardState) -> Option<Effect> {
+    board.board_id?;
+    board.seq = board.seq.saturating_add(1);
+    board.loading_issues = true;
+    board.loading_more = false;
+    board.next_cursor = None;
+    board.pages_loaded = 0;
+    Some(next_board_issues_effect(board, None, false))
+}
+
+fn maybe_paginate_board(board: &mut BoardState) -> Vec<Effect> {
+    if board.should_load_next_page()
+        && let Some(cursor) = board.next_cursor.clone()
+    {
+        board.loading_more = true;
+        return vec![next_board_issues_effect(board, Some(cursor), true)];
+    }
+    Vec::new()
+}
+
+fn next_board_issues_effect(
+    board: &BoardState,
+    cursor: Option<PageCursor>,
+    append: bool,
+) -> Effect {
+    let board_id = board.board_id.unwrap_or_default();
+    if let Some(sprint) = &board.active_sprint {
+        Effect::FetchSprintIssues {
+            seq: board.seq,
+            board_id,
+            sprint_id: sprint.id,
+            cursor,
+            append,
+        }
+    } else {
+        Effect::FetchBoardIssues {
+            seq: board.seq,
+            board_id,
+            cursor,
+            append,
         }
     }
 }

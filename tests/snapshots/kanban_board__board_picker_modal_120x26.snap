@@ -1,0 +1,30 @@
+---
+source: tests/kanban_board.rs
+expression: picker_snap
+---
+  JIRA   ▸ PROJ ▸ Issues ▸ My issues                                          :cmd  Ctrl+P palette  │  @minh  │  ? help
+  ● 1 My issues    2 In progress    3 Recently updated
+  JQL: project = PROJ ╭ Select Jira Agile Board ────────────────────────────────────── Esc close ╮witch filter · J edit
+╭─────────────────────│ Filter: █                                                                │─────────────────────╮
+│ / Quick fuzzy filter│ ──────────────────────────────────────────────────────────────────────── │y issues · Esc clear │
+╰─────────────────────│ ▸ #42   PROJ Sprint Board                                   PROJ · scrum │─────────────────────╯
+╭ Issues · My issues ─│   #55   PROJ Kanban Ops                                    PROJ · kanban │er open · : commands ╮
+│  No issues matched t│                                                                          │                     │
+│  Press J to edit JQL│                                                                          │                     │
+│                     │                                                                          │                     │
+│                     │                                                                          │                     │
+│                     │                                                                          │                     │
+│                     │                                                                          │                     │
+│                     │                                                                          │                     │
+│                     │                                                                          │                     │
+│                     │                                                                          │                     │
+│                     │                                                                          │                     │
+│                     │                                                                          │                     │
+│                     │                                                                          │                     │
+│                     │ ──────────────────────────────────────────────────────────────────────── │                     │
+│                     │ Tip: set board_id = <id> in [profiles.<name>] to open directly           │                     │
+│                     ╰──────────────────────────────────────────────────────────────────────────╯                     │
+│                                                                                                                      │
+│  0 rows  │  Press Enter for detail                                                                                   │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ Type fuzzy board  ↑/↓ select  Enter open  Esc cancel                                             [MODAL: SELECT BOARD]

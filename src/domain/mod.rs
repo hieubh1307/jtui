@@ -306,6 +306,8 @@ pub struct Transition {
     pub name: String,
     /// Target status name.
     pub to_status: String,
+    /// Optional target status ID reported by Jira (used for Agile column matching).
+    pub to_status_id: Option<String>,
     /// Target semantic status category.
     pub to_category: StatusCategory,
     /// Whether Jira reports a transition screen attached to this workflow step.
@@ -382,6 +384,8 @@ pub struct Issue {
     pub issue_type: String,
     /// Current status display name.
     pub status: String,
+    /// Optional Jira status ID (used for Agile board column mapping).
+    pub status_id: Option<String>,
     /// Semantic workflow bucket for colour badges.
     pub status_category: StatusCategory,
     /// Optional priority display name (e.g. `High`, `Medium`, `Low`).
@@ -462,6 +466,174 @@ pub struct CommentPage {
     pub next: Option<PageCursor>,
     /// Optional total comment count.
     pub total: Option<u32>,
+}
+
+/// Jira Agile board summary returned by `/rest/agile/1.0/board`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Board {
+    /// Numeric Jira Agile board ID.
+    pub id: u64,
+    /// Human-readable board name (e.g. `"PROJ Sprint Board"`).
+    pub name: String,
+    /// Board type reported by Jira (`"kanban"`, `"scrum"`, `"simple"`).
+    pub board_type: String,
+    /// Optional project key owning the board (`location.projectKey`).
+    pub project_key: Option<String>,
+    /// Optional project display name owning the board (`location.projectName`).
+    pub project_name: Option<String>,
+}
+
+/// Paginated list of Jira Agile boards.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BoardPage {
+    /// Boards contained in this page.
+    pub boards: Vec<Board>,
+    /// Cursor to fetch the next page, or `None` when on the final page.
+    pub next: Option<PageCursor>,
+    /// Optional total board count reported by Jira.
+    pub total: Option<u32>,
+    /// Whether this is the final page.
+    pub is_last: bool,
+}
+
+/// Workflow status entry mapped to a Jira Agile board column.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BoardStatus {
+    /// Jira workflow status ID (e.g. `"10001"`).
+    pub id: String,
+    /// Optional status display name when supplied by the server or fixture.
+    pub name: Option<String>,
+}
+
+/// Single Kanban/Scrum board column from `/rest/agile/1.0/board/{id}/configuration`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BoardColumn {
+    /// Column heading displayed in the board UI (e.g. `"In Progress"`).
+    pub name: String,
+    /// Workflow statuses mapped into this column.
+    pub statuses: Vec<BoardStatus>,
+    /// Optional minimum WIP constraint.
+    pub min: Option<u32>,
+    /// Optional maximum WIP constraint.
+    pub max: Option<u32>,
+}
+
+impl BoardColumn {
+    /// Returns `true` when an issue with `status_id` / `status_name` belongs to this column.
+    #[must_use]
+    pub fn matches_status(&self, status_id: Option<&str>, status_name: &str) -> bool {
+        if let Some(id) = status_id.map(str::trim).filter(|s| !s.is_empty())
+            && self.statuses.iter().any(|s| s.id == id)
+        {
+            return true;
+        }
+        let clean_name = status_name.trim();
+        if clean_name.is_empty() {
+            return false;
+        }
+        if self.statuses.iter().any(|s| {
+            s.name
+                .as_deref()
+                .is_some_and(|n| n.trim().eq_ignore_ascii_case(clean_name))
+        }) {
+            return true;
+        }
+        // Fallback for synthetic or ID-less issues when column status entries lack names.
+        if self.statuses.is_empty()
+            || (status_id.is_none_or(|s| s.trim().is_empty())
+                && self.statuses.iter().all(|s| s.name.is_none()))
+        {
+            return column_name_matches_status(&self.name, clean_name);
+        }
+        false
+    }
+
+    /// Infers a semantic [`StatusCategory`] for styling the column header dot.
+    #[must_use]
+    pub fn inferred_category(&self) -> StatusCategory {
+        for st in &self.statuses {
+            if let Some(name) = st.name.as_deref() {
+                let cat = StatusCategory::from_jira(None, name);
+                if cat != StatusCategory::Unknown {
+                    return cat;
+                }
+            }
+        }
+        StatusCategory::from_jira(None, &self.name)
+    }
+}
+
+/// Checks if a column title (optionally slash-delimited like `"New / To Do"`) matches `status_name`.
+#[must_use]
+pub fn column_name_matches_status(column_name: &str, status_name: &str) -> bool {
+    let target = status_name.trim();
+    if target.is_empty() {
+        return false;
+    }
+    if column_name.trim().eq_ignore_ascii_case(target) {
+        return true;
+    }
+    column_name
+        .split('/')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .any(|part| part.eq_ignore_ascii_case(target))
+}
+
+/// Agile board column configuration from `/rest/agile/1.0/board/{id}/configuration`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BoardConfig {
+    /// Numeric Jira Agile board ID.
+    pub id: u64,
+    /// Board name reported by configuration.
+    pub name: String,
+    /// Board type (`"kanban"`, `"scrum"`, etc.).
+    pub board_type: String,
+    /// Ordered board columns mapping workflow statuses.
+    pub columns: Vec<BoardColumn>,
+    /// Optional column WIP constraint mode (e.g. `"issueCount"`).
+    pub constraint_type: Option<String>,
+}
+
+/// Active or planned Jira Agile sprint from `/rest/agile/1.0/board/{id}/sprint`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Sprint {
+    /// Numeric sprint ID.
+    pub id: u64,
+    /// Sprint display name (e.g. `"Sprint 24"`).
+    pub name: String,
+    /// Sprint lifecycle state (`"active"`, `"future"`, `"closed"`).
+    pub state: String,
+    /// Optional ISO-8601 start date.
+    pub start_date: Option<String>,
+    /// Optional ISO-8601 end date.
+    pub end_date: Option<String>,
+    /// Optional sprint goal text.
+    pub goal: Option<String>,
+}
+
+impl Sprint {
+    /// Formats a compact remaining-time badge from `end_date` relative to `now_unix_secs` (e.g. `"5d left"`).
+    #[must_use]
+    pub fn remaining_label(&self, now_unix_secs: i64) -> Option<String> {
+        let end_ts = parse_jira_timestamp_unix(self.end_date.as_deref()?)?;
+        let remaining = end_ts - now_unix_secs;
+        if remaining <= 0 {
+            Some("ended".to_string())
+        } else if remaining < 86_400 {
+            let hours = (remaining + 3_599) / 3_600;
+            Some(format!("{hours}h left"))
+        } else {
+            let days = (remaining + 43_200) / 86_400;
+            Some(format!("{days}d left"))
+        }
+    }
 }
 
 /// Parses a Jira ISO-8601 timestamp (e.g. `2026-12-17T03:08:00.000+0000` or `...Z`) to Unix seconds.
@@ -658,5 +830,53 @@ mod tests {
             active: true,
         };
         assert_eq!(u2.short_handle(), "alice");
+    }
+
+    #[test]
+    fn board_column_matches_by_id_name_and_slash_fallback() {
+        let col = BoardColumn {
+            name: "New / To Do".into(),
+            statuses: vec![BoardStatus {
+                id: "10000".into(),
+                name: Some("Open".into()),
+            }],
+            min: None,
+            max: None,
+        };
+        assert!(col.matches_status(Some("10000"), "Anything"));
+        assert!(col.matches_status(Some("99999"), "open"));
+        assert!(!col.matches_status(Some("3"), "In Progress"));
+
+        let col_fallback = BoardColumn {
+            name: "New / To Do".into(),
+            statuses: Vec::new(),
+            min: None,
+            max: None,
+        };
+        assert!(col_fallback.matches_status(None, "New"));
+        assert!(col_fallback.matches_status(None, "To Do"));
+        assert!(!col_fallback.matches_status(None, "Done"));
+    }
+
+    #[test]
+    fn sprint_remaining_label_formats_days_hours_and_ended() {
+        let now = parse_jira_timestamp_unix("2026-12-17T10:20:00.000+0700").expect("valid now");
+        let s_days = Sprint {
+            end_date: Some("2026-12-22T10:20:00.000+0700".into()),
+            ..Sprint::default()
+        };
+        assert_eq!(s_days.remaining_label(now).as_deref(), Some("5d left"));
+
+        let s_hours = Sprint {
+            end_date: Some("2026-12-17T16:20:00.000+0700".into()),
+            ..Sprint::default()
+        };
+        assert_eq!(s_hours.remaining_label(now).as_deref(), Some("6h left"));
+
+        let s_ended = Sprint {
+            end_date: Some("2026-12-16T10:20:00.000+0700".into()),
+            ..Sprint::default()
+        };
+        assert_eq!(s_ended.remaining_label(now).as_deref(), Some("ended"));
     }
 }

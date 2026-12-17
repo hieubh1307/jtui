@@ -412,3 +412,46 @@
 ### Notes for P1d
 - All `JiraBackend` trait methods from PLAN §4 are now implemented across both `CloudBackend` and `DcBackend`.
 - `src/backend/agile.rs` and `src/ui/board.rs` remain M0 stubs ready for the P1d Kanban board implementation, and `PaletteCommand::Board` is already parsed and routed in `App::execute_palette_command`.
+
+
+## P1d — Kanban board
+
+### What was built
+- **Agile domain model & profile config (`src/domain/mod.rs`, `src/config.rs`)**:
+  - Added backend-neutral Agile types `Board`, `BoardPage`, `BoardStatus`, `BoardColumn` (with `matches_status` and `inferred_category`, plus `min`/`max` WIP constraints), `BoardConfig`, and `Sprint` (with `remaining_label` e.g. `"5d left"`).
+  - Added `Issue::status_id` and `Transition::to_status_id` (populated from Jira `status.id` across both REST v2/v3 and Agile endpoints) so board columns map accurately even when `/board/{id}/configuration` returns status IDs without names.
+  - Added optional `ProfileConfig::board_id: Option<u64>` so each profile can open a default Kanban/Scrum board immediately (falling back to the interactive board picker when absent).
+- **Shared Jira Agile REST backend (`src/backend/agile.rs`, `src/backend/{mod,cloud,dc}.rs`)**:
+  - Implemented `/rest/agile/1.0` endpoints shared across Cloud and Data Center: `list_boards` (`GET /board`), `fetch_board_configuration` (`GET /board/{id}/configuration`), `fetch_active_sprint` (`GET /board/{id}/sprint?state=active`, cleanly mapping Kanban HTTP 400 `"does not support sprints"` to `Ok(None)`), `fetch_board_issues` (`GET /board/{id}/issue`), and `fetch_sprint_issues` (`GET /sprint/{id}/issue`), all with tolerant offset pagination.
+  - Exposed `boards`, `board_configuration`, `board_active_sprint`, `board_issues`, and `sprint_issues` on `trait JiraBackend` and implemented them on both `CloudBackend` and `DcBackend`.
+- **Board TEA state, card-move transition resolution & board picker (`src/app/{board,overlay,keymap,palette,mod,runtime}.rs`)**:
+  - Built `BoardState`, `Screen::Board`, `Overlay::BoardPicker` (`BoardPickerOverlay` / `BoardPickerState`), and `resolve_board_column_transitions` (`Single` / `Multiple` / `None`, matching by status ID in column order, status name, and column-name fallback).
+  - Wired `B` (from List/Detail) and palette `:board` / `:board pick` / `:board <id|query>` / `:boards`: opens configured `board_id` directly or launches the fuzzy board picker modal when absent; loads Scrum active sprint issues or Kanban board issues with automatic multi-page fetch (up to `MAX_BOARD_AUTO_PAGES`).
+  - Wired board navigation & actions (`KeyContext::{Board, BoardFilter, BoardPicker}`): `h`/`l` (column focus with horizontal scroll tracking), `j`/`k` and `g`/`G` (card navigation), `H`/`L` (move card left/right → resolves target column transition, submitting immediately when field-less, opening M4 `TransitionStep::Form` when fields are required, opening a scoped picker when multiple statuses match, or showing an error toast if no transition exists, with optimistic card move + board refresh), `Enter` (push `Screen::Detail`), `v` / `Esc` (return to List), `/` (local fuzzy filter), `w` (cycle `Who:` assignee filter), `b` (switch board), `r` (refresh), plus `t`/`c`/`e`/`a`/`p`/`n`/`o`/`y`/`Y`/:`/`?`.
+- **Kanban Board UI (`src/ui/{board,mod,footer}.rs`)**:
+  - Rendered `Screen::Board` matching `docs/design/mockup-C.txt` screen C1: `JIRA-BOARD` header with active sprint + remaining days, quick fuzzy filter + `Who:` assignee chips + horizontal scroll indicator (`◀ cols X-Y/N ▶`), status-colored column headers with card counts / WIP `count/max` badges, rounded cards (type glyph, key, priority arrow, relative age, Unicode/Vietnamese-safe 2-line wrapped summary, `@assignee`, `img`/`cmt` counts, and focused action bar `◀ H move  Enter open  move L ▶`), vertical per-column scroll indicators, `[KANBAN · <COL> x/y]` footer badge, and centered `Select Jira Agile Board` picker modal.
+- **Fixtures & tests**:
+  - Handcrafted anonymised Cloud & Data Center Agile fixtures under `tests/fixtures/{cloud,dc}/agile_*.json`.
+  - Added Cloud & DC wiremock tests for `/board`, `/board/{id}/configuration`, `/board/{id}/sprint?state=active` (including Kanban HTTP 400 fallback), paginated `/sprint/{id}/issue`, and `/board/{id}/issue` in `tests/backend_wiremock.rs`.
+  - Added unit tests for `resolve_board_column_transitions`, horizontal scroll offset tracking, `BoardColumn::matches_status`, `Sprint::remaining_label`, `config.toml` `board_id`, and `:board` palette parsing.
+  - Added end-to-end TEA & `TestBackend` `insta` snapshot tests in `tests/kanban_board.rs` (`kanban_board_c1_140x36`, `kanban_board_narrow_hscroll_72x28`, `board_picker_modal_120x26`) covering `H`/`L` direct & M4-form moves, picker flow, Detail/List navigation, `/` & `w` filters, and extreme resizes.
+
+### Files touched
+- `src/domain/mod.rs`, `src/config.rs`
+- `src/backend/{agile,mod,cloud,dc}.rs`
+- `src/app/{board,overlay,keymap,palette,mod,runtime}.rs`
+- `src/ui/{board,mod,footer}.rs`
+- `tests/fixtures/cloud/{agile_boards,agile_board_config,agile_active_sprint,agile_sprint_issues_page1,agile_sprint_issues_page2}.json`
+- `tests/fixtures/dc/{agile_boards,agile_board_config,agile_board_issues}.json`
+- `tests/backend_wiremock.rs`, `tests/kanban_board.rs`, `tests/detail_snapshot.rs`, `tests/transition_form.rs`
+- `tests/snapshots/kanban_board__*.snap`
+- `tests/snapshots/palette_help_snapshot__*.snap` (updated `:board` palette entry and `?` help)
+- `docs/PROGRESS.md`
+
+### Known gaps / TODOs
+- Board view is swimlane-free per PLAN §8 P1d MVP scope.
+- Selecting a board in the interactive picker activates it for the running session without rewriting `config.toml` on disk (a tip inside the modal shows how to persist `board_id = <id>`).
+- SQLite offline cache (`P1e`) and release packaging (`P1f`) remain for subsequent milestones.
+
+### Notes for P1e
+- `App` now keeps both `app.list` and `app.board` in memory alongside `app.issue_cache`; P1e's SQLite cache can hydrate both list and detail views offline-first and compute "changed since last seen" highlights cleanly.

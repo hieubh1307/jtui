@@ -8,7 +8,7 @@ use crate::app::keymap::KeyContext;
 use crate::app::palette::PaletteOverlay;
 use crate::app::upload::UploadAttachmentOverlay;
 use crate::config::IssueTemplate;
-use crate::domain::{FieldMeta, IssueTypeMeta, StatusCategory, Transition};
+use crate::domain::{Board, BoardColumn, FieldMeta, IssueTypeMeta, StatusCategory, Transition};
 use crate::ui::form::FormState;
 
 /// Action executed when the user confirms a [`ConfirmOverlay`] dialog.
@@ -75,6 +75,8 @@ pub enum Overlay {
     Palette(Box<PaletteOverlay>),
     /// Keymap-driven keyboard shortcuts help modal (`?`) (M6).
     Help(HelpOverlay),
+    /// Agile Kanban/Scrum board picker modal when `board_id` is absent or switching boards (P1d).
+    BoardPicker(Box<BoardPickerOverlay>),
 }
 
 /// Fuzzy-filterable transition list state.
@@ -165,6 +167,8 @@ pub struct TransitionOverlay {
     pub from_category: StatusCategory,
     /// Optional target status hint (e.g. from `move <status>`).
     pub target_status: Option<String>,
+    /// Optional target Kanban column when this transition was triggered by `H`/`L` card move.
+    pub target_column: Option<BoardColumn>,
     /// Loaded transitions for this issue.
     pub transitions: Vec<Transition>,
     /// Active modal step.
@@ -193,6 +197,32 @@ impl TransitionOverlay {
             from_status,
             from_category,
             target_status,
+            target_column: None,
+            transitions: Vec::new(),
+            step: TransitionStep::Loading,
+            submitting: false,
+            submitting_transition: None,
+        }
+    }
+
+    /// Creates a new overlay in [`TransitionStep::Loading`] for a Kanban `H`/`L` card move.
+    #[must_use]
+    pub fn loading_for_board_move(
+        seq: u64,
+        issue_key: String,
+        issue_summary: String,
+        from_status: String,
+        from_category: StatusCategory,
+        target_column: BoardColumn,
+    ) -> Self {
+        Self {
+            seq,
+            issue_key,
+            issue_summary,
+            from_status,
+            from_category,
+            target_status: None,
+            target_column: Some(target_column),
             transitions: Vec::new(),
             step: TransitionStep::Loading,
             submitting: false,
@@ -836,6 +866,125 @@ pub fn match_create_picker_items(items: &[CreatePickerItem], raw_query: &str) ->
                     if it.subtask { "subtask sub-task" } else { "" }
                 ),
             };
+            let score = pattern.score(Utf32Str::new(&haystack, &mut buf), &mut matcher)?;
+            Some((score, idx))
+        })
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    scored.into_iter().map(|(_, idx)| idx).collect()
+}
+
+/// Fuzzy-filterable list state for picking a Jira Agile board.
+#[derive(Debug, Clone, Default)]
+pub struct BoardPickerState {
+    /// Active fuzzy filter text typed by the user.
+    pub query: String,
+    /// Indices into `BoardPickerOverlay::boards` matching `query`.
+    pub filtered_indices: Vec<usize>,
+    /// Currently highlighted row index inside `filtered_indices`.
+    pub selected: usize,
+}
+
+impl BoardPickerState {
+    /// Initializes a board picker from `boards` with an optional pre-filled query.
+    #[must_use]
+    pub fn new(boards: &[Board], initial_query: String) -> Self {
+        let mut state = Self {
+            query: initial_query,
+            filtered_indices: Vec::new(),
+            selected: 0,
+        };
+        state.recompute_fuzzy(boards);
+        state
+    }
+
+    /// Recomputes `filtered_indices` against `query` using `nucleo-matcher`.
+    pub fn recompute_fuzzy(&mut self, boards: &[Board]) {
+        self.filtered_indices = match_boards(boards, &self.query);
+        if self.filtered_indices.is_empty() {
+            self.selected = 0;
+        } else {
+            self.selected = self.selected.min(self.filtered_indices.len() - 1);
+        }
+    }
+
+    /// Moves the highlighted selection by `delta` rows, clamped to valid bounds.
+    pub fn move_selection(&mut self, delta: isize) {
+        let len = self.filtered_indices.len();
+        if len == 0 {
+            self.selected = 0;
+            return;
+        }
+        self.selected = (self.selected as isize + delta).clamp(0, (len - 1) as isize) as usize;
+    }
+
+    /// Returns the currently highlighted [`Board`], if any.
+    #[must_use]
+    pub fn selected_board<'a>(&self, boards: &'a [Board]) -> Option<&'a Board> {
+        let idx = *self.filtered_indices.get(self.selected)?;
+        boards.get(idx)
+    }
+}
+
+/// Active step inside the Agile board picker modal overlay.
+#[derive(Debug, Clone)]
+pub enum BoardPickerStep {
+    /// Fetching available Agile boards (`GET /rest/agile/1.0/board`).
+    Loading,
+    /// Failed to fetch Agile boards (`r` retry, `Esc` cancel).
+    LoadError(String),
+    /// Choosing a board via fuzzy search.
+    Pick(BoardPickerState),
+}
+
+/// Complete state for the Agile board picker modal (`B` / `:board` when `board_id` is absent, or `b` on Board).
+#[derive(Debug, Clone)]
+pub struct BoardPickerOverlay {
+    /// Monotonic sequence number for discarding stale async responses.
+    pub seq: u64,
+    /// Optional initial fuzzy filter query (e.g. from `:board Sprint`).
+    pub initial_query: String,
+    /// Loaded Agile boards returned by Jira.
+    pub boards: Vec<Board>,
+    /// Active picker step.
+    pub step: BoardPickerStep,
+}
+
+impl BoardPickerOverlay {
+    /// Creates a new board picker overlay in [`BoardPickerStep::Loading`].
+    #[must_use]
+    pub fn loading(seq: u64, initial_query: String) -> Self {
+        Self {
+            seq,
+            initial_query,
+            boards: Vec::new(),
+            step: BoardPickerStep::Loading,
+        }
+    }
+}
+
+/// Returns indices into `boards` matching `raw_query` ordered by fuzzy relevance.
+#[must_use]
+pub fn match_boards(boards: &[Board], raw_query: &str) -> Vec<usize> {
+    let query = raw_query.trim();
+    if query.is_empty() {
+        return (0..boards.len()).collect();
+    }
+    let mut matcher = Matcher::new(MatcherConfig::DEFAULT);
+    let pattern = Pattern::parse(query, CaseMatching::Smart, Normalization::Smart);
+    let mut buf = Vec::new();
+    let mut scored: Vec<(u32, usize)> = boards
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, board)| {
+            let haystack = format!(
+                "{} {} {} {} {}",
+                board.id,
+                board.name,
+                board.board_type,
+                board.project_key.as_deref().unwrap_or_default(),
+                board.project_name.as_deref().unwrap_or_default()
+            );
             let score = pattern.score(Utf32Str::new(&haystack, &mut buf), &mut matcher)?;
             Some((score, idx))
         })

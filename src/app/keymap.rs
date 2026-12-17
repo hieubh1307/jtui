@@ -18,6 +18,12 @@ pub enum KeyContext {
     Detail,
     /// Full-screen attachment image viewer.
     ImageViewer,
+    /// Kanban / Scrum board screen (`B` / `:board`).
+    Board,
+    /// Typing inside the `/` quick fuzzy filter bar on the Kanban board.
+    BoardFilter,
+    /// Picking a Jira Agile board from the board picker modal.
+    BoardPicker,
     /// Picking a workflow transition inside the transition modal overlay.
     TransitionPicker,
     /// Editing required/optional fields inside the transition form overlay.
@@ -170,6 +176,22 @@ pub enum Action {
     DeleteComment,
     /// Toggle keyboard help overlay (full overlay in M6).
     ToggleHelp,
+    /// Open or switch to the Kanban / Scrum board view (`B`).
+    OpenBoard,
+    /// Return from the Kanban board back to the issue list view (`v`).
+    SwitchToList,
+    /// Open the Agile board picker modal to choose or switch boards (`b` on Board).
+    PickBoard,
+    /// Focus the previous Kanban column (`h` / `←`).
+    PrevColumn,
+    /// Focus the next Kanban column (`l` / `→`).
+    NextColumn,
+    /// Move the selected card one column to the left via workflow transition (`H`).
+    MoveCardLeft,
+    /// Move the selected card one column to the right via workflow transition (`L`).
+    MoveCardRight,
+    /// Cycle the quick `Who:` assignee filter on the Kanban board (`w`).
+    CycleAssigneeFilter,
 }
 
 /// Normalized key chord for binding lookup.
@@ -501,6 +523,11 @@ impl Default for Keymap {
             },
             KeyBinding {
                 context: Some(KeyContext::List),
+                chord: KeyChord::plain(KeyCode::Char('B')),
+                action: Action::OpenBoard,
+            },
+            KeyBinding {
+                context: Some(KeyContext::List),
                 chord: KeyChord::plain(KeyCode::Char(':')),
                 action: Action::OpenPalette,
             },
@@ -692,6 +719,11 @@ impl Default for Keymap {
             },
             KeyBinding {
                 context: Some(KeyContext::Detail),
+                chord: KeyChord::plain(KeyCode::Char('B')),
+                action: Action::OpenBoard,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Detail),
                 chord: KeyChord::plain(KeyCode::Char(':')),
                 action: Action::OpenPalette,
             },
@@ -793,6 +825,177 @@ impl Default for Keymap {
             },
             KeyBinding {
                 context: Some(KeyContext::ImageViewer),
+                chord: KeyChord::plain(KeyCode::Char('?')),
+                action: Action::ToggleHelp,
+            },
+            // Kanban / Scrum board mode
+            KeyBinding {
+                context: Some(KeyContext::Board),
+                chord: KeyChord::plain(KeyCode::Char('h')),
+                action: Action::PrevColumn,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Board),
+                chord: KeyChord::plain(KeyCode::Left),
+                action: Action::PrevColumn,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Board),
+                chord: KeyChord::plain(KeyCode::Char('l')),
+                action: Action::NextColumn,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Board),
+                chord: KeyChord::plain(KeyCode::Right),
+                action: Action::NextColumn,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Board),
+                chord: KeyChord::plain(KeyCode::Char('j')),
+                action: Action::MoveDown,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Board),
+                chord: KeyChord::plain(KeyCode::Down),
+                action: Action::MoveDown,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Board),
+                chord: KeyChord::plain(KeyCode::Char('k')),
+                action: Action::MoveUp,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Board),
+                chord: KeyChord::plain(KeyCode::Up),
+                action: Action::MoveUp,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Board),
+                chord: KeyChord::plain(KeyCode::Char('g')),
+                action: Action::JumpTop,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Board),
+                chord: KeyChord::plain(KeyCode::Home),
+                action: Action::JumpTop,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Board),
+                chord: KeyChord::plain(KeyCode::Char('G')),
+                action: Action::JumpBottom,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Board),
+                chord: KeyChord::plain(KeyCode::End),
+                action: Action::JumpBottom,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Board),
+                chord: KeyChord::plain(KeyCode::Char('H')),
+                action: Action::MoveCardLeft,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Board),
+                chord: KeyChord::plain(KeyCode::Char('L')),
+                action: Action::MoveCardRight,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Board),
+                chord: KeyChord::plain(KeyCode::Enter),
+                action: Action::OpenSelected,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Board),
+                chord: KeyChord::plain(KeyCode::Char('v')),
+                action: Action::SwitchToList,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Board),
+                chord: KeyChord::plain(KeyCode::Esc),
+                action: Action::Back,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Board),
+                chord: KeyChord::plain(KeyCode::Char('q')),
+                action: Action::Back,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Board),
+                chord: KeyChord::plain(KeyCode::Char('/')),
+                action: Action::StartFuzzyFilter,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Board),
+                chord: KeyChord::plain(KeyCode::Char('w')),
+                action: Action::CycleAssigneeFilter,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Board),
+                chord: KeyChord::plain(KeyCode::Char('b')),
+                action: Action::PickBoard,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Board),
+                chord: KeyChord::plain(KeyCode::Char('t')),
+                action: Action::Transition,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Board),
+                chord: KeyChord::plain(KeyCode::Char('c')),
+                action: Action::Comment,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Board),
+                chord: KeyChord::plain(KeyCode::Char('e')),
+                action: Action::EditField,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Board),
+                chord: KeyChord::plain(KeyCode::Char('a')),
+                action: Action::Assign,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Board),
+                chord: KeyChord::plain(KeyCode::Char('p')),
+                action: Action::EditPriority,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Board),
+                chord: KeyChord::plain(KeyCode::Char('n')),
+                action: Action::NewIssue,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Board),
+                chord: KeyChord::plain(KeyCode::Char('o')),
+                action: Action::OpenBrowser,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Board),
+                chord: KeyChord::plain(KeyCode::Char('y')),
+                action: Action::CopyKey,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Board),
+                chord: KeyChord::plain(KeyCode::Char('Y')),
+                action: Action::CopyUrl,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Board),
+                chord: KeyChord::plain(KeyCode::Char('r')),
+                action: Action::Refresh,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Board),
+                chord: KeyChord::plain(KeyCode::Char(':')),
+                action: Action::OpenPalette,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Board),
+                chord: KeyChord::ctrl('p'),
+                action: Action::OpenPalette,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Board),
                 chord: KeyChord::plain(KeyCode::Char('?')),
                 action: Action::ToggleHelp,
             },
@@ -959,6 +1162,15 @@ impl Keymap {
                 filter_count,
             ),
             self.build_context_section(
+                "Kanban Board",
+                Some(KeyContext::Board),
+                matches!(
+                    active_context,
+                    KeyContext::Board | KeyContext::BoardFilter | KeyContext::BoardPicker
+                ),
+                filter_count,
+            ),
+            self.build_context_section(
                 "Image Viewer",
                 Some(KeyContext::ImageViewer),
                 active_context == KeyContext::ImageViewer,
@@ -979,6 +1191,7 @@ impl Keymap {
                         | KeyContext::Composer
                         | KeyContext::ComposerMention
                         | KeyContext::UploadAttachment
+                        | KeyContext::BoardPicker
                         | KeyContext::Confirm
                         | KeyContext::Palette
                 ),
@@ -1090,6 +1303,10 @@ impl Keymap {
                     HelpRow {
                         keys: "theme dark|light|toggle".to_string(),
                         description: "Switch UI colour theme live".to_string(),
+                    },
+                    HelpRow {
+                        keys: "board [pick|<id>]".to_string(),
+                        description: "Open Kanban board view (or pick/switch board)".to_string(),
                     },
                     HelpRow {
                         keys: "refresh / quit".to_string(),
@@ -1480,6 +1697,118 @@ impl Keymap {
                     },
                 ]
             }
+            KeyContext::Board => {
+                let col_nav = match (
+                    self.key_for(context, Action::PrevColumn),
+                    self.key_for(context, Action::NextColumn),
+                ) {
+                    (Some(l), Some(r)) => format!("{l}/{r}"),
+                    _ => "h/l".to_string(),
+                };
+                let card_nav = match (
+                    self.key_for(context, Action::MoveDown),
+                    self.key_for(context, Action::MoveUp),
+                ) {
+                    (Some(d), Some(u)) => format!("{d}/{u}"),
+                    _ => "j/k".to_string(),
+                };
+                let move_card = match (
+                    self.key_for(context, Action::MoveCardLeft),
+                    self.key_for(context, Action::MoveCardRight),
+                ) {
+                    (Some(l), Some(r)) => format!("{l}/{r}"),
+                    _ => "H/L".to_string(),
+                };
+                let open = self
+                    .key_for(context, Action::OpenSelected)
+                    .unwrap_or_else(|| "Enter".to_string());
+                let list = self
+                    .key_for(context, Action::SwitchToList)
+                    .unwrap_or_else(|| "v".to_string());
+                let fuzzy = self
+                    .key_for(context, Action::StartFuzzyFilter)
+                    .unwrap_or_else(|| "/".to_string());
+                let who = self
+                    .key_for(context, Action::CycleAssigneeFilter)
+                    .unwrap_or_else(|| "w".to_string());
+                let pick = self
+                    .key_for(context, Action::PickBoard)
+                    .unwrap_or_else(|| "b".to_string());
+                let refresh = self
+                    .key_for(context, Action::Refresh)
+                    .unwrap_or_else(|| "r".to_string());
+
+                vec![
+                    KeyHint {
+                        keys: col_nav,
+                        label: "column",
+                    },
+                    KeyHint {
+                        keys: card_nav,
+                        label: "card",
+                    },
+                    KeyHint {
+                        keys: move_card,
+                        label: "move card",
+                    },
+                    KeyHint {
+                        keys: open,
+                        label: "open",
+                    },
+                    KeyHint {
+                        keys: list,
+                        label: "list view",
+                    },
+                    KeyHint {
+                        keys: fuzzy,
+                        label: "fuzzy",
+                    },
+                    KeyHint {
+                        keys: who,
+                        label: "assignee",
+                    },
+                    KeyHint {
+                        keys: pick,
+                        label: "board",
+                    },
+                    KeyHint {
+                        keys: refresh,
+                        label: "refresh",
+                    },
+                ]
+            }
+            KeyContext::BoardFilter => vec![
+                KeyHint {
+                    keys: "Type".to_string(),
+                    label: "fuzzy filter",
+                },
+                KeyHint {
+                    keys: "Enter".to_string(),
+                    label: "apply",
+                },
+                KeyHint {
+                    keys: "Esc".to_string(),
+                    label: "clear",
+                },
+            ],
+            KeyContext::BoardPicker => vec![
+                KeyHint {
+                    keys: "Type".to_string(),
+                    label: "fuzzy board",
+                },
+                KeyHint {
+                    keys: "↑/↓".to_string(),
+                    label: "select",
+                },
+                KeyHint {
+                    keys: "Enter".to_string(),
+                    label: "open",
+                },
+                KeyHint {
+                    keys: "Esc".to_string(),
+                    label: "cancel",
+                },
+            ],
             KeyContext::TransitionPicker => vec![
                 KeyHint {
                     keys: "Type".to_string(),
@@ -1751,10 +2080,11 @@ fn parse_scoped_key(raw: &str) -> Result<(Option<Option<KeyContext>>, &str), Str
             "global" | "all" => None,
             "list" => Some(KeyContext::List),
             "detail" => Some(KeyContext::Detail),
+            "board" | "kanban" => Some(KeyContext::Board),
             "image" | "image_viewer" | "viewer" => Some(KeyContext::ImageViewer),
             other => {
                 return Err(format!(
-                    "unknown keymap scope \"{other}\" (expected global, list, detail, or image_viewer)"
+                    "unknown keymap scope \"{other}\" (expected global, list, detail, board, or image_viewer)"
                 ));
             }
         };
@@ -1769,12 +2099,11 @@ fn default_scopes_for_action(action: Action) -> Vec<Option<KeyContext>> {
         Action::Back | Action::OpenPalette | Action::ToggleHelp => vec![
             Some(KeyContext::List),
             Some(KeyContext::Detail),
+            Some(KeyContext::Board),
             Some(KeyContext::ImageViewer),
         ],
         Action::MoveDown
         | Action::MoveUp
-        | Action::PageDown
-        | Action::PageUp
         | Action::JumpTop
         | Action::JumpBottom
         | Action::OpenSelected
@@ -1786,12 +2115,24 @@ fn default_scopes_for_action(action: Action) -> Vec<Option<KeyContext>> {
         | Action::EditField
         | Action::Assign
         | Action::EditPriority
-        | Action::EditLabels
         | Action::NewIssue
-        | Action::Comment => vec![Some(KeyContext::List), Some(KeyContext::Detail)],
-        Action::SelectFilter(_) | Action::StartFuzzyFilter | Action::StartJqlEdit => {
-            vec![Some(KeyContext::List)]
+        | Action::Comment => vec![
+            Some(KeyContext::List),
+            Some(KeyContext::Detail),
+            Some(KeyContext::Board),
+        ],
+        Action::PageDown | Action::PageUp | Action::EditLabels | Action::OpenBoard => {
+            vec![Some(KeyContext::List), Some(KeyContext::Detail)]
         }
+        Action::SelectFilter(_) | Action::StartJqlEdit => vec![Some(KeyContext::List)],
+        Action::StartFuzzyFilter => vec![Some(KeyContext::List), Some(KeyContext::Board)],
+        Action::SwitchToList
+        | Action::PickBoard
+        | Action::PrevColumn
+        | Action::NextColumn
+        | Action::MoveCardLeft
+        | Action::MoveCardRight
+        | Action::CycleAssigneeFilter => vec![Some(KeyContext::Board)],
         Action::SelectDetailTab(_)
         | Action::NextTab
         | Action::PrevTab
@@ -1865,6 +2206,14 @@ fn action_description(action: Action, context: Option<KeyContext>) -> &'static s
         (Action::EditComment, _) => "Edit your latest comment (Comments tab)",
         (Action::DeleteComment, _) => "Delete your latest comment (Comments tab)",
         (Action::ToggleHelp, _) => "Toggle this keyboard help overlay",
+        (Action::OpenBoard, _) => "Open Kanban board view",
+        (Action::SwitchToList, _) => "Return to issue list view",
+        (Action::PickBoard, _) => "Switch Jira Agile board",
+        (Action::PrevColumn, _) => "Focus previous column",
+        (Action::NextColumn, _) => "Focus next column",
+        (Action::MoveCardLeft, _) => "Move card left (transition to previous column)",
+        (Action::MoveCardRight, _) => "Move card right (transition to next column)",
+        (Action::CycleAssigneeFilter, _) => "Cycle quick assignee filter (Who:)",
     }
 }
 
@@ -1914,6 +2263,14 @@ fn parse_action_name(raw: &str) -> Option<Action> {
         "edit_comment" => Some(Action::EditComment),
         "delete_comment" => Some(Action::DeleteComment),
         "help" => Some(Action::ToggleHelp),
+        "board" | "open_board" | "open-board" | "kanban" => Some(Action::OpenBoard),
+        "list" | "switch_to_list" | "switch-to-list" => Some(Action::SwitchToList),
+        "pick_board" | "pick-board" | "switch_board" => Some(Action::PickBoard),
+        "prev_column" | "prev-column" => Some(Action::PrevColumn),
+        "next_column" | "next-column" => Some(Action::NextColumn),
+        "move_card_left" | "move-card-left" => Some(Action::MoveCardLeft),
+        "move_card_right" | "move-card-right" => Some(Action::MoveCardRight),
+        "cycle_assignee" | "who" => Some(Action::CycleAssigneeFilter),
         _ => None,
     }
 }

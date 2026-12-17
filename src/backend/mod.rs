@@ -22,9 +22,9 @@ use crate::backend::http::{AuthScheme, HttpClient, HttpClientConfig};
 use crate::config::{DeploymentMode, ProfileConfig, SecretString};
 use crate::doc::{adf, compose, wiki};
 use crate::domain::{
-    AllowedValue, Attachment, Comment, CommentPage, ComposedBody, DeploymentType, Doc, FieldMeta,
-    Issue, IssueLink, IssueStub, IssueTypeMeta, PageCursor, SearchPage, ServerInfo, StatusCategory,
-    Transition, User,
+    AllowedValue, Attachment, BoardConfig, BoardPage, Comment, CommentPage, ComposedBody,
+    DeploymentType, Doc, FieldMeta, Issue, IssueLink, IssueStub, IssueTypeMeta, PageCursor,
+    SearchPage, ServerInfo, Sprint, StatusCategory, Transition, User,
 };
 
 /// Default Jira fields requested when loading the issue list screen.
@@ -254,6 +254,45 @@ pub trait JiraBackend: Send + Sync {
     async fn assignable_users(&self, _key: &str, _query: &str) -> Result<Vec<User>, BackendError> {
         Err(BackendError::NotYet("assignable_users"))
     }
+
+    /// Lists Jira Agile boards (`GET /rest/agile/1.0/board`) (implemented in P1d).
+    async fn boards(
+        &self,
+        _project_key: Option<&str>,
+        _page: Option<&PageCursor>,
+    ) -> Result<BoardPage, BackendError> {
+        Err(BackendError::NotYet("boards"))
+    }
+
+    /// Fetches column configuration for an Agile board (`GET /rest/agile/1.0/board/{id}/configuration`).
+    async fn board_configuration(&self, _board_id: u64) -> Result<BoardConfig, BackendError> {
+        Err(BackendError::NotYet("board_configuration"))
+    }
+
+    /// Fetches the active sprint for a Scrum board, returning `Ok(None)` for Kanban or sprintless boards.
+    async fn board_active_sprint(&self, _board_id: u64) -> Result<Option<Sprint>, BackendError> {
+        Err(BackendError::NotYet("board_active_sprint"))
+    }
+
+    /// Fetches a paginated list of issues on an Agile board (`GET /rest/agile/1.0/board/{id}/issue`).
+    async fn board_issues(
+        &self,
+        _board_id: u64,
+        _fields: &[&str],
+        _page: Option<&PageCursor>,
+    ) -> Result<SearchPage, BackendError> {
+        Err(BackendError::NotYet("board_issues"))
+    }
+
+    /// Fetches a paginated list of issues in an active sprint (`GET /rest/agile/1.0/sprint/{id}/issue`).
+    async fn sprint_issues(
+        &self,
+        _sprint_id: u64,
+        _fields: &[&str],
+        _page: Option<&PageCursor>,
+    ) -> Result<SearchPage, BackendError> {
+        Err(BackendError::NotYet("sprint_issues"))
+    }
 }
 
 /// Detects the Jira deployment type by calling `GET /rest/api/2/serverInfo`.
@@ -379,8 +418,22 @@ pub(crate) struct RawStatusCategory {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct RawStatus {
+    pub id: Option<Value>,
     pub name: String,
     pub status_category: Option<RawStatusCategory>,
+}
+
+impl RawStatus {
+    pub(crate) fn status_id(&self) -> Option<String> {
+        match &self.id {
+            Some(Value::String(s)) => {
+                let trimmed = s.trim();
+                (!trimmed.is_empty()).then(|| trimmed.to_string())
+            }
+            Some(Value::Number(n)) => Some(n.to_string()),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -639,6 +692,7 @@ impl RawIssue {
             .as_ref()
             .map(|s| s.name.clone())
             .unwrap_or_default();
+        let status_id = self.fields.status.as_ref().and_then(RawStatus::status_id);
         let status_cat_key = self
             .fields
             .status
@@ -706,6 +760,7 @@ impl RawIssue {
                 .map(|t| t.name)
                 .unwrap_or_else(|| "Issue".to_string()),
             status: status_name,
+            status_id,
             status_category,
             priority: self
                 .fields
@@ -873,6 +928,7 @@ impl RawTransition {
             .map(|s| s.name.clone())
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| self.name.clone());
+        let to_status_id = self.to.as_ref().and_then(RawStatus::status_id);
         let to_cat_key = self
             .to
             .as_ref()
@@ -892,6 +948,7 @@ impl RawTransition {
             id: self.id,
             name: self.name,
             to_status,
+            to_status_id,
             to_category,
             has_screen: self.has_screen,
             fields,

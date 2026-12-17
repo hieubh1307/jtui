@@ -1,0 +1,32 @@
+---
+source: tests/kanban_board.rs
+expression: narrow_snap
+---
+  JIRA-BOARD   ● Board   List (v)   PROJ · Sprint 24 (5d left)
+ / quick filter…  │  Who: ● All  @alice  @bob  @lan      ◀ cols 2-3/4 ▶
+┌──────────────────────────────────┐┌──────────────────────────────────┐
+│ ● IN PROGRESS                3/5 ││ ● READY FOR STAGING            2 │
+│──────────────────────────────────││──────────────────────────────────│
+│╭────────────────────────────────╮││╭────────────────────────────────╮│
+││ ● PROJ-1042              ▲ 12m ││││ ◆ PROJ-1045               ═ 1h ││
+││ Sửa lỗi hiển thị danh sách khi ││││ Cập nhật bộ lọc tìm kiếm theo  ││
+││ tên dài có dấu                 ││││ ngày nhận phòng                ││
+││ @minh              img:2 cmt:3 ││││ @lan                     cmt:4 ││
+│╰────────────────────────────────╯│││ ◀ H move  Enter open  move L ▶ ││
+│                                  ││╰────────────────────────────────╯│
+│╭────────────────────────────────╮││                                  │
+││ ● PROJ-1039               ▲ 2h │││╭────────────────────────────────╮│
+││ Race condition on webhook      ││││ ● PROJ-1036               ═ 5h ││
+││ retry queue                    ││││ Fix OAuth refresh token loop   ││
+││ @bob               img:1 cmt:5 ││││ after 24h idle                 ││
+│╰────────────────────────────────╯│││ @alice             img:1 cmt:3 ││
+│                                  ││╰────────────────────────────────╯│
+│╭────────────────────────────────╮││                                  │
+││ ■ PROJ-1041               ═ 3h │││                                  │
+││ Export monthly occupancy CSV   │││                                  │
+││ with UTF-8 BOM                 │││                                  │
+││ @minh                    cmt:1 │││                                  │
+│╰────────────────────────────────╯││                                  │
+│                                  ││                                  │
+└──────────────────────────────────┘└──────────────────────────────────┘
+ h/l column  j/k card  H/L move card   [KANBAN · READY FOR STAGING 1/2]

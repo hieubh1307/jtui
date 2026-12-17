@@ -29,6 +29,13 @@ const CLOUD_CREATEMETA_SUBTASK: &str =
     include_str!("fixtures/cloud/createmeta_fields_subtask.json");
 const CLOUD_ISSUE_CREATED: &str = include_str!("fixtures/cloud/issue_created.json");
 const CLOUD_ATTACHMENT_UPLOADED: &str = include_str!("fixtures/cloud/attachment_uploaded.json");
+const CLOUD_AGILE_BOARDS: &str = include_str!("fixtures/cloud/agile_boards.json");
+const CLOUD_AGILE_BOARD_CONFIG: &str = include_str!("fixtures/cloud/agile_board_config.json");
+const CLOUD_AGILE_ACTIVE_SPRINT: &str = include_str!("fixtures/cloud/agile_active_sprint.json");
+const CLOUD_AGILE_SPRINT_ISSUES_P1: &str =
+    include_str!("fixtures/cloud/agile_sprint_issues_page1.json");
+const CLOUD_AGILE_SPRINT_ISSUES_P2: &str =
+    include_str!("fixtures/cloud/agile_sprint_issues_page2.json");
 
 const DC_SERVER_INFO: &str = include_str!("fixtures/dc/server_info.json");
 const DC_MYSELF: &str = include_str!("fixtures/dc/myself.json");
@@ -45,6 +52,9 @@ const DC_CREATEMETA_TYPES: &str = include_str!("fixtures/dc/createmeta_issuetype
 const DC_CREATEMETA_BUG: &str = include_str!("fixtures/dc/createmeta_fields_bug.json");
 const DC_ISSUE_CREATED: &str = include_str!("fixtures/dc/issue_created.json");
 const DC_ATTACHMENT_UPLOADED: &str = include_str!("fixtures/dc/attachment_uploaded.json");
+const DC_AGILE_BOARDS: &str = include_str!("fixtures/dc/agile_boards.json");
+const DC_AGILE_BOARD_CONFIG: &str = include_str!("fixtures/dc/agile_board_config.json");
+const DC_AGILE_BOARD_ISSUES: &str = include_str!("fixtures/dc/agile_board_issues.json");
 
 fn fast_http_config(base_url: String, auth: AuthScheme) -> HttpClientConfig {
     let mut cfg = HttpClientConfig::new(base_url, auth);
@@ -1892,4 +1902,231 @@ async fn dc_multipart_upload_attachment_sends_bearer_pat_and_retries_503() {
             "retried multipart upload must preserve full file bytes"
         );
     }
+}
+
+#[tokio::test]
+async fn cloud_agile_boards_config_active_sprint_and_paginated_sprint_issues() {
+    let server = MockServer::start().await;
+    let expected_auth = "Basic bWluaEBleGFtcGxlLmNvbTpmYWtlLWNsb3VkLXRva2Vu";
+
+    Mock::given(method("GET"))
+        .and(path("/rest/agile/1.0/board"))
+        .and(header("authorization", expected_auth))
+        .and(query_param("projectKeyOrId", "PROJ"))
+        .and(query_param("startAt", "0"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(CLOUD_AGILE_BOARDS, "application/json"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/rest/agile/1.0/board/42/configuration"))
+        .and(header("authorization", expected_auth))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(CLOUD_AGILE_BOARD_CONFIG, "application/json"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/rest/agile/1.0/board/42/sprint"))
+        .and(header("authorization", expected_auth))
+        .and(query_param("state", "active"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(CLOUD_AGILE_ACTIVE_SPRINT, "application/json"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/rest/agile/1.0/sprint/240/issue"))
+        .and(header("authorization", expected_auth))
+        .and(query_param("startAt", "0"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_raw(CLOUD_AGILE_SPRINT_ISSUES_P1, "application/json"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/rest/agile/1.0/sprint/240/issue"))
+        .and(header("authorization", expected_auth))
+        .and(query_param("startAt", "4"))
+        .and(query_param("maxResults", "4"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_raw(CLOUD_AGILE_SPRINT_ISSUES_P2, "application/json"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let cfg = fast_http_config(
+        server.uri(),
+        AuthScheme::Basic {
+            username: "minh@example.com".to_string(),
+            secret: SecretString::new("fake-cloud-token"),
+        },
+    );
+    let backend = connect_with_http_config(cfg, DeploymentMode::Cloud)
+        .await
+        .expect("cloud connects");
+
+    let boards = backend
+        .boards(Some("PROJ"), None)
+        .await
+        .expect("boards list should succeed");
+    assert_eq!(boards.boards.len(), 2);
+    assert_eq!(boards.boards[0].id, 42);
+    assert_eq!(boards.boards[0].name, "PROJ Sprint Board");
+    assert_eq!(boards.boards[0].board_type, "scrum");
+    assert_eq!(boards.boards[0].project_key.as_deref(), Some("PROJ"));
+    assert!(boards.is_last);
+
+    let config = backend
+        .board_configuration(42)
+        .await
+        .expect("board config should succeed");
+    assert_eq!(config.id, 42);
+    assert_eq!(config.columns.len(), 4);
+    assert_eq!(config.columns[0].statuses[0].id, "10000");
+    assert_eq!(config.columns[1].name, "In Progress");
+    assert_eq!(config.columns[1].min, Some(1));
+    assert_eq!(config.columns[1].max, Some(5));
+    assert_eq!(config.columns[2].statuses[0].id, "10001");
+    assert_eq!(config.columns[3].statuses[0].id, "10002");
+
+    let sprint = backend
+        .board_active_sprint(42)
+        .await
+        .expect("active sprint should succeed")
+        .expect("scrum board has an active sprint");
+    assert_eq!(sprint.id, 240);
+    assert_eq!(sprint.name, "Sprint 24");
+    assert_eq!(sprint.state, "active");
+
+    let page1 = backend
+        .sprint_issues(240, DEFAULT_LIST_FIELDS, None)
+        .await
+        .expect("sprint issues page 1 should succeed");
+    assert_eq!(page1.issues.len(), 4);
+    assert_eq!(page1.total, Some(6));
+    assert!(!page1.is_last);
+    assert_eq!(page1.issues[0].key, "PROJ-1048");
+    assert_eq!(page1.issues[0].status_id.as_deref(), Some("10000"));
+    assert_eq!(page1.issues[1].key, "PROJ-1042");
+    assert_eq!(page1.issues[1].status_id.as_deref(), Some("3"));
+    assert_eq!(
+        page1.next,
+        Some(PageCursor::Offset {
+            start_at: 4,
+            max_results: 4
+        })
+    );
+
+    let page2 = backend
+        .sprint_issues(240, DEFAULT_LIST_FIELDS, page1.next.as_ref())
+        .await
+        .expect("sprint issues page 2 should succeed");
+    assert_eq!(page2.issues.len(), 2);
+    assert!(page2.is_last);
+    assert!(page2.next.is_none());
+    assert_eq!(page2.issues[0].key, "PROJ-1039");
+    assert_eq!(page2.issues[1].key, "PROJ-1051");
+}
+
+#[tokio::test]
+async fn dc_agile_kanban_board_handles_400_sprint_and_fetches_board_issues() {
+    let server = MockServer::start().await;
+    let expected_auth = "Bearer fake-dc-pat-value";
+
+    Mock::given(method("GET"))
+        .and(path("/rest/agile/1.0/board"))
+        .and(header("authorization", expected_auth))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(DC_AGILE_BOARDS, "application/json"))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/rest/agile/1.0/board/55/configuration"))
+        .and(header("authorization", expected_auth))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(DC_AGILE_BOARD_CONFIG, "application/json"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/rest/agile/1.0/board/55/sprint"))
+        .and(header("authorization", expected_auth))
+        .and(query_param("state", "active"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+            "errorMessages": ["The board does not support sprints"],
+            "errors": {}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("GET"))
+        .and(path("/rest/agile/1.0/board/55/issue"))
+        .and(header("authorization", expected_auth))
+        .and(query_param("startAt", "0"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(DC_AGILE_BOARD_ISSUES, "application/json"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let cfg = fast_http_config(
+        server.uri(),
+        AuthScheme::Bearer {
+            token: SecretString::new("fake-dc-pat-value"),
+        },
+    );
+    let backend = connect_with_http_config(cfg, DeploymentMode::DataCenter)
+        .await
+        .expect("dc connects");
+
+    let boards = backend
+        .boards(None, None)
+        .await
+        .expect("dc boards should succeed");
+    assert_eq!(boards.boards.len(), 1);
+    assert_eq!(boards.boards[0].id, 55);
+    assert_eq!(boards.boards[0].board_type, "kanban");
+
+    let config = backend
+        .board_configuration(55)
+        .await
+        .expect("dc board config should succeed");
+    assert_eq!(config.columns.len(), 3);
+    assert_eq!(config.columns[1].max, Some(4));
+
+    // Kanban boards return HTTP 400 on /sprint; agile client treats it cleanly as Ok(None).
+    let sprint = backend
+        .board_active_sprint(55)
+        .await
+        .expect("kanban board 400 on /sprint should map to Ok(None)");
+    assert!(sprint.is_none());
+
+    let issues = backend
+        .board_issues(55, DEFAULT_LIST_FIELDS, None)
+        .await
+        .expect("dc board issues should succeed");
+    assert_eq!(issues.issues.len(), 2);
+    assert!(issues.is_last);
+    assert_eq!(issues.issues[0].key, "PROJ-2001");
+    assert_eq!(issues.issues[0].status_id.as_deref(), Some("1"));
+    assert_eq!(issues.issues[1].key, "PROJ-2002");
+    assert_eq!(issues.issues[1].status_id.as_deref(), Some("3"));
 }

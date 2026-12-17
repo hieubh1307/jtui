@@ -1,0 +1,55 @@
+{
+  "startAt": 0,
+  "maxResults": 50,
+  "total": 2,
+  "issues": [
+    {
+      "id": "20001",
+      "key": "PROJ-2001",
+      "fields": {
+        "summary": "Rotate webhook signing keys on staging",
+        "issuetype": { "name": "Task" },
+        "status": {
+          "id": "1",
+          "name": "Open",
+          "statusCategory": { "key": "new" }
+        },
+        "priority": { "name": "High" },
+        "assignee": {
+          "name": "alice",
+          "key": "alice",
+          "displayName": "Alice Nguyen",
+          "emailAddress": "alice@example.com",
+          "active": true
+        },
+        "updated": "2026-12-17T08:30:00.000+0700",
+        "comment": { "total": 1, "comments": [] },
+        "attachment": []
+      }
+    },
+    {
+      "id": "20002",
+      "key": "PROJ-2002",
+      "fields": {
+        "summary": "Verify Data Center PAT renewal headers",
+        "issuetype": { "name": "Bug" },
+        "status": {
+          "id": "3",
+          "name": "In Progress",
+          "statusCategory": { "key": "indeterminate" }
+        },
+        "priority": { "name": "Medium" },
+        "assignee": {
+          "name": "minh",
+          "key": "minh",
+          "displayName": "Minh Pham",
+          "emailAddress": "minh@example.com",
+          "active": true
+        },
+        "updated": "2026-12-17T09:45:00.000+0700",
+        "comment": { "total": 2, "comments": [] },
+        "attachment": []
+      }
+    }
+  ]
+}

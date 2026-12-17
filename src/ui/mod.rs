@@ -17,6 +17,7 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout};
 
 use crate::app::{App, DetailTab, Overlay, Screen};
+use crate::ui::board::{render_board, render_board_picker_overlay};
 use crate::ui::detail::composer::{render_composer_overlay, render_confirm_overlay};
 use crate::ui::detail::render_detail;
 use crate::ui::footer::render_footer;
@@ -36,6 +37,7 @@ pub fn view(frame: &mut Frame<'_>, app: &App) {
 
     match app.active_screen() {
         Screen::List => render_list(frame, root[0], app, &theme),
+        Screen::Board => render_board(frame, root[0], app, &theme),
         Screen::Detail(detail) => render_detail(frame, root[0], detail, app, &theme),
         Screen::ImageViewer(viewer) => render_image_viewer(frame, root[0], viewer, app, &theme),
     }
@@ -66,6 +68,9 @@ pub fn view(frame: &mut Frame<'_>, app: &App) {
             Overlay::Confirm(confirm) => render_confirm_overlay(frame, root[0], confirm, &theme),
             Overlay::UploadAttachment(upload) => {
                 render_upload_overlay(frame, root[0], upload, &theme);
+            }
+            Overlay::BoardPicker(picker) => {
+                render_board_picker_overlay(frame, root[0], picker, &theme);
             }
             Overlay::Palette(palette) => render_palette_overlay(frame, root[0], palette, &theme),
             Overlay::Help(help) => render_help_overlay(frame, root[0], help, app, &theme),

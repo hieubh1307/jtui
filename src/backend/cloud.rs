@@ -7,6 +7,7 @@ use reqwest::Method;
 use serde::Deserialize;
 use serde_json::json;
 
+use crate::backend::agile;
 use crate::backend::http::HttpClient;
 use crate::backend::{
     BackendError, DEFAULT_DETAIL_FIELDS, DEFAULT_LIST_FIELDS, DEFAULT_PAGE_SIZE, JiraBackend,
@@ -16,8 +17,8 @@ use crate::backend::{
     fetch_createmeta_fields, fetch_createmeta_issue_types, upload_attachment_file,
 };
 use crate::domain::{
-    Attachment, Comment, CommentPage, ComposedBody, DeploymentType, FieldMeta, Issue,
-    IssueTypeMeta, PageCursor, SearchPage, ServerInfo, Transition, User,
+    Attachment, BoardConfig, BoardPage, Comment, CommentPage, ComposedBody, DeploymentType,
+    FieldMeta, Issue, IssueTypeMeta, PageCursor, SearchPage, ServerInfo, Sprint, Transition, User,
 };
 
 /// Jira Cloud backend speaking REST API v3 (`/rest/api/3`).
@@ -272,5 +273,39 @@ impl JiraBackend for CloudBackend {
             )
             .await?;
         Ok(raw.into_iter().map(|u| u.into_domain(true)).collect())
+    }
+
+    async fn boards(
+        &self,
+        project_key: Option<&str>,
+        page: Option<&PageCursor>,
+    ) -> Result<BoardPage, BackendError> {
+        agile::list_boards(&self.http, project_key, page).await
+    }
+
+    async fn board_configuration(&self, board_id: u64) -> Result<BoardConfig, BackendError> {
+        agile::fetch_board_configuration(&self.http, board_id).await
+    }
+
+    async fn board_active_sprint(&self, board_id: u64) -> Result<Option<Sprint>, BackendError> {
+        agile::fetch_active_sprint(&self.http, board_id).await
+    }
+
+    async fn board_issues(
+        &self,
+        board_id: u64,
+        fields: &[&str],
+        page: Option<&PageCursor>,
+    ) -> Result<SearchPage, BackendError> {
+        agile::fetch_board_issues(&self.http, board_id, fields, page, true).await
+    }
+
+    async fn sprint_issues(
+        &self,
+        sprint_id: u64,
+        fields: &[&str],
+        page: Option<&PageCursor>,
+    ) -> Result<SearchPage, BackendError> {
+        agile::fetch_sprint_issues(&self.http, sprint_id, fields, page, true).await
     }
 }

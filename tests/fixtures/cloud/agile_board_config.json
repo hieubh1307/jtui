@@ -1,0 +1,48 @@
+{
+  "id": 42,
+  "name": "PROJ Sprint Board",
+  "type": "scrum",
+  "columnConfig": {
+    "columns": [
+      {
+        "name": "New / To Do",
+        "statuses": [
+          {
+            "id": "10000",
+            "self": "https://example-site.atlassian.net/rest/api/3/status/10000"
+          }
+        ]
+      },
+      {
+        "name": "In Progress",
+        "statuses": [
+          {
+            "id": "3",
+            "self": "https://example-site.atlassian.net/rest/api/3/status/3"
+          }
+        ],
+        "min": 1,
+        "max": 5
+      },
+      {
+        "name": "Ready for Staging",
+        "statuses": [
+          {
+            "id": "10001",
+            "self": "https://example-site.atlassian.net/rest/api/3/status/10001"
+          }
+        ]
+      },
+      {
+        "name": "Done",
+        "statuses": [
+          {
+            "id": "10002",
+            "self": "https://example-site.atlassian.net/rest/api/3/status/10002"
+          }
+        ]
+      }
+    ],
+    "constraintType": "issueCount"
+  }
+}

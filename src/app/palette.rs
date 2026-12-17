@@ -71,8 +71,8 @@ pub enum PaletteCommand {
     Upload(Option<String>),
     /// Switch UI theme (`theme dark|light|toggle`).
     SetTheme(ThemeChoice),
-    /// Open Kanban board view (`board` — P1d placeholder notice).
-    Board,
+    /// Open Kanban board view (`board`, `board pick`, or `board <id|query>`).
+    Board(Option<String>),
     /// Refresh the active screen (`refresh`).
     Refresh,
     /// Open the `?` keyboard help overlay (`help`).
@@ -160,6 +160,7 @@ impl PaletteOverlay {
         let key_ctx = match app.active_screen() {
             crate::app::Screen::List => KeyContext::List,
             crate::app::Screen::Detail(_) => KeyContext::Detail,
+            crate::app::Screen::Board => KeyContext::Board,
             crate::app::Screen::ImageViewer(_) => KeyContext::ImageViewer,
         };
 
@@ -449,12 +450,16 @@ impl PaletteOverlay {
             PaletteEntry {
                 kind: PaletteEntryKind::Action,
                 label: ":board".to_string(),
-                description: "Switch to Kanban board view (scheduled for P1d)".to_string(),
-                shortcut: String::new(),
+                description: "Switch to Kanban board view (or :board pick / :board <id>)"
+                    .to_string(),
+                shortcut: app
+                    .keymap
+                    .key_for(KeyContext::List, Action::OpenBoard)
+                    .unwrap_or_else(|| "B".to_string()),
                 status_category: None,
-                search_aliases: "kanban sprint columns".to_string(),
+                search_aliases: "kanban sprint columns agile".to_string(),
                 autocomplete: "board".to_string(),
-                direct_command: Some(PaletteCommand::Board),
+                direct_command: Some(PaletteCommand::Board(None)),
             },
             PaletteEntry {
                 kind: PaletteEntryKind::Action,
@@ -718,7 +723,8 @@ pub fn parse_palette_command(raw: &str) -> Result<Option<PaletteCommand>, String
                 "Unknown theme \"{other}\" (expected `theme dark`, `theme light`, or `theme toggle`)"
             )),
         },
-        "board" => Ok(Some(PaletteCommand::Board)),
+        "board" | "kanban" => Ok(Some(PaletteCommand::Board(non_empty_rest))),
+        "boards" => Ok(Some(PaletteCommand::Board(Some("pick".to_string())))),
         "refresh" | "reload" | "r" => Ok(Some(PaletteCommand::Refresh)),
         "help" | "?" => Ok(Some(PaletteCommand::Help)),
         "quit" | "q" | "exit" => Ok(Some(PaletteCommand::Quit)),
@@ -831,7 +837,15 @@ mod tests {
         );
         assert_eq!(
             parse_palette_command("board"),
-            Ok(Some(PaletteCommand::Board))
+            Ok(Some(PaletteCommand::Board(None)))
+        );
+        assert_eq!(
+            parse_palette_command(":board 42"),
+            Ok(Some(PaletteCommand::Board(Some("42".to_string()))))
+        );
+        assert_eq!(
+            parse_palette_command("boards"),
+            Ok(Some(PaletteCommand::Board(Some("pick".to_string()))))
         );
         assert_eq!(
             parse_palette_command("refresh"),

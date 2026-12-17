@@ -1,0 +1,32 @@
+{
+  "maxResults": 50,
+  "startAt": 0,
+  "total": 2,
+  "isLast": true,
+  "values": [
+    {
+      "id": 42,
+      "self": "https://example-site.atlassian.net/rest/agile/1.0/board/42",
+      "name": "PROJ Sprint Board",
+      "type": "scrum",
+      "location": {
+        "projectId": 10000,
+        "projectKey": "PROJ",
+        "projectName": "Booking Platform",
+        "displayName": "Booking Platform (PROJ)"
+      }
+    },
+    {
+      "id": 55,
+      "self": "https://example-site.atlassian.net/rest/agile/1.0/board/55",
+      "name": "PROJ Kanban Ops",
+      "type": "kanban",
+      "location": {
+        "projectId": 10000,
+        "projectKey": "PROJ",
+        "projectName": "Booking Platform",
+        "displayName": "Booking Platform (PROJ)"
+      }
+    }
+  ]
+}

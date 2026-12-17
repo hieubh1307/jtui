@@ -653,6 +653,70 @@ fn spawn_effects(
                     })
                     .await;
                 }
+                Effect::FetchBoards { seq, project_key } => {
+                    let result = backend
+                        .boards(project_key.as_deref(), None)
+                        .await
+                        .map_err(|e| e.to_string());
+                    let _ = tx.send(Msg::BoardsLoaded { seq, result });
+                }
+                Effect::FetchBoardConfig { seq, board_id } => {
+                    let result = backend
+                        .board_configuration(board_id)
+                        .await
+                        .map_err(|e| e.to_string());
+                    let _ = tx.send(Msg::BoardConfigLoaded {
+                        seq,
+                        board_id,
+                        result,
+                    });
+                }
+                Effect::FetchBoardActiveSprint { seq, board_id } => {
+                    let result = backend
+                        .board_active_sprint(board_id)
+                        .await
+                        .map_err(|e| e.to_string());
+                    let _ = tx.send(Msg::BoardActiveSprintLoaded {
+                        seq,
+                        board_id,
+                        result,
+                    });
+                }
+                Effect::FetchBoardIssues {
+                    seq,
+                    board_id,
+                    cursor,
+                    append,
+                } => {
+                    let result = backend
+                        .board_issues(board_id, DEFAULT_LIST_FIELDS, cursor.as_ref())
+                        .await
+                        .map_err(|e| e.to_string());
+                    let _ = tx.send(Msg::BoardIssuesLoaded {
+                        seq,
+                        board_id,
+                        append,
+                        result,
+                    });
+                }
+                Effect::FetchSprintIssues {
+                    seq,
+                    board_id,
+                    sprint_id,
+                    cursor,
+                    append,
+                } => {
+                    let result = backend
+                        .sprint_issues(sprint_id, DEFAULT_LIST_FIELDS, cursor.as_ref())
+                        .await
+                        .map_err(|e| e.to_string());
+                    let _ = tx.send(Msg::BoardIssuesLoaded {
+                        seq,
+                        board_id,
+                        append,
+                        result,
+                    });
+                }
             }
         });
     }

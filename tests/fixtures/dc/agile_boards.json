@@ -1,0 +1,19 @@
+{
+  "maxResults": 50,
+  "startAt": 0,
+  "total": 1,
+  "isLast": true,
+  "values": [
+    {
+      "id": 55,
+      "self": "https://jira.example.internal/rest/agile/1.0/board/55",
+      "name": "PROJ Kanban Ops",
+      "type": "kanban",
+      "location": {
+        "projectId": 10000,
+        "projectKey": "PROJ",
+        "projectName": "Booking Platform"
+      }
+    }
+  ]
+}

@@ -96,6 +96,7 @@ fn page_badge(app: &App) -> String {
             }
             Overlay::Confirm(_) => "[MODAL: CONFIRM]".to_string(),
             Overlay::UploadAttachment(u) => format!("[MODAL: UPLOAD · {}]", u.issue_key),
+            Overlay::BoardPicker(_) => "[MODAL: SELECT BOARD]".to_string(),
             Overlay::Palette(_) => "[COMMAND PALETTE]".to_string(),
             Overlay::Help(_) => "[HELP]".to_string(),
         };
@@ -107,6 +108,14 @@ fn page_badge(app: &App) -> String {
                 "[PAGE: LIST]  0/0".to_string()
             } else {
                 format!("[PAGE: LIST]  {}/{}", app.list.selected + 1, visible)
+            }
+        }
+        Screen::Board => {
+            if let Some(col) = app.board.focused_column() {
+                let (pos, total) = app.board.focused_card_position();
+                format!("[KANBAN · {} {pos}/{total}]", col.name.to_uppercase())
+            } else {
+                "[KANBAN · BOARD]".to_string()
             }
         }
         Screen::Detail(detail) => {

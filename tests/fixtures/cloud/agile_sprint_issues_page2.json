@@ -1,0 +1,61 @@
+{
+  "startAt": 4,
+  "maxResults": 4,
+  "total": 6,
+  "issues": [
+    {
+      "id": "10039",
+      "key": "PROJ-1039",
+      "fields": {
+        "summary": "Race condition on webhook retry queue",
+        "issuetype": { "name": "Bug" },
+        "status": {
+          "id": "3",
+          "name": "In Progress",
+          "statusCategory": { "key": "indeterminate" }
+        },
+        "priority": { "name": "High" },
+        "assignee": {
+          "accountId": "acc-bob",
+          "displayName": "Bob Wilson",
+          "emailAddress": "bob@example.com",
+          "active": true
+        },
+        "updated": "2026-12-17T08:20:00.000+0700",
+        "comment": { "total": 5, "comments": [] },
+        "attachment": [
+          {
+            "id": "att-401",
+            "filename": "trace.png",
+            "mimeType": "image/png",
+            "size": 24000,
+            "content": "https://example-site.atlassian.net/rest/api/3/attachment/content/401"
+          }
+        ]
+      }
+    },
+    {
+      "id": "10051",
+      "key": "PROJ-1051",
+      "fields": {
+        "summary": "Tối ưu truy vấn phân trang lịch sử đặt phòng",
+        "issuetype": { "name": "Task" },
+        "status": {
+          "id": "10000",
+          "name": "New",
+          "statusCategory": { "key": "new" }
+        },
+        "priority": { "name": "Low" },
+        "assignee": {
+          "accountId": "acc-lan",
+          "displayName": "Lan Tran",
+          "emailAddress": "lan@example.com",
+          "active": true
+        },
+        "updated": "2026-12-17T06:20:00.000+0700",
+        "comment": { "total": 0, "comments": [] },
+        "attachment": []
+      }
+    }
+  ]
+}

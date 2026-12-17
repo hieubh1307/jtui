@@ -75,6 +75,7 @@ fn build_rich_issue() -> Issue {
         summary: "Sửa lỗi hiển thị danh sách khi tên dài có dấu".to_string(),
         issue_type: "Bug".to_string(),
         status: "In Progress".to_string(),
+        status_id: Some("3".to_string()),
         status_category: StatusCategory::InProgress,
         priority: Some("High".to_string()),
         assignee: Some(minh),
