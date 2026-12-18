@@ -19,7 +19,7 @@
 | Text editor | `ratatui-textarea` | Multi-line comment and description composer |
 | Markdown | `pulldown-cmark` | Composer Markdown → Cloud ADF JSON or DC wiki markup |
 | Clipboard | `arboard` | Copy issue key/URL (`y`/`Y`) and paste clipboard images (`Ctrl+V`) |
-| Config & paths | `toml`, `directories`, `clap` | XDG `~/.config/jtui/config.toml` honoured on Linux and macOS |
+| Config & paths | `toml`, `toml_edit`, `directories`, `clap` | XDG `~/.config/jtui/config.toml` honoured on Linux and macOS; format-preserving atomic edits with `.bak` backup |
 | Local cache | `rusqlite` (`bundled`) | Per-profile SQLite cache (WAL mode, versioned migrations) |
 | Unicode width | `unicode-width`, `unicode-segmentation` | Grapheme-safe wrapping/truncation for Vietnamese, CJK, and emoji |
 | Errors & logs | `color-eyre`, `thiserror`, `tracing`, `tracing-appender` | Rolling daily file log only; `Authorization`/`Cookie` redacted |
@@ -88,6 +88,7 @@ Overlays render above the topmost screen and capture input until dismissed or su
 - `Overlay::BoardPicker(Box<BoardPickerOverlay>)` — fuzzy picker over `/rest/agile/1.0/board` (`b` on Board or `:board pick`).
 - `Overlay::LinkPicker(Box<LinkPickerOverlay>)` — fuzzy hyperlink picker (`f` on Detail / `:link`) listing deduplicated URLs from description and loaded comments in reading order (`Enter` opens allowed `http`/`https`/`mailto` URLs, `Ctrl+Y` copies URL, selection stays anchored if comments finish loading while open).
 - `Overlay::StatusPicker(Box<StatusPickerOverlay>)` — multi-select workflow status filter picker (`s` on List / `:status`) fetched from `/rest/api/{3|2}/project/{key}/statuses` (when `default_project` is set) or `/rest/api/{3|2}/status`, deduplicated by name and cached for the session, grouped/coloured by `StatusCategory`, with fuzzy typing, `Space` toggle, `Ctrl+X` clear all, `Enter` apply, `Esc` cancel, `Ctrl+R`/`r` retry, and automatic fallback to statuses present in loaded issues when Jira is unreachable or offline.
+- `Overlay::Profile(Box<ProfileOverlay>)` — live profile switcher picker (`P` / `:profile`) and in-app "Add profile" form (`a` / `"＋ Add profile…"`). Lists every `[profiles.*]` entry with `●` active indicator, `default` tag, deployment badge, host, and default project; supports `j/k`/arrows, type-to-filter, `Enter` live switch (resolving token first, re-detecting Cloud/DC, opening the target profile's own SQLite & attachment caches, isolating in-flight work via `App::profile_gen`, and prompting before discarding dirty drafts), `d` to rewrite `default_profile`, and an "Add profile" form with live "Test connection" (`serverInfo` + `myself`) and format-preserving `toml_edit` atomic writes (keeping a one-time `config.toml.bak`).
 - `Overlay::Palette(Box<PaletteOverlay>)` — fuzzy command palette (`:` / `Ctrl+P`).
 - `Overlay::Help(HelpOverlay)` — scrollable shortcut reference generated live from `Keymap` (`?`), including any startup config validation warnings.
 - `Overlay::Confirm(ConfirmOverlay)` — reusable confirmation prompt (`y`/`Enter` confirm, `n`/`Esc` cancel), used for comment deletion and dirty-draft discard.
@@ -96,7 +97,7 @@ Overlays render above the topmost screen and capture input until dismissed or su
 
 ## 4. Keymap & Command Palette
 
-- **Keymap (`src/app/keymap.rs`)**: Single `(Option<KeyContext>, KeyChord) -> Action` binding table with 23 `KeyContext` variants (screens + modal states).
+- **Keymap (`src/app/keymap.rs`)**: Single `(Option<KeyContext>, KeyChord) -> Action` binding table with 25 `KeyContext` variants (screens + modal states).
   - User overrides under `[keys]` in `config.toml` may be unscoped (`"ctrl+k" = "palette"`) or scope-prefixed (`global.`, `list.`, `detail.`, `board.`, `image_viewer.`), and accept `cmd+`, `command+`, and `super+` modifiers (displayed as `Cmd+` on macOS and `Super+` elsewhere; `meta+` remains an alias of `Alt+`).
   - `normalize_key_event` runs once at `handle_key` (after checking explicit `[keys]` overrides for `SUPER` bindings): it maps `Cmd+P` (`KeyModifiers::SUPER` + `p`) to `Ctrl+P` across screens, composer preview, and pickers, and normalizes printable `Char` events carrying `KeyModifiers::SHIFT` without command modifiers via `shift_char_us_fallback` (while clearing `SHIFT`), so terminals reporting Kitty `CSI <code>;2u` without an alternate key still resolve shifted symbols (`>`, `<`, `?`, `:`, `+`, `_`, `@`, etc.) and letters in both keybindings and every text input, while terminals honouring `REPORT_ALTERNATE_KEYS` (`CSI 46:62;2u`) already have their layout-accurate shifted character substituted by `crossterm`. `has_non_text_modifier` guards all text inputs (including `ratatui-textarea`) so unbound `Cmd+<letter>` chords are ignored and never insert characters. `KeyChord::from_event` mirrors `shift_char_us_fallback` and strips `SHIFT` from `BackTab` and printable chars so disambiguated keys (`Shift+Tab`, `>`, `<`, `?`, `:`, `G`, `J`, `+`, `_`) match identically. Unmatched key events outside text inputs emit a `tracing::debug!` entry containing only the context, key code, and modifiers (never input text) for diagnostics with `--log-level jtui=debug`.
   - User overrides are inserted ahead of defaults so footer hints (`Keymap::hints_for_with_cmd`) and `?` help sections (`Keymap::help_sections_with_cmd`) reflect active user bindings automatically; `App::show_cmd_p_hint` controls `Cmd+P` vs `Ctrl+P` hint labels as explicit state (set at runtime on macOS only when keyboard enhancement is active, defaulting to `false` for platform-deterministic tests and snapshots).
@@ -108,7 +109,7 @@ Overlays render above the topmost screen and capture input until dismissed or su
 - **Command Palette (`src/app/palette.rs`, `src/ui/palette.rs`)**:
   - Accessible from all screens via `:` or `Ctrl+P`.
   - Fuzzy-searches both context-aware commands (`MATCHING ACTIONS`) and up to 20 recently viewed/loaded issues (`RECENT ISSUES`) via `nucleo-matcher`, with `Tab` prefix autocomplete.
-  - Parses explicit commands (leading `:` optional): `open <KEY>` (or bare `PROJ-123`), `move <status>` / `transition`, `edit [field]`, `assign [me|none|<user>]`, `priority [value]`, `label [tag]`, `new [type|template]`, `subtask [template]`, `comment`, `upload [path]`, `jql [query]`, `filter <name|number>`, `mine`, `status [<name>|clear]`, `browser`, `link`, `copy key`, `copy url`, `image`, `board [id|pick|query]` / `boards`, `theme dark|light|toggle`, `panels <left %>|reset|toggle`, `refresh`, `help`, `quit`.
+  - Parses explicit commands (leading `:` optional): `open <KEY>` (or bare `PROJ-123`), `move <status>` / `transition`, `edit [field]`, `assign [me|none|<user>]`, `priority [value]`, `label [tag]`, `new [type|template]`, `subtask [template]`, `comment`, `upload [path]`, `jql [query]`, `filter <name|number>`, `mine`, `status [<name>|clear]`, `browser`, `link`, `copy key`, `copy url`, `image`, `board [id|pick|query]` / `boards`, `profile [<name>]` (with fuzzy profile-name completion), `theme dark|light|toggle`, `panels <left %>|reset|toggle`, `refresh`, `help`, `quit`.
 
 ---
 
@@ -161,6 +162,7 @@ src/
 │  ├─ composer.rs                # ComposerOverlay state (ratatui-textarea, @ mention popup, preview toggle, dirty check, $EDITOR cmd)
 │  ├─ palette.rs                 # PaletteOverlay state, command parser, issue-key detector, and fuzzy action/recent matcher
 │  ├─ panels.rs                  # Resizable split-panel state (List & Detail Overview), ratio/min-width clamping, visibility toggles, and scroll remapping
+│  ├─ profile.rs                 # ProfilePickerState, AddProfileFormState, field validation, and fuzzy profile matching
 │  ├─ status_filter.rs           # StatusPickerOverlay state, quote-aware JQL status combination/escaping, and base-query restriction check
 │  └─ upload.rs                  # UploadAttachmentOverlay state and live filesystem Tab path completion
 └─ ui/
@@ -174,6 +176,7 @@ src/
    ├─ board.rs                   # Kanban / Scrum board columns, cards, WIP badges, h-scroll, and board picker modal
    ├─ form.rs                    # Generic dynamic FormState + widgets for transitions, editmeta, and createmeta modals
    ├─ palette.rs                 # Command palette modal renderer (MATCHING ACTIONS + RECENT ISSUES)
+   ├─ profile.rs                 # Shared header profile chip helper, Profile Picker modal, and Add Profile form renderer
    ├─ status_picker.rs           # Multi-select workflow status filter modal renderer (`s` / `:status`)
    ├─ help.rs                    # Scrollable ? keyboard help overlay and config validation warnings renderer
    ├─ image_viewer.rs            # Full-screen attachment Image Viewer screen with gallery strip and zoom indicator

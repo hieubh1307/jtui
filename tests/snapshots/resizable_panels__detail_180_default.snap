@@ -2,7 +2,7 @@
 source: tests/resizable_panels.rs
 expression: "render_to_string(&detail_default, width, 32)"
 ---
-  JIRA   ▸ PROJ ▸ Current sprint ▸ PROJ-1042                                                                                              :cmd  Ctrl+P palette  │  @minh  │  ? help
+  JIRA   ⇄ work · example-site.atlassian.net  ▸ PROJ ▸ Current sprint ▸ PROJ-1042                                           P profile  │  :cmd  Ctrl+P palette  │  @minh  │  ? help
   ● 1 Overview    2 Comments (3)    3 Attachments (3)    4 Links & Subtasks (4)                                                                  Tab / [ ] switch tabs  ·  Esc back
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
@@ -33,4 +33,4 @@ expression: "render_to_string(&detail_default, width, 32)"
 │ ╭─ WARNING ─────────────────────────────────────────────────────────────────────────────────────────────────────╮ ││ ··························································  │
 │ │ Verify both NFC and NFD Vietnamese diacritics before merging.                                                 │ ││ Blocks       PROJ-1045  Ready for staging                   │
 ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯╰─────────────────────────────────────────────────────────────╯
- 1-4/Tab tabs  j/k scroll  i images  t transition  c comment  e edit  o open  y/Y copy  r refresh  Esc back  f links  </>/z panels                        [PAGE: DETAIL · OVERVIEW]
+ 1-4/Tab tabs  j/k scroll  i images  t transition  c comment  e edit  o open  y/Y copy  r refresh  Esc back  f links  </>/z panels  P profile             [PAGE: DETAIL · OVERVIEW]

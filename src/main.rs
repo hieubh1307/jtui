@@ -115,6 +115,7 @@ async fn main() -> Result<()> {
         &profile_clone,
         backend.deployment_type(),
     );
+    app.config_path = Some(config_path);
 
     if let Some(store) = &cache {
         let mut hydration_filters = app.list.filters.clone();

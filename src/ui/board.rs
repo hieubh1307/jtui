@@ -8,11 +8,12 @@ use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{App, BoardPickerOverlay, BoardPickerStep, Overlay};
+use crate::app::{App, BoardPickerOverlay, BoardPickerStep, KeyContext, Overlay};
 use crate::domain::{BoardColumn, Issue, StatusCategory, format_relative_time};
 use crate::ui::detail::issue_type_glyph;
 use crate::ui::layout::{clear_modal_area, fit_to_width, text_input_spans, truncate_to_width};
 use crate::ui::palette::centered_modal_rect;
+use crate::ui::profile::{ScreenHeaderSpec, profile_switch_key_label, render_screen_header};
 use crate::ui::theme::Theme;
 
 /// Height in terminal rows of an unselected Kanban card box (border + 4 content lines).
@@ -47,12 +48,16 @@ fn render_board_header(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &The
         .unwrap_or_else(|| "@...".to_string());
 
     let palette_active = matches!(app.overlay, Some(Overlay::Palette(_)));
-    let right_text = if palette_active {
-        "Command Palette Active ".to_string()
+    let p_switch = profile_switch_key_label(app, KeyContext::Board);
+    let right_candidates = if palette_active {
+        vec!["Command Palette Active ".to_string()]
     } else {
-        format!("b board  │  {user_handle}  │  ? help ")
+        vec![
+            format!("{p_switch} profile  │  b board  │  {user_handle}  │  ? help "),
+            format!("b board  │  {user_handle}  │  ? help "),
+            format!("{p_switch} profile "),
+        ]
     };
-    let right_width = UnicodeWidthStr::width(right_text.as_str());
 
     let board_label = if !board.board_name.is_empty() {
         board.board_name.clone()
@@ -70,9 +75,7 @@ fn render_board_header(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &The
         }
     });
 
-    let mut left_spans = vec![
-        Span::raw(" "),
-        Span::styled(" JIRA-BOARD ", theme.brand_badge),
+    let mut crumb_spans = vec![
         Span::styled("  ● Board", theme.accent),
         Span::styled("   List (v)", theme.muted),
         Span::raw("   "),
@@ -80,7 +83,7 @@ fn render_board_header(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &The
     ];
 
     if let Some(suffix) = sprint_suffix {
-        left_spans.push(Span::styled(suffix, theme.text));
+        crumb_spans.push(Span::styled(suffix, theme.text));
     }
 
     if board.is_loading() {
@@ -91,33 +94,24 @@ fn render_board_header(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &The
         } else {
             "loading cards…"
         };
-        left_spans.push(Span::styled(
+        crumb_spans.push(Span::styled(
             format!("  [{} {label}]", app.spinner_frame()),
             theme.info,
         ));
     }
 
-    let left_width: usize = left_spans
-        .iter()
-        .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
-        .sum();
-    let total_width = area.width as usize;
-
-    if left_width + right_width < total_width {
-        left_spans.push(Span::raw(
-            " ".repeat(total_width - left_width - right_width),
-        ));
-        left_spans.push(Span::styled(
-            right_text,
-            if palette_active {
-                theme.accent
-            } else {
-                theme.muted
-            },
-        ));
-    }
-
-    frame.render_widget(Paragraph::new(Line::from(left_spans)), area);
+    render_screen_header(
+        frame,
+        area,
+        app,
+        ScreenHeaderSpec {
+            brand_badge: " JIRA-BOARD ",
+            breadcrumb_spans: crumb_spans,
+            right_candidates: &right_candidates,
+            right_accent: palette_active,
+        },
+        theme,
+    );
 }
 
 fn render_board_filter_bar(

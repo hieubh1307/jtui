@@ -2,7 +2,7 @@
 source: tests/kanban_board.rs
 expression: picker_snap
 ---
-  JIRA   ▸ PROJ ▸ Issues ▸ My issues                                          :cmd  Ctrl+P palette  │  @minh  │  ? help
+  JIRA   ⇄ work · example-site.a…  ▸ PROJ ▸ Issues ▸ My issues  P profile  │  :cmd  Ctrl+P palette  │  @minh  │  ? help
   ● 1 My issues    2 In progress    3 Recently updated    4 All my issues
   JQL: project = PROJ ╭ Select Jira Agile Board ────────────────────────────────────── Esc close ╮witch filter · J edit
 ╭─────────────────────│ Filter: █                                                                │─────────────────────╮

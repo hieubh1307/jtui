@@ -2,7 +2,7 @@
 source: tests/edit_fields.rs
 expression: labels_snap
 ---
-  JIRA   ▸ PROJ ▸ Current sprint ▸ PROJ-1042  [⠋ loading…]                                        :cmd  Ctrl+P palette  │  @minh  │  ? help
+  JIRA   ⇄ work · example-site…  ▸ PROJ ▸ Current sprint ▸ PROJ-1042  [⠋ loading…]  P profile  │  :cmd  Ctrl+P palette  │  @minh  │  ? help
   ● 1 Overview    2 Comments (0)    3 Attachments (0)    4 Links & Subtasks (0)                          Tab / [ ] switch tabs  ·  Esc back
 ──────────────────────────╭ Edit Labels · PROJ-1042 ──────────────────────────────────────────────── Ctrl+S save ╮──────────────────────────
 ╭─────────────────────────│ Sửa lỗi hiển thị danh sách khi tên dài có dấu                                        │─────────────────────────╮

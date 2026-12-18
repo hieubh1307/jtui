@@ -2,7 +2,7 @@
 source: tests/composer_snapshot.rs
 expression: confirm_snap
 ---
-  JIRA   ▸ PROJ ▸ Current sprint ▸ PROJ-1042 ▸ Comments                                           :cmd  Ctrl+P palette  │  @minh  │  ? help
+  JIRA   ⇄ work · example-site.at…  ▸ PROJ ▸ Current sprint ▸ PROJ-1042 ▸ Comments  P profile  │  :cmd  Ctrl+P palette  │  @minh  │  ? help
   1 Overview    ● 2 Comments (3)    3 Attachments (0)    4 Links & Subtasks (0)                          Tab / [ ] switch tabs  ·  Esc back
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭ Comments Timeline · PROJ-1042 (3) ────────────────────────────────────────────────────────────── j/k scroll (1/2) · c comment · i images ╮

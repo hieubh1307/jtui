@@ -2,7 +2,7 @@
 source: tests/kanban_board.rs
 expression: narrow_snap
 ---
-  JIRA-BOARD   ● Board   List (v)   PROJ · Sprint 24 (5d left)
+  JIRA-BOARD   ⇄ work  ● Board   List (v)   PROJ · Sprint 24 (5d left)
  / quick filter…  │  Who: ● All  @alice  @bob  @lan      ◀ cols 2-3/4 ▶
 ┌──────────────────────────────────┐┌──────────────────────────────────┐
 │ ● IN PROGRESS                3/5 ││ ● READY FOR STAGING            2 │

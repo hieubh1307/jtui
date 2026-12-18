@@ -2,7 +2,7 @@
 source: tests/transition_form.rs
 expression: "render_to_string(&app, 70, 28)"
 ---
-  JIRA   ▸ PROJ ▸ Issues ▸ Current sprint
+  JIRA   ⇄ work  ▸ PROJ ▸ Issues ▸ Current sprint           P profile
   ╭ Transition Workflow · PROJ-1048 ────────── Required: 2/2 valid ╮
   │ Add multi-currency rounding for VNĐ & USD                      │t
 ╭─│ Workflow:   New   ─────────▶   Ready for staging               │─╮

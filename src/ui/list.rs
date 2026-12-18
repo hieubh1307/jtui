@@ -15,6 +15,7 @@ use crate::domain::{Issue, format_relative_time};
 use crate::ui::detail::{format_priority, issue_type_glyph};
 use crate::ui::layout::{fit_to_width, text_input_spans, truncate_to_width};
 use crate::ui::preview::render_preview;
+use crate::ui::profile::{ScreenHeaderSpec, profile_switch_key_label, render_screen_header};
 use crate::ui::theme::Theme;
 
 /// Renders the issue list screen (saved filter pills, JQL bar, fuzzy filter, issue table, and optional preview).
@@ -80,19 +81,21 @@ fn render_header(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) {
         .unwrap_or_else(|| "@...".to_string());
 
     let palette_active = matches!(app.overlay, Some(Overlay::Palette(_)));
-    let right_text = if palette_active {
-        "Command Palette Active ".to_string()
+    let p_switch = profile_switch_key_label(app, KeyContext::List);
+    let p_key = app.ctrl_or_cmd_p_label();
+    let right_candidates = if palette_active {
+        vec!["Command Palette Active ".to_string()]
     } else {
-        format!(
-            ":cmd  {} palette  │  {user_handle}  │  ? help ",
-            app.ctrl_or_cmd_p_label()
-        )
+        vec![
+            format!("{p_switch} profile  │  :cmd  {p_key} palette  │  {user_handle}  │  ? help "),
+            format!("{p_switch} profile  :cmd  {p_key} palette  │  {user_handle}  │  ? help "),
+            format!(":cmd  {p_key} palette  │  {user_handle}  │  ? help "),
+            format!("{p_switch} profile  │  {user_handle}  │  ? help "),
+            format!("{p_switch} profile "),
+        ]
     };
-    let right_width = UnicodeWidthStr::width(right_text.as_str());
 
-    let mut left_spans = vec![
-        Span::raw(" "),
-        Span::styled(" JIRA ", theme.brand_badge),
+    let mut crumb_spans = vec![
         Span::styled("  ▸ ", theme.muted),
         Span::styled(
             app.project_label.as_str(),
@@ -108,38 +111,29 @@ fn render_header(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) {
         } else {
             "loading…"
         };
-        left_spans.push(Span::styled(
+        crumb_spans.push(Span::styled(
             format!("  [{} {label}]", app.spinner_frame()),
             theme.info,
         ));
     } else if app.list.loading_more {
-        left_spans.push(Span::styled(
+        crumb_spans.push(Span::styled(
             format!("  [{} loading more…]", app.spinner_frame()),
             theme.info,
         ));
     }
 
-    let left_width: usize = left_spans
-        .iter()
-        .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
-        .sum();
-    let total_width = area.width as usize;
-
-    if left_width + right_width < total_width {
-        left_spans.push(Span::raw(
-            " ".repeat(total_width - left_width - right_width),
-        ));
-        left_spans.push(Span::styled(
-            right_text,
-            if palette_active {
-                theme.accent
-            } else {
-                theme.muted
-            },
-        ));
-    }
-
-    frame.render_widget(Paragraph::new(Line::from(left_spans)), area);
+    render_screen_header(
+        frame,
+        area,
+        app,
+        ScreenHeaderSpec {
+            brand_badge: " JIRA ",
+            breadcrumb_spans: crumb_spans,
+            right_candidates: &right_candidates,
+            right_accent: palette_active,
+        },
+        theme,
+    );
 }
 
 fn render_filter_bar(frame: &mut Frame<'_>, area: Rect, app: &App, theme: &Theme) {

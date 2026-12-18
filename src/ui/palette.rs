@@ -80,16 +80,28 @@ pub fn render_palette_overlay(
         .and_then(|&idx| palette.entries.get(idx))
         .map(|e| e.kind)
         .unwrap_or(PaletteEntryKind::Action);
-    let header_text = match (first_kind, &palette.context_key) {
-        (PaletteEntryKind::RecentIssue, _) => "RECENT ISSUES".to_string(),
-        (PaletteEntryKind::Action, Some(key)) => format!("MATCHING ACTIONS (context: {key})"),
-        (PaletteEntryKind::Action, None) => "MATCHING ACTIONS".to_string(),
+    let raw_trimmed = palette.query.as_str().trim_start().trim_start_matches(':');
+    let in_profile_completion = crate::app::palette::extract_profile_completion_arg(raw_trimmed)
+        .is_some()
+        && palette.profile_entries_start < palette.entries.len();
+    let header_text = if in_profile_completion {
+        "MATCHING PROFILES".to_string()
+    } else {
+        match (first_kind, &palette.context_key) {
+            (PaletteEntryKind::RecentIssue, _) => "RECENT ISSUES".to_string(),
+            (PaletteEntryKind::Action, Some(key)) => format!("MATCHING ACTIONS (context: {key})"),
+            (PaletteEntryKind::Action, None) => "MATCHING ACTIONS".to_string(),
+        }
     };
-    let count_badge = format!(
-        "{}/{}",
-        palette.filtered_indices.len(),
-        palette.entries.len()
-    );
+    let total_entries = if in_profile_completion {
+        palette
+            .entries
+            .len()
+            .saturating_sub(palette.profile_entries_start)
+    } else {
+        palette.profile_entries_start.min(palette.entries.len())
+    };
+    let count_badge = format!("{}/{}", palette.filtered_indices.len(), total_entries);
     let count_w = UnicodeWidthStr::width(count_badge.as_str());
     let header_max = width.saturating_sub(count_w + 2);
     let clipped_header = truncate_to_width(&header_text, header_max);

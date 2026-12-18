@@ -2,7 +2,7 @@
 source: tests/transition_form.rs
 expression: "render_to_string(&app, 140, 28)"
 ---
-  JIRA   ▸ PROJ ▸ Issues ▸ Current sprint                                                         :cmd  Ctrl+P palette  │  @minh  │  ? help
+  JIRA   ⇄ work · example-site.atlassian.net  ▸ PROJ ▸ Issues ▸ Current sprint      P profile  │  :cmd  Ctrl+P palette  │  @minh  │  ? help
   1 My issues (6)    2 In progress (4)    ● 3 Current sprint (12)
   JQL: project = PROJ AND sprint in openSprints() ORDER BY updated DESC                                    Press 1-3 switch filter · J edit
 ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮

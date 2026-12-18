@@ -1,0 +1,18 @@
+---
+source: tests/profile_switch.rs
+expression: narrow
+---
+  JIRA   ⇄ work · example-site…  ▸ PROJ ▸ Issues ▸ My issues  P profile
+  ● 1 My issues    2 In progress
+  JQL: assignee = currentUser() ORDE…  Press 1-2 switch filter · J edit
+╭──────────────────────────────────────────────────────────────────────╮
+│ / Quick fuzzy filter: press / to filt…  1/1 in My issues · Esc clear │
+╰──────────────────────────────────────────────────────────────────────╯
+╭ Issues · My issues (1) ───────────────────── Enter open · : commands ╮
+│   KEY         STATUS       SUMMARY                           UPDATED │
+│                                                                      │
+│ ▶ PROJ-1042   In Progress  Verify profile switcher header …    12m   │
+│                                                                      │
+│  Row 1 of 1  │  Press Enter for detail                               │
+╰──────────────────────────────────────────────────────────────────────╯
+ j/k navigate  Enter open detail  1-2 filters         [PAGE: LIST]  1/1

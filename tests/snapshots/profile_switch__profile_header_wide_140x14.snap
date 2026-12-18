@@ -1,0 +1,18 @@
+---
+source: tests/profile_switch.rs
+expression: wide
+---
+  JIRA   ⇄ work · example-site.atlassian.net  ▸ PROJ ▸ Issues ▸ My issues           P profile  │  :cmd  Ctrl+P palette  │  @minh  │  ? help
+  ● 1 My issues    2 In progress
+  JQL: assignee = currentUser() ORDER BY updated DESC                                                      Press 1-2 switch filter · J edit
+╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ / Quick fuzzy filter: press / to filter loaded issues…                                                      1/1 in My issues · Esc clear │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ Issues · My issues (1) ───────────────────────────────────────────────────────────────────────────────────────── Enter open · : commands ╮
+│   KEY         TYPE     STATUS             PRI     SUMMARY                                                ASSIGNEE   MEDIA        UPDATED │
+│                                                                                                                                          │
+│ ▶ PROJ-1042   ◆ Task   In Progress        ▲ High  Verify profile switcher header chip across widths      -                         12m   │
+│                                                                                                                                          │
+│  Row 1 of 1  │  Press Enter for detail                                                                                                   │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ j/k navigate  Enter open detail  1-2 filters  m mine  / fuzzy  t transition  c comment  J JQL  r refresh  : palette      [PAGE: LIST]  1/1

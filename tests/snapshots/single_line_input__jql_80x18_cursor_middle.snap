@@ -2,7 +2,7 @@
 source: tests/single_line_input.rs
 expression: snap_mid
 ---
-  JIRA   ▸ PROJ ▸ Issues ▸ My issues  :cmd  Ctrl+P palette  │  @minh  │  ? help
+  JIRA   ⇄ work  ▸ PROJ ▸ Issues ▸ My issues     P profile  │  @minh  │  ? help
   ● 1 My issues (2)    2 In progress (1)
   JQL: …er() AND status != "Done" ORDER BY updated DESC  Enter run · Esc cancel
 ╭──────────────────────────────────────────────────────────────────────────────╮

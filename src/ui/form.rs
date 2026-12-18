@@ -767,6 +767,8 @@ pub struct FormState {
     pub form_errors: Vec<String>,
     /// True once the user has attempted validation/submission at least once.
     pub validation_attempted: bool,
+    /// True once the user has modified any field value in this form.
+    pub dirty: bool,
 }
 
 impl FormState {
@@ -786,6 +788,7 @@ impl FormState {
             focused: 0,
             form_errors: Vec::new(),
             validation_attempted: false,
+            dirty: false,
         }
     }
 
@@ -806,6 +809,7 @@ impl FormState {
             focused: 0,
             form_errors: Vec::new(),
             validation_attempted: false,
+            dirty: false,
         }
     }
 
@@ -830,6 +834,7 @@ impl FormState {
             focused: 0,
             form_errors: Vec::new(),
             validation_attempted: false,
+            dirty: false,
         })
     }
 
@@ -910,7 +915,14 @@ impl FormState {
             focused: 0,
             form_errors: Vec::new(),
             validation_attempted: false,
+            dirty: false,
         }
+    }
+
+    /// Returns `true` if any field value in this form has been modified by the user.
+    #[must_use]
+    pub const fn is_dirty(&self) -> bool {
+        self.dirty
     }
 
     /// Returns `true` when this form includes a `description` rich-text field.
@@ -1259,7 +1271,12 @@ impl FormState {
             return FormKeyOutcome::Consumed;
         };
 
-        handle_field_key(field, key)
+        let before = field_value_snapshot(&field.control);
+        let outcome = handle_field_key(field, key);
+        if field_value_snapshot(&field.control) != before {
+            self.dirty = true;
+        }
+        outcome
     }
 
     /// Routes a bracketed paste event into the currently focused form field.
@@ -1267,67 +1284,12 @@ impl FormState {
         let Some(field) = self.focused_field_mut() else {
             return FormKeyOutcome::Consumed;
         };
-        let field_key = field.meta.key.clone();
-
-        match &mut field.control {
-            FieldControl::Text { value } => {
-                if value.paste(text) {
-                    field.clear_errors();
-                }
-                FormKeyOutcome::Consumed
-            }
-            FieldControl::Number { raw } => {
-                if raw.paste(text) {
-                    field.clear_errors();
-                }
-                FormKeyOutcome::Consumed
-            }
-            FieldControl::Date { raw, .. } => {
-                if raw.paste(text) {
-                    field.clear_errors();
-                }
-                FormKeyOutcome::Consumed
-            }
-            FieldControl::Textarea(ta) => {
-                if ta.paste(text) {
-                    field.clear_errors();
-                }
-                FormKeyOutcome::Consumed
-            }
-            FieldControl::SingleSelect(sel) => {
-                if sel.filtering && sel.filter.paste(text) {
-                    sel.cursor = 0;
-                }
-                FormKeyOutcome::Consumed
-            }
-            FieldControl::MultiSelect(multi) => {
-                if multi.filtering {
-                    if multi.filter.paste(text) {
-                        multi.cursor = 0;
-                    }
-                } else if multi.free_entry && multi.options.is_empty() && multi.filter.paste(text) {
-                    multi.filtering = true;
-                    multi.cursor = 0;
-                }
-                FormKeyOutcome::Consumed
-            }
-            FieldControl::UserPicker(picker) => {
-                if picker.query.paste(text) {
-                    picker.search_seq = picker.search_seq.saturating_add(1);
-                    picker.loading = true;
-                    let seq = picker.search_seq;
-                    let query = picker.query.text().to_string();
-                    field.clear_errors();
-                    FormKeyOutcome::SearchUsers {
-                        field_key,
-                        query,
-                        seq,
-                    }
-                } else {
-                    FormKeyOutcome::Consumed
-                }
-            }
+        let before = field_value_snapshot(&field.control);
+        let outcome = handle_field_paste(field, text);
+        if field_value_snapshot(&field.control) != before {
+            self.dirty = true;
         }
+        outcome
     }
 
     fn cycle_focus(&mut self, delta: isize) {
@@ -1339,6 +1301,91 @@ impl FormState {
         }
         let len = self.fields.len() as isize;
         self.focused = (self.focused as isize + delta).rem_euclid(len) as usize;
+    }
+}
+
+fn field_value_snapshot(control: &FieldControl) -> String {
+    match control {
+        FieldControl::Text { value } => format!("t:{}", value.as_str()),
+        FieldControl::Textarea(ta) => format!("ta:{}", ta.text()),
+        FieldControl::Number { raw } => format!("n:{}", raw.as_str()),
+        FieldControl::Date { raw, .. } => format!("d:{}", raw.as_str()),
+        FieldControl::SingleSelect(sel) => format!("s:{:?}", sel.selected),
+        FieldControl::MultiSelect(multi) => {
+            let names: Vec<&str> = multi
+                .selected
+                .iter()
+                .filter_map(|&i| multi.options.get(i).map(|o| o.name.as_str()))
+                .collect();
+            format!("m:{}", names.join("\x1f"))
+        }
+        FieldControl::UserPicker(up) => {
+            let sel = up.selected.as_ref().map(|u| u.id.as_str()).unwrap_or("");
+            format!("u:{sel}:{}", up.query.as_str())
+        }
+    }
+}
+
+fn handle_field_paste(field: &mut FormField, text: &str) -> FormKeyOutcome {
+    let field_key = field.meta.key.clone();
+    match &mut field.control {
+        FieldControl::Text { value } => {
+            if value.paste(text) {
+                field.clear_errors();
+            }
+            FormKeyOutcome::Consumed
+        }
+        FieldControl::Number { raw } => {
+            if raw.paste(text) {
+                field.clear_errors();
+            }
+            FormKeyOutcome::Consumed
+        }
+        FieldControl::Date { raw, .. } => {
+            if raw.paste(text) {
+                field.clear_errors();
+            }
+            FormKeyOutcome::Consumed
+        }
+        FieldControl::Textarea(ta) => {
+            if ta.paste(text) {
+                field.clear_errors();
+            }
+            FormKeyOutcome::Consumed
+        }
+        FieldControl::SingleSelect(sel) => {
+            if sel.filtering && sel.filter.paste(text) {
+                sel.cursor = 0;
+            }
+            FormKeyOutcome::Consumed
+        }
+        FieldControl::MultiSelect(multi) => {
+            if multi.filtering {
+                if multi.filter.paste(text) {
+                    multi.cursor = 0;
+                }
+            } else if multi.free_entry && multi.options.is_empty() && multi.filter.paste(text) {
+                multi.filtering = true;
+                multi.cursor = 0;
+            }
+            FormKeyOutcome::Consumed
+        }
+        FieldControl::UserPicker(picker) => {
+            if picker.query.paste(text) {
+                picker.search_seq = picker.search_seq.saturating_add(1);
+                picker.loading = true;
+                let seq = picker.search_seq;
+                let query = picker.query.text().to_string();
+                field.clear_errors();
+                FormKeyOutcome::SearchUsers {
+                    field_key,
+                    query,
+                    seq,
+                }
+            } else {
+                FormKeyOutcome::Consumed
+            }
+        }
     }
 }
 

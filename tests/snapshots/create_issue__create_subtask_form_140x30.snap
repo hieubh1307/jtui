@@ -2,7 +2,7 @@
 source: tests/create_issue.rs
 expression: sub_snap
 ---
-  JIRA   ▸ PROJ ▸ Current sprint ▸ PROJ-1042                                                      :cmd  Ctrl+P palette  │  @minh  │  ? help
+  JIRA   ⇄ work · example-site.atlassian.net  ▸ PROJ ▸ Current sprint ▸ PROJ-1042   P profile  │  :cmd  Ctrl+P palette  │  @minh  │  ? help
   ● 1 Overview    2 ╭ New Sub-task (Sub-task) · Parent PROJ-1042 ─────────────────────────────────────── Required: 0/1 ╮h tabs  ·  Esc back
 ────────────────────│ Project: PROJ   Type: Sub-task   Parent: PROJ-1042                                               │────────────────────
 ╭───────────────────│ Tab next field  ·  Ctrl+E open Description Composer ($EDITOR / @mentions / preview)              │───────────────────╮

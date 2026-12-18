@@ -28,6 +28,10 @@ pub enum KeyContext {
     LinkPicker,
     /// Multi-select workflow status filter picker on the issue list (`s` / `:status`).
     StatusPicker,
+    /// Switching or managing Jira profiles (`P` / `:profile`).
+    ProfilePicker,
+    /// Filling the in-app "Add profile" form modal.
+    AddProfileForm,
     /// Picking a workflow transition inside the transition modal overlay.
     TransitionPicker,
     /// Editing required/optional fields inside the transition form overlay.
@@ -210,6 +214,8 @@ pub enum Action {
     PanelReset,
     /// Hide or show the right panel on List (preview) or Detail Overview (sidebar) (`z`).
     PanelToggle,
+    /// Open the profile switcher modal (`P` / `:profile`).
+    ProfileSwitch,
 }
 
 /// Returns `true` when `modifiers` includes a command/shortcut modifier (`Ctrl`, `Alt`, `Super`,
@@ -711,6 +717,11 @@ impl Default for Keymap {
             },
             KeyBinding {
                 context: Some(KeyContext::List),
+                chord: KeyChord::plain(KeyCode::Char('P')),
+                action: Action::ProfileSwitch,
+            },
+            KeyBinding {
+                context: Some(KeyContext::List),
                 chord: KeyChord::plain(KeyCode::Char(':')),
                 action: Action::OpenPalette,
             },
@@ -932,6 +943,11 @@ impl Default for Keymap {
             },
             KeyBinding {
                 context: Some(KeyContext::Detail),
+                chord: KeyChord::plain(KeyCode::Char('P')),
+                action: Action::ProfileSwitch,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Detail),
                 chord: KeyChord::plain(KeyCode::Char(':')),
                 action: Action::OpenPalette,
             },
@@ -1020,6 +1036,11 @@ impl Default for Keymap {
                 context: Some(KeyContext::ImageViewer),
                 chord: KeyChord::plain(KeyCode::Char('s')),
                 action: Action::SaveAttachment,
+            },
+            KeyBinding {
+                context: Some(KeyContext::ImageViewer),
+                chord: KeyChord::plain(KeyCode::Char('P')),
+                action: Action::ProfileSwitch,
             },
             KeyBinding {
                 context: Some(KeyContext::ImageViewer),
@@ -1191,6 +1212,11 @@ impl Default for Keymap {
                 context: Some(KeyContext::Board),
                 chord: KeyChord::plain(KeyCode::Char('r')),
                 action: Action::Refresh,
+            },
+            KeyBinding {
+                context: Some(KeyContext::Board),
+                chord: KeyChord::plain(KeyCode::Char('P')),
+                action: Action::ProfileSwitch,
             },
             KeyBinding {
                 context: Some(KeyContext::Board),
@@ -1437,6 +1463,8 @@ impl Keymap {
                         | KeyContext::BoardPicker
                         | KeyContext::LinkPicker
                         | KeyContext::StatusPicker
+                        | KeyContext::ProfilePicker
+                        | KeyContext::AddProfileForm
                         | KeyContext::Confirm
                         | KeyContext::Palette
                 ),
@@ -1576,6 +1604,10 @@ impl Keymap {
                         description: "Open Kanban board view (or pick/switch board)".to_string(),
                     },
                     HelpRow {
+                        keys: "profile [name]".to_string(),
+                        description: "Switch Jira profile (or open profile switcher)".to_string(),
+                    },
+                    HelpRow {
                         keys: "refresh / quit".to_string(),
                         description: "Reload active screen or quit jtui".to_string(),
                     },
@@ -1679,6 +1711,16 @@ impl Keymap {
             is_active,
             rows,
         }
+    }
+
+    /// Resolves a terminal [`KeyEvent`] against global (`context == None`) bindings only.
+    #[must_use]
+    pub fn resolve_global(&self, event: KeyEvent) -> Option<Action> {
+        let chord = KeyChord::from_event(event);
+        self.bindings
+            .iter()
+            .find(|b| b.context.is_none() && b.chord == chord)
+            .map(|b| b.action)
     }
 
     /// Resolves a terminal [`KeyEvent`] in `context` to a logical [`Action`].
@@ -1846,6 +1888,12 @@ impl Keymap {
                         keys: panels,
                         label: "panels",
                     },
+                    KeyHint {
+                        keys: self
+                            .key_for_with_cmd(context, Action::ProfileSwitch, show_cmd_p)
+                            .unwrap_or_else(|| "P".to_string()),
+                        label: "profile",
+                    },
                 ]);
                 hints
             }
@@ -2006,6 +2054,12 @@ impl Keymap {
                         keys: panels,
                         label: "panels",
                     },
+                    KeyHint {
+                        keys: self
+                            .key_for_with_cmd(context, Action::ProfileSwitch, show_cmd_p)
+                            .unwrap_or_else(|| "P".to_string()),
+                        label: "profile",
+                    },
                 ]
             }
             KeyContext::ImageViewer => {
@@ -2060,6 +2114,12 @@ impl Keymap {
                     KeyHint {
                         keys: back,
                         label: "back",
+                    },
+                    KeyHint {
+                        keys: self
+                            .key_for_with_cmd(context, Action::ProfileSwitch, show_cmd_p)
+                            .unwrap_or_else(|| "P".to_string()),
+                        label: "profile",
                     },
                 ]
             }
@@ -2140,6 +2200,12 @@ impl Keymap {
                     KeyHint {
                         keys: refresh,
                         label: "refresh",
+                    },
+                    KeyHint {
+                        keys: self
+                            .key_for_with_cmd(context, Action::ProfileSwitch, show_cmd_p)
+                            .unwrap_or_else(|| "P".to_string()),
+                        label: "profile",
                     },
                 ]
             }
@@ -2233,6 +2299,54 @@ impl Keymap {
                 KeyHint {
                     keys: "Esc".to_string(),
                     label: "cancel",
+                },
+            ],
+            KeyContext::ProfilePicker => vec![
+                KeyHint {
+                    keys: "j/k".to_string(),
+                    label: "move",
+                },
+                KeyHint {
+                    keys: "Enter".to_string(),
+                    label: "switch",
+                },
+                KeyHint {
+                    keys: "d".to_string(),
+                    label: "default",
+                },
+                KeyHint {
+                    keys: "a".to_string(),
+                    label: "add profile",
+                },
+                KeyHint {
+                    keys: "/".to_string(),
+                    label: "filter",
+                },
+                KeyHint {
+                    keys: "Esc".to_string(),
+                    label: "close",
+                },
+            ],
+            KeyContext::AddProfileForm => vec![
+                KeyHint {
+                    keys: "Tab".to_string(),
+                    label: "next",
+                },
+                KeyHint {
+                    keys: "Space".to_string(),
+                    label: "toggle",
+                },
+                KeyHint {
+                    keys: "Ctrl+T".to_string(),
+                    label: "test",
+                },
+                KeyHint {
+                    keys: "Ctrl+S".to_string(),
+                    label: "save",
+                },
+                KeyHint {
+                    keys: "Esc".to_string(),
+                    label: "back",
                 },
             ],
             KeyContext::TransitionPicker => vec![
@@ -2530,7 +2644,7 @@ fn parse_scoped_key(raw: &str) -> Result<(Option<Option<KeyContext>>, &str), Str
 fn default_scopes_for_action(action: Action) -> Vec<Option<KeyContext>> {
     match action {
         Action::Quit => vec![Some(KeyContext::List)],
-        Action::Back | Action::OpenPalette | Action::ToggleHelp => vec![
+        Action::Back | Action::OpenPalette | Action::ToggleHelp | Action::ProfileSwitch => vec![
             Some(KeyContext::List),
             Some(KeyContext::Detail),
             Some(KeyContext::Board),
@@ -2670,6 +2784,7 @@ fn action_description(action: Action, context: Option<KeyContext>) -> &'static s
         (Action::PanelToggle, Some(KeyContext::List)) => "Hide/show preview panel",
         (Action::PanelToggle, Some(KeyContext::Detail)) => "Hide/show right sidebar (Overview)",
         (Action::PanelToggle, _) => "Hide/show right panel",
+        (Action::ProfileSwitch, _) => "Switch Jira profile",
     }
 }
 
@@ -2740,6 +2855,9 @@ fn parse_action_name(raw: &str) -> Option<Action> {
         | "reset-panels" => Some(Action::PanelReset),
         "panel_toggle" | "panel-toggle" | "panels_toggle" | "panels-toggle" | "toggle_panel"
         | "toggle-panel" | "toggle_panels" | "toggle-panels" => Some(Action::PanelToggle),
+        "profile_switch" | "profile-switch" | "switch_profile" | "switch-profile" | "profile" => {
+            Some(Action::ProfileSwitch)
+        }
         _ => None,
     }
 }

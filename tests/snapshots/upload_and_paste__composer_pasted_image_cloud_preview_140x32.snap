@@ -2,7 +2,7 @@
 source: tests/upload_and_paste.rs
 expression: cloud_preview
 ---
-  JIRA   ▸ PROJ ▸ Current sprint ▸ PROJ-1042 ▸ Comments  [⠋ loading…]                             :cmd  Ctrl+P palette  │  @minh  │  ? help
+  JIRA   ⇄ work  ▸ PROJ ▸ Current sprint ▸ PROJ-1042 ▸ Comments  [⠋ loading…]       P profile  │  :cmd  Ctrl+P palette  │  @minh  │  ? help
   1 Overview    ● 2 Comments (0)    3 Attachments (2)    4 Links & Subtasks (0)                          Tab / [ ] switch tabs  ·  Esc back
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭ Comments Timeline · PROJ-1042 (0) ──────────────────────────────────────────────────────────────────── j/k scroll · c comment · i images ╮

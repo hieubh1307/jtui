@@ -2,7 +2,7 @@
 source: tests/create_issue.rs
 expression: composer_snap
 ---
-  JIRA   ▸ PROJ ▸ Issues ▸ Current sprint                                                         :cmd  Ctrl+P palette  │  @minh  │  ? help
+  JIRA   ⇄ work · example-site.atlassian.net  ▸ PROJ ▸ Issues ▸ Current sprint      P profile  │  :cmd  Ctrl+P palette  │  @minh  │  ? help
   ● 1 Current sprint (1)
   JQL: project = PROJ AND sprint in openSprints() ORDER BY updated DESC                                                    Press J edit JQL
 ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮

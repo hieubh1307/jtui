@@ -233,6 +233,16 @@ impl MediaState {
         protocol_display_label(self.configured_protocol, self.resolved_protocol)
     }
 
+    /// Clears all decoded images and encoded graphics caches when switching Jira profiles,
+    /// while preserving the detected terminal graphics protocol picker.
+    pub fn clear_for_profile_switch(&mut self) {
+        self.images.clear();
+        self.inline_protocols.clear();
+        self.thumb_protocols.clear();
+        self.viewer_protocols.clear();
+        self.in_flight_encodes.clear();
+    }
+
     /// Returns the load state for an attachment ID, if tracked.
     #[must_use]
     pub fn image_state(&self, attachment_id: &str) -> Option<&ImageLoadState> {

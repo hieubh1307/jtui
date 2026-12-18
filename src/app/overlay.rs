@@ -7,6 +7,7 @@ use crate::app::composer::ComposerOverlay;
 use crate::app::input::TextInput;
 use crate::app::keymap::KeyContext;
 use crate::app::palette::PaletteOverlay;
+use crate::app::profile::ProfileOverlay;
 use crate::app::status_filter::StatusPickerOverlay;
 use crate::app::upload::UploadAttachmentOverlay;
 use crate::config::IssueTemplate;
@@ -23,6 +24,16 @@ pub enum ConfirmAction {
         issue_key: String,
         /// Jira comment ID to delete.
         comment_id: String,
+    },
+    /// Discard an active unsaved draft and proceed with switching profile (or opening the picker).
+    DiscardAndSwitchProfile {
+        /// Target profile name to switch to, or `None` to open the profile picker.
+        target_profile: Option<String>,
+    },
+    /// Switch to a newly created profile right after saving it to `config.toml`.
+    SwitchToNewProfile {
+        /// Newly added profile name.
+        profile_name: String,
     },
 }
 
@@ -84,6 +95,8 @@ pub enum Overlay {
     LinkPicker(Box<LinkPickerOverlay>),
     /// Multi-select workflow status filter picker modal on the issue list (`s` / `:status`).
     StatusPicker(Box<StatusPickerOverlay>),
+    /// Profile switcher picker and in-app "Add profile" form (`P` / `:profile`).
+    Profile(Box<ProfileOverlay>),
 }
 
 /// Fuzzy-filterable transition list state.

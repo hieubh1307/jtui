@@ -1,0 +1,30 @@
+---
+source: tests/profile_switch.rs
+expression: wide
+---
+  JIRA   ⇄ work · example-site.atlassian.net  ▸ PROJ ▸ Issues ▸ My issues           P profile  │  :cmd  Ctrl+P palette  │  @minh  │  ? help
+  ● 1 My issues    2 In pr╭ Switch Profile ────────────────────────────────────────────── 3 profiles · Esc close ╮
+  JQL: assignee = currentU│ / Type to filter profiles…                                                           │-2 switch filter · J edit
+╭─────────────────────────│ ──────────────────────────────────────────────────────────────────────────────────── │─────────────────────────╮
+│ / Quick fuzzy filter: pr│     dc_ops   DC      jira.example.internal                         OPS               │in My issues · Esc clear │
+╰─────────────────────────│     staging  Cloud   staging-eu.atlassian.net                      STG               │─────────────────────────╯
+╭ Issues · My issues (1) ─│ ▸ ● work     Cloud   example-site.atlassian.net                    PROJ     default  │ Enter open · : commands ╮
+│   KEY         TYPE     S│   ＋ Add profile…                                                                    │E   MEDIA        UPDATED │
+│                         │                                                                                      │                         │
+│ ▶ PROJ-1042   ◆ Task   I│                                                                                      │                   12m   │
+│                         │                                                                                      │                         │
+│                         │                                                                                      │                         │
+│                         │                                                                                      │                         │
+│                         │                                                                                      │                         │
+│                         │                                                                                      │                         │
+│                         │                                                                                      │                         │
+│                         │                                                                                      │                         │
+│                         │                                                                                      │                         │
+│                         │                                                                                      │                         │
+│                         │                                                                                      │                         │
+│                         │ ──────────────────────────────────────────────────────────────────────────────────── │                         │
+│                         │ j/k move  Enter switch  d default  a add  / filter  Esc close                        │                         │
+│                         ╰──────────────────────────────────────────────────────────────────────────────────────╯                         │
+│  Row 1 of 1  │  Press Enter for detail                                                                                                   │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ j/k move  Enter switch  d default  a add profile  / filter  Esc close                                              [MODAL: SWITCH PROFILE]

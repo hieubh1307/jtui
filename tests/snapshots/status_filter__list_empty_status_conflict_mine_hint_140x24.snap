@@ -2,7 +2,7 @@
 source: tests/status_filter.rs
 expression: rendered_conflict
 ---
-  JIRA   ▸ PROJ ▸ Issues ▸ My issues                                                              :cmd  Ctrl+P palette  │  @minh  │  ? help
+  JIRA   ⇄ work · example-site.atlassian.net  ▸ PROJ ▸ Issues ▸ My issues           P profile  │  :cmd  Ctrl+P palette  │  @minh  │  ? help
   ● 1 My issues (6)    2 In progress    3 Recently updated
   JQL: project = PROJ AND assignee = currentUser() AND resolution = Unresolved ORDER BY updated DESC       Press 1-3 switch filter · J edit
   Status: [Done]                                                                                                     s edit · :status clear

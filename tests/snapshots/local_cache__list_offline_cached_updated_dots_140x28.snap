@@ -3,7 +3,7 @@ source: tests/local_cache.rs
 expression: offline_list_rendered
 ---
  ⚠ OFFLINE · Showing cached data (last sync 15m ago) · error sending request (connection refused)                                   r retry
-  JIRA   ▸ PROJ ▸ Issues ▸ My issues                                                              :cmd  Ctrl+P palette  │  @minh  │  ? help
+  JIRA   ⇄ work · example-site.atlassian.net  ▸ PROJ ▸ Issues ▸ My issues           P profile  │  :cmd  Ctrl+P palette  │  @minh  │  ? help
   ● 1 My issues (3)    2 Current sprint (1)
   JQL: assignee = currentUser() ORDER BY updated DESC                                                      Press 1-2 switch filter · J edit
 ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮

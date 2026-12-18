@@ -2,7 +2,7 @@
 source: tests/kanban_board.rs
 expression: full_snap
 ---
-  JIRA-BOARD   ● Board   List (v)   PROJ · Sprint 24 (5d left)                                                 b board  │  @minh  │  ? help
+  JIRA-BOARD   ⇄ work · example-site.atlassia…  ● Board   List (v)   PROJ · Sprint 24 (5d left)  P profile  │  b board  │  @minh  │  ? help
  / quick filter…  │  Who: ● All  @alice  @bob  @lan  @minh
 ┌─────────────────────────────────┐┌─────────────────────────────────┐┌─────────────────────────────────┐┌─────────────────────────────────┐
 │ ● NEW / TO DO                 2 ││ ● IN PROGRESS               3/5 ││ ● READY FOR STAGING           2 ││ ● DONE                        2 │

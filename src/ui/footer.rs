@@ -6,7 +6,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{App, CreateIssueStep, Overlay, Screen, ToastLevel};
+use crate::app::{App, CreateIssueStep, Overlay, ProfileOverlay, Screen, ToastLevel};
 use crate::ui::theme::Theme;
 
 /// Renders the bottom single-line footer with keymap hints (or toast) and page badge.
@@ -103,6 +103,10 @@ fn page_badge(app: &App) -> String {
             Overlay::BoardPicker(_) => "[MODAL: SELECT BOARD]".to_string(),
             Overlay::LinkPicker(lp) => format!("[MODAL: LINKS · {}]", lp.issue_key),
             Overlay::StatusPicker(_) => "[MODAL: STATUS FILTER]".to_string(),
+            Overlay::Profile(po) => match po.as_ref() {
+                ProfileOverlay::Picker(_) => "[MODAL: SWITCH PROFILE]".to_string(),
+                ProfileOverlay::AddForm(_) => "[MODAL: ADD PROFILE]".to_string(),
+            },
             Overlay::Palette(_) => "[COMMAND PALETTE]".to_string(),
             Overlay::Help(_) => "[HELP]".to_string(),
         };

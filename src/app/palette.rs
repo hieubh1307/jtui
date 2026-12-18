@@ -104,6 +104,8 @@ pub enum PaletteCommand {
     Panels(PanelsCmd),
     /// Open Kanban board view (`board`, `board pick`, or `board <id|query>`).
     Board(Option<String>),
+    /// Switch Jira profile (`profile` opens picker; `profile <name>` switches directly).
+    SwitchProfile(Option<String>),
     /// Refresh the active screen (`refresh`).
     Refresh,
     /// Open the `?` keyboard help overlay (`help`).
@@ -173,8 +175,10 @@ pub struct PaletteOverlay {
     pub query: TextInput,
     /// Active issue key at the moment the palette was opened, if any.
     pub context_key: Option<String>,
-    /// Candidate actions + recent issues available for fuzzy search.
+    /// Candidate actions + recent issues (plus trailing profile-completion entries).
     pub entries: Vec<PaletteEntry>,
+    /// Index into `entries` where dynamic `:profile <name>` completion entries begin.
+    pub profile_entries_start: usize,
     /// Indices into `entries` matching `query` ordered by relevance.
     pub filtered_indices: Vec<usize>,
     /// Highlighted row index within `filtered_indices`.
@@ -567,6 +571,19 @@ impl PaletteOverlay {
             },
             PaletteEntry {
                 kind: PaletteEntryKind::Action,
+                label: ":profile".to_string(),
+                description: format!("Switch profile… (active: {})", app.profile_name),
+                shortcut: app
+                    .keymap
+                    .key_for(key_ctx, Action::ProfileSwitch)
+                    .unwrap_or_else(|| "P".to_string()),
+                status_category: None,
+                search_aliases: "switch profile account site instance profile_switch".to_string(),
+                autocomplete: "profile ".to_string(),
+                direct_command: Some(PaletteCommand::SwitchProfile(None)),
+            },
+            PaletteEntry {
+                kind: PaletteEntryKind::Action,
                 label: ":help".to_string(),
                 description: "Show keyboard shortcuts generated from active keymap".to_string(),
                 shortcut: app
@@ -629,10 +646,43 @@ impl PaletteOverlay {
             });
         }
 
+        let profile_entries_start = entries.len();
+        for (name, profile) in &app.config.profiles {
+            let host = crate::config::extract_host(&profile.base_url)
+                .unwrap_or_else(|| profile.base_url.trim().to_string());
+            let is_active = name == &app.profile_name;
+            let active_suffix = if is_active { " · active" } else { "" };
+            let proj = profile
+                .default_project
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_default();
+            entries.push(PaletteEntry {
+                kind: PaletteEntryKind::Action,
+                label: format!(":profile {name}"),
+                description: format!("Switch profile to {name} ({host}){active_suffix}"),
+                shortcut: if is_active {
+                    "● active".to_string()
+                } else {
+                    match profile.deployment {
+                        crate::config::DeploymentMode::Cloud => "Cloud".to_string(),
+                        crate::config::DeploymentMode::DataCenter => "DC".to_string(),
+                        crate::config::DeploymentMode::Auto => "Auto".to_string(),
+                    }
+                },
+                status_category: None,
+                search_aliases: format!("profile switch {name} {host} {proj}"),
+                autocomplete: format!("profile {name}"),
+                direct_command: Some(PaletteCommand::SwitchProfile(Some(name.clone()))),
+            });
+        }
+
         let mut overlay = Self {
             query: TextInput::empty(),
             context_key,
             entries,
+            profile_entries_start,
             filtered_indices: Vec::new(),
             selected: 0,
             error: None,
@@ -643,9 +693,39 @@ impl PaletteOverlay {
 
     /// Recomputes `filtered_indices` against `query` using `nucleo-matcher`.
     pub fn recompute_fuzzy(&mut self) {
-        let needle = strip_leading_colon(self.query.as_str());
+        let raw_trimmed = self.query.as_str().trim_start().trim_start_matches(':');
+        let needle = raw_trimmed.trim();
+        let base_end = self.profile_entries_start.min(self.entries.len());
+
+        // When typing `:profile <partial>` (or `:profile `), fuzzy-complete configured profile names.
+        if let Some(profile_arg) = extract_profile_completion_arg(raw_trimmed)
+            && base_end < self.entries.len()
+        {
+            if profile_arg.is_empty() {
+                self.filtered_indices = (base_end..self.entries.len()).collect();
+            } else {
+                let mut matcher = Matcher::new(MatcherConfig::DEFAULT);
+                let pattern =
+                    Pattern::parse(profile_arg, CaseMatching::Smart, Normalization::Smart);
+                let mut buf = Vec::new();
+                let mut scored: Vec<(u32, usize)> = (base_end..self.entries.len())
+                    .filter_map(|idx| {
+                        let entry = &self.entries[idx];
+                        let haystack = format!("{} {}", entry.label, entry.search_aliases);
+                        let score =
+                            pattern.score(Utf32Str::new(&haystack, &mut buf), &mut matcher)?;
+                        Some((score, idx))
+                    })
+                    .collect();
+                scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+                self.filtered_indices = scored.into_iter().map(|(_, idx)| idx).collect();
+            }
+            self.selected = 0;
+            return;
+        }
+
         if needle.is_empty() {
-            self.filtered_indices = (0..self.entries.len()).collect();
+            self.filtered_indices = (0..base_end).collect();
             self.selected = 0;
             return;
         }
@@ -656,7 +736,7 @@ impl PaletteOverlay {
         let mut actions_scored: Vec<(u32, usize)> = Vec::new();
         let mut recent_scored: Vec<(u32, usize)> = Vec::new();
 
-        for (idx, entry) in self.entries.iter().enumerate() {
+        for (idx, entry) in self.entries[..base_end].iter().enumerate() {
             let haystack = format!(
                 "{} {} {} {}",
                 entry.label, entry.description, entry.shortcut, entry.search_aliases
@@ -728,6 +808,15 @@ impl PaletteOverlay {
 
         // Explicit command with arguments (e.g. `open PROJ-1042`, `move staging`, `jql ...`)
         // or a bare issue key (e.g. `PROJ-1042`) always parses directly.
+        // Exception: when fuzzy-completing `:profile <partial>`, prefer the highlighted completion row.
+        let raw_trimmed = self.query.as_str().trim_start().trim_start_matches(':');
+        if extract_profile_completion_arg(raw_trimmed).is_some()
+            && let Some(entry) = self.selected_entry()
+            && let Some(cmd) = &entry.direct_command
+        {
+            return Ok(Some(PaletteSubmit::Execute(cmd.clone())));
+        }
+
         let has_args = trimmed.contains(char::is_whitespace);
         if has_args || is_likely_issue_key(trimmed) {
             return parse_palette_command(trimmed).map(|opt| opt.map(PaletteSubmit::Execute));
@@ -755,6 +844,19 @@ impl PaletteOverlay {
 #[must_use]
 pub fn strip_leading_colon(raw: &str) -> &str {
     raw.trim().trim_start_matches(':').trim()
+}
+
+/// If `raw_without_colon` starts with `profile ` or `profiles ` (case-insensitive),
+/// returns the trimmed profile-name query after the space for fuzzy completion.
+#[must_use]
+pub fn extract_profile_completion_arg(raw_without_colon: &str) -> Option<&str> {
+    let trimmed_start = raw_without_colon.trim_start();
+    let (head, rest) = trimmed_start.split_once(char::is_whitespace)?;
+    if head.eq_ignore_ascii_case("profile") || head.eq_ignore_ascii_case("profiles") {
+        Some(rest.trim())
+    } else {
+        None
+    }
 }
 
 /// Returns `true` when `token` matches a Jira issue key format (e.g. `PROJ-1042`, `P2-7`).
@@ -843,6 +945,7 @@ pub fn parse_palette_command(raw: &str) -> Result<Option<PaletteCommand>, String
         "panels" | "panel" | "split" => parse_panels_command(rest).map(Some),
         "board" | "kanban" => Ok(Some(PaletteCommand::Board(non_empty_rest))),
         "boards" => Ok(Some(PaletteCommand::Board(Some("pick".to_string())))),
+        "profile" | "profiles" => Ok(Some(PaletteCommand::SwitchProfile(non_empty_rest))),
         "refresh" | "reload" | "r" => Ok(Some(PaletteCommand::Refresh)),
         "help" | "?" => Ok(Some(PaletteCommand::Help)),
         "quit" | "q" | "exit" => Ok(Some(PaletteCommand::Quit)),

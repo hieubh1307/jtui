@@ -2,7 +2,7 @@
 source: tests/single_line_input.rs
 expression: rendered_emoji
 ---
-  JIRA   ▸ PROJ ▸ Issues ▸ My issues  :cmd  Ctrl+P palette  │  @minh  │  ? help
+  JIRA   ⇄ work  ▸ PROJ ▸ Issues ▸ My issues     P profile  │  @minh  │  ? help
   ● 1 My issues (2)    2 In progress (1)
   JQL: …本 語 テ ス ト  🚀  launch 👨‍👩‍👧‍👦  sprint 🇻🇳  update" AND …  Enter run · Esc cancel
 ╭──────────────────────────────────────────────────────────────────────────────╮

@@ -8,10 +8,11 @@ use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
 use crate::app::media_state::ImageLoadState;
-use crate::app::{App, ImageViewerState};
+use crate::app::{App, ImageViewerState, KeyContext};
 use crate::domain::{format_bytes, format_relative_time};
 use crate::ui::detail::inline_media::image_viewer_canvas_for_screen;
 use crate::ui::layout::truncate_to_width;
+use crate::ui::profile::{ScreenHeaderSpec, profile_switch_key_label, render_screen_header};
 use crate::ui::theme::Theme;
 
 /// Renders the full-screen attachment Image Viewer screen (`Screen::ImageViewer`).
@@ -56,16 +57,19 @@ fn render_header(
         .image_dimensions(&att.id)
         .map(|(w, h)| format!("{w}x{h} · "))
         .unwrap_or_default();
-    let right_text = format!(
+    let p_switch = profile_switch_key_label(app, KeyContext::ImageViewer);
+    let meta_right = format!(
         "{dims}{} · {} ",
         format_bytes(att.size_bytes),
         viewer.zoom.label()
     );
-    let right_w = UnicodeWidthStr::width(right_text.as_str());
+    let right_candidates = vec![
+        format!("{p_switch} profile  │  {meta_right}"),
+        meta_right,
+        format!("{p_switch} profile "),
+    ];
 
-    let mut left_spans = vec![
-        Span::raw(" "),
-        Span::styled(" JIRA ", theme.brand_badge),
+    let crumb_spans = vec![
         Span::styled("  ▸ ", theme.muted),
         Span::styled(
             app.project_label.as_str(),
@@ -77,18 +81,18 @@ fn render_header(
         Span::styled(format!("{} ({pos}/{total})", att.filename), theme.accent),
     ];
 
-    let left_w: usize = left_spans
-        .iter()
-        .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
-        .sum();
-    let total_w = area.width as usize;
-
-    if left_w + right_w < total_w {
-        left_spans.push(Span::raw(" ".repeat(total_w - left_w - right_w)));
-        left_spans.push(Span::styled(right_text, theme.muted));
-    }
-
-    frame.render_widget(Paragraph::new(Line::from(left_spans)), area);
+    render_screen_header(
+        frame,
+        area,
+        app,
+        ScreenHeaderSpec {
+            brand_badge: " JIRA ",
+            breadcrumb_spans: crumb_spans,
+            right_candidates: &right_candidates,
+            right_accent: false,
+        },
+        theme,
+    );
 }
 
 fn render_canvas(

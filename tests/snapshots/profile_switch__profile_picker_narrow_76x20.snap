@@ -1,0 +1,24 @@
+---
+source: tests/profile_switch.rs
+expression: narrow
+---
+  JIRA   ⇄ work · example-site.atl…  ▸ PROJ ▸ Issues ▸ My issues  P profile
+  ╭ Switch Profile ────────────────────────────── 3 profiles · Esc close ╮
+  │ / Type to filter profiles…                                           │t
+╭─│ ──────────────────────────────────────────────────────────────────── │─╮
+│ │     dc_ops   DC      jira.example.internal         OPS               │ │
+╰─│     staging  Cloud   staging-eu.atlassian.net      STG               │─╯
+╭ │ ▸ ● work     Cloud   example-site.atlassian.net    PROJ     default  │ ╮
+│ │   ＋ Add profile…                                                    │ │
+│ │                                                                      │ │
+│ │                                                                      │ │
+│ │                                                                      │ │
+│ │                                                                      │ │
+│ │                                                                      │ │
+│ │                                                                      │ │
+│ │                                                                      │ │
+│ │ ──────────────────────────────────────────────────────────────────── │ │
+│ │ j/k move  Enter switch  d default  a add  / filter  Esc close        │ │
+│ ╰──────────────────────────────────────────────────────────────────────╯ │
+╰──────────────────────────────────────────────────────────────────────────╯
+ j/k move  Enter switch  d default  a add profile   [MODAL: SWITCH PROFILE]

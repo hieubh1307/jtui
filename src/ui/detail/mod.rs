@@ -14,10 +14,11 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
-use crate::app::{App, DetailState, DetailTab, Overlay};
+use crate::app::{App, DetailState, DetailTab, KeyContext, Overlay};
 use crate::cache::DetailChangeHighlight;
 use crate::domain::{Issue, format_relative_time};
 use crate::ui::layout::truncate_to_width;
+use crate::ui::profile::{ScreenHeaderSpec, profile_switch_key_label, render_screen_header};
 use crate::ui::theme::Theme;
 
 /// Renders the active [`DetailState`] screen (breadcrumb, tabs, header card, and active tab body).
@@ -93,19 +94,21 @@ fn render_breadcrumb(
         .map(|u| format!("@{}", u.short_handle()))
         .unwrap_or_else(|| "@...".to_string());
     let palette_active = matches!(app.overlay, Some(Overlay::Palette(_)));
-    let right_text = if palette_active {
-        "Command Palette Active ".to_string()
+    let p_switch = profile_switch_key_label(app, KeyContext::Detail);
+    let p_key = app.ctrl_or_cmd_p_label();
+    let right_candidates = if palette_active {
+        vec!["Command Palette Active ".to_string()]
     } else {
-        format!(
-            ":cmd  {} palette  │  {user_handle}  │  ? help ",
-            app.ctrl_or_cmd_p_label()
-        )
+        vec![
+            format!("{p_switch} profile  │  :cmd  {p_key} palette  │  {user_handle}  │  ? help "),
+            format!("{p_switch} profile  :cmd  {p_key} palette  │  {user_handle}  │  ? help "),
+            format!(":cmd  {p_key} palette  │  {user_handle}  │  ? help "),
+            format!("{p_switch} profile  │  {user_handle}  │  ? help "),
+            format!("{p_switch} profile "),
+        ]
     };
-    let right_width = UnicodeWidthStr::width(right_text.as_str());
 
-    let mut left_spans = vec![
-        Span::raw(" "),
-        Span::styled(" JIRA ", theme.brand_badge),
+    let mut crumb_spans = vec![
         Span::styled("  ▸ ", theme.muted),
         Span::styled(
             app.project_label.as_str(),
@@ -118,18 +121,18 @@ fn render_breadcrumb(
     let trail = app.detail_breadcrumb_keys();
     let total_trail = trail.len();
     for (idx, key) in trail.into_iter().enumerate() {
-        left_spans.push(Span::styled(" ▸ ", theme.muted));
+        crumb_spans.push(Span::styled(" ▸ ", theme.muted));
         let style = if idx + 1 == total_trail {
             theme.accent
         } else {
             theme.text
         };
-        left_spans.push(Span::styled(key, style));
+        crumb_spans.push(Span::styled(key, style));
     }
 
     if detail.tab == DetailTab::Comments && matches!(app.overlay, Some(Overlay::Composer(_))) {
-        left_spans.push(Span::styled(" ▸ ", theme.muted));
-        left_spans.push(Span::styled("Comments", theme.accent));
+        crumb_spans.push(Span::styled(" ▸ ", theme.muted));
+        crumb_spans.push(Span::styled("Comments", theme.accent));
     }
 
     if detail.loading {
@@ -138,33 +141,24 @@ fn render_breadcrumb(
         } else {
             "loading…"
         };
-        left_spans.push(Span::styled(
+        crumb_spans.push(Span::styled(
             format!("  [{} {label}]", app.spinner_frame()),
             theme.info,
         ));
     }
 
-    let left_width: usize = left_spans
-        .iter()
-        .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
-        .sum();
-    let total_width = area.width as usize;
-
-    if left_width + right_width < total_width {
-        left_spans.push(Span::raw(
-            " ".repeat(total_width - left_width - right_width),
-        ));
-        left_spans.push(Span::styled(
-            right_text,
-            if palette_active {
-                theme.accent
-            } else {
-                theme.muted
-            },
-        ));
-    }
-
-    frame.render_widget(Paragraph::new(Line::from(left_spans)), area);
+    render_screen_header(
+        frame,
+        area,
+        app,
+        ScreenHeaderSpec {
+            brand_badge: " JIRA ",
+            breadcrumb_spans: crumb_spans,
+            right_candidates: &right_candidates,
+            right_accent: palette_active,
+        },
+        theme,
+    );
 }
 
 fn render_tab_strip(frame: &mut Frame<'_>, area: Rect, detail: &DetailState, theme: &Theme) {

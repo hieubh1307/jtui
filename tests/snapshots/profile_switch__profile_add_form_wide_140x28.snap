@@ -1,0 +1,32 @@
+---
+source: tests/profile_switch.rs
+expression: wide
+---
+  JIRA   ⇄ work · example-site.atlassian.net  ▸ PROJ ▸ Issues ▸ My issues           P profile  │  :cmd  Ctrl+P palette  │  @minh  │  ? help
+  ● 1 My issues    2 In pr╭ Add Jira Profile ────────────────────────────────────────────────────────── Esc back ╮
+  JQL: assignee = currentU│ Tokens are never saved to config.toml — only the env var name or command.            │-2 switch filter · J edit
+╭─────────────────────────│ ──────────────────────────────────────────────────────────────────────────────────── │─────────────────────────╮
+│ / Quick fuzzy filter: pr│ ▸ Name *            client_eu█                                                       │in My issues · Esc clear │
+╰─────────────────────────│   Deployment        (●) Cloud   ( ) Data Center                                      │─────────────────────────╯
+╭ Issues · My issues (1) ─│   Base URL *        https://client-eu.atlassian.net                                  │ Enter open · : commands ╮
+│   KEY         TYPE     S│   Auth              (●) Basic   ( ) Bearer PAT                                       │E   MEDIA        UPDATED │
+│                         │   Email *           alice@example.com                                                │                         │
+│ ▶ PROJ-1042   ◆ Task   I│   Token source      (●) Env var   ( ) Command                                        │                   12m   │
+│                         │   Token env var *   JIRA_API_TOKEN                                                   │                         │
+│                         │   Default project   EU                                                               │                         │
+│                         │   Board ID          optional, e.g. 42                                                │                         │
+│                         │                                                                                      │                         │
+│                         │    Test connection (Ctrl+T)     Save profile (Ctrl+S)                                │                         │
+│                         │                                                                                      │                         │
+│                         │                                                                                      │                         │
+│                         │                                                                                      │                         │
+│                         │                                                                                      │                         │
+│                         │                                                                                      │                         │
+│                         │                                                                                      │                         │
+│                         │ ✓ Connected as Alice Nguyen (@alice) · Jira Cloud                                    │                         │
+│                         │                                                                                      │                         │
+│                         │ ──────────────────────────────────────────────────────────────────────────────────── │                         │
+│                         │ Tab next  Space toggle  Ctrl+T test  Ctrl+S save  Esc back                           │                         │
+│  Row 1 of 1  │  Press En╰──────────────────────────────────────────────────────────────────────────────────────╯                         │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ Tab next  Space toggle  Ctrl+T test  Ctrl+S save  Esc back                                                            [MODAL: ADD PROFILE]

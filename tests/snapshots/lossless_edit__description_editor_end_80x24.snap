@@ -2,7 +2,7 @@
 source: tests/lossless_edit.rs
 expression: snap_80x24
 ---
-  JIRA   ▸ PROJ ▸ Current sprint ▸ PROJ-1042
+  JIRA   ⇄ work · example-site…  ▸ PROJ ▸ Current sprint ▸ PROJ-1042  P profile
   ● 1 Overview    2 Comments (3)    3 Attachments (0)    4 Links & Subtasks (0)
 ╭ Edit Description · PROJ-1042 ──────────────────── Ctrl+E open $EDITOR (nvim) ╮
 │  ● Write (Markdown)   Preview (ADF)   Ctrl+P Preview        Target: Jira ADF │

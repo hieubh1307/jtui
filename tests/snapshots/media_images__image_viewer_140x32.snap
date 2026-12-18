@@ -2,7 +2,7 @@
 source: tests/media_images.rs
 expression: viewer_rendered
 ---
-  JIRA   ▸ PROJ ▸ PROJ-1042 ▸ Attachments ▸ screenshot.png (1/2)                                                     160x160 · 248 KB · Fit
+  JIRA   ⇄ work · example-site.atlassian.net  ▸ PROJ ▸ PROJ-1042 ▸ Attachments ▸ screenshot.png (1/2)  P profile  │  160x160 · 248 KB · Fit
 
   ┌──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
   │                                                                                                                                      │
@@ -33,4 +33,4 @@ expression: viewer_rendered
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
   ◀ h Prev                         [image 1/2: screenshot.png 160x160]  Uploaded by Alice Nguyen · 2h ago                         Next l ▶
   Gallery: ● 1 screenshot.png (160x160)   ○ 2 mobile-overflow.png   · 3 api-trace.har (file)            Protocol: Halfblocks · o open full
- h/l prev/next  +/- zoom  z fit  o open app  s save  Esc back                                                             [PAGE: IMAGE 1/2]
+ h/l prev/next  +/- zoom  z fit  o open app  s save  Esc back  P profile                                                  [PAGE: IMAGE 1/2]

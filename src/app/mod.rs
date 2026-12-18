@@ -10,6 +10,7 @@ pub mod media_state;
 pub mod overlay;
 pub mod palette;
 pub mod panels;
+pub mod profile;
 pub mod runtime;
 pub mod status_filter;
 pub mod terminal;
@@ -60,6 +61,11 @@ pub use crate::app::panels::{
     PanelLayoutResolution, PanelState, PanelTarget, PanelVisibility, SingleColumnReason,
     clamp_pct_for_width, compute_split_widths, effective_pct_bounds, format_ratio_toast,
     remap_scroll_for_resize, rounded_left_cols,
+};
+pub use crate::app::profile::{
+    AddProfileField, AddProfileFormState, AddProfileKeyOutcome, ProfileListItem, ProfileOverlay,
+    ProfilePickerKeyOutcome, ProfilePickerState, ProfileTestStatus, TokenSourceKind,
+    format_token_resolution_error, match_profile_items, resolve_profile_name_match,
 };
 pub use crate::app::status_filter::{
     StatusPickerOverlay, StatusPickerState, StatusPickerStep,
@@ -446,8 +452,16 @@ pub struct App {
     pub startup_warnings: Vec<String>,
     /// Loaded configuration.
     pub config: Config,
+    /// Optional path to the active `config.toml` file (used for in-app default/add writes).
+    pub config_path: Option<PathBuf>,
     /// Active profile name.
     pub profile_name: String,
+    /// Monotonic profile generation counter incremented on every committed profile switch.
+    pub profile_gen: u64,
+    /// Monotonic sequence counter for profile switch, connection test, and config save requests.
+    pub next_profile_seq: u64,
+    /// Dirty overlay stashed while a discard-before-profile-switch confirmation prompt is shown.
+    pub pending_resume_overlay: Option<Box<Overlay>>,
     /// Normalized Jira site base URL (no trailing slash) used to build `/browse/{key}` links.
     pub base_url: String,
     /// Short project/workspace breadcrumb label.
@@ -583,7 +597,11 @@ impl App {
             color_depth: ColorDepth::Rgb,
             startup_warnings,
             config,
+            config_path: None,
             profile_name,
+            profile_gen: 1,
+            next_profile_seq: 0,
+            pending_resume_overlay: None,
             base_url,
             project_label,
             default_project,
@@ -1074,6 +1092,10 @@ impl App {
             Some(Overlay::UploadAttachment(_)) => false,
             Some(Overlay::BoardPicker(bp)) => matches!(bp.step, BoardPickerStep::Loading),
             Some(Overlay::StatusPicker(sp)) => matches!(sp.step, StatusPickerStep::Loading),
+            Some(Overlay::Profile(po)) => match po.as_ref() {
+                ProfileOverlay::Picker(picker) => picker.connecting_to.is_some(),
+                ProfileOverlay::AddForm(form) => form.is_busy(),
+            },
             _ => false,
         }
     }
@@ -1106,6 +1128,247 @@ impl App {
             },
         );
         self.recent_issues.truncate(MAX_RECENT_ISSUES);
+    }
+
+    /// Returns a short description of an active dirty draft (composer, field edit, description,
+    /// create-issue, or transition form), or `None` when no unsaved edits are in progress.
+    #[must_use]
+    pub fn dirty_draft_label(&self) -> Option<&'static str> {
+        match self.overlay.as_ref() {
+            Some(Overlay::Composer(c)) if c.is_dirty() => Some(if c.is_edit_description() {
+                "unsaved description draft"
+            } else {
+                "unsaved comment draft"
+            }),
+            Some(Overlay::EditField(ef)) => match &ef.step {
+                EditFieldStep::Form { form, .. } if form.is_dirty() => Some("unsaved field edit"),
+                _ => None,
+            },
+            Some(Overlay::CreateIssue(ci)) => match &ci.step {
+                CreateIssueStep::Form { form, .. } if form.is_dirty() => {
+                    Some("unsaved issue draft")
+                }
+                CreateIssueStep::ComposeDescription { form, composer, .. }
+                    if form.is_dirty() || composer.is_dirty() =>
+                {
+                    Some("unsaved description draft")
+                }
+                _ => None,
+            },
+            Some(Overlay::Transition(tr)) => match &tr.step {
+                TransitionStep::Form { form, .. } if form.is_dirty() => {
+                    Some("unsaved transition form")
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Returns `true` when `seq` matches the currently in-flight profile switch request.
+    #[must_use]
+    pub fn accepts_profile_switch(&self, seq: u64) -> bool {
+        matches!(
+            self.overlay.as_ref(),
+            Some(Overlay::Profile(po))
+                if matches!(po.as_ref(), ProfileOverlay::Picker(p) if p.connecting_to.is_some() && p.switch_seq == seq)
+        )
+    }
+
+    /// Opens the profile switcher modal (`P` / `:profile`), prompting to discard if a draft is dirty.
+    pub fn open_profile_picker(&mut self) -> Vec<Effect> {
+        if let Some(label) = self.dirty_draft_label() {
+            let stashed = self.overlay.take();
+            self.pending_resume_overlay = stashed.map(Box::new);
+            self.overlay = Some(Overlay::Confirm(ConfirmOverlay {
+                title: "Discard Draft?".to_string(),
+                message: format!("You have an {label}. Discard changes and switch profile?"),
+                confirm_label: "Discard".to_string(),
+                action: ConfirmAction::DiscardAndSwitchProfile {
+                    target_profile: None,
+                },
+            }));
+            return Vec::new();
+        }
+        self.pending_resume_overlay = None;
+        self.overlay = Some(Overlay::Profile(Box::new(ProfileOverlay::Picker(
+            ProfilePickerState::from_config(&self.config, &self.profile_name, self.deployment),
+        ))));
+        Vec::new()
+    }
+
+    /// Requests switching directly to `target_query` (`:profile <name>` or picker `Enter`),
+    /// prompting to discard first if a composer / field edit / description draft is dirty.
+    pub fn request_profile_switch(&mut self, target_query: &str) -> Vec<Effect> {
+        let trimmed = target_query.trim();
+        if trimmed.is_empty() {
+            return self.open_profile_picker();
+        }
+
+        if let Some(label) = self.dirty_draft_label() {
+            let stashed = self.overlay.take();
+            self.pending_resume_overlay = stashed.map(Box::new);
+            self.overlay = Some(Overlay::Confirm(ConfirmOverlay {
+                title: "Discard Draft?".to_string(),
+                message: format!(
+                    "You have an {label}. Discard changes and switch to profile \"{trimmed}\"?"
+                ),
+                confirm_label: "Discard".to_string(),
+                action: ConfirmAction::DiscardAndSwitchProfile {
+                    target_profile: Some(trimmed.to_string()),
+                },
+            }));
+            return Vec::new();
+        }
+
+        let Some(resolved_name) = resolve_profile_name_match(&self.config.profiles, trimmed) else {
+            let err = format!("Profile \"{trimmed}\" not found in config.");
+            if let Some(Overlay::Profile(po)) = self.overlay.as_mut()
+                && let ProfileOverlay::Picker(picker) = po.as_mut()
+            {
+                picker.error = Some(err.clone());
+            }
+            self.set_toast(Toast {
+                message: err,
+                level: ToastLevel::Error,
+            });
+            return Vec::new();
+        };
+
+        if resolved_name == self.profile_name {
+            self.overlay = None;
+            self.set_toast(Toast {
+                message: format!("Already using profile {resolved_name}."),
+                level: ToastLevel::Info,
+            });
+            return Vec::new();
+        }
+
+        let Some(target_profile) = self.config.profiles.get(&resolved_name).cloned() else {
+            return Vec::new();
+        };
+
+        self.next_profile_seq = self.next_profile_seq.saturating_add(1);
+        let seq = self.next_profile_seq;
+
+        let mut picker = match self.overlay.take() {
+            Some(Overlay::Profile(po)) => match *po {
+                ProfileOverlay::Picker(p) => p,
+                ProfileOverlay::AddForm(_) => ProfilePickerState::from_config(
+                    &self.config,
+                    &self.profile_name,
+                    self.deployment,
+                ),
+            },
+            _ => ProfilePickerState::from_config(&self.config, &self.profile_name, self.deployment),
+        };
+        picker.error = None;
+        picker.connecting_to = Some(resolved_name.clone());
+        picker.switch_seq = seq;
+        if let Some(pos) = picker.filtered_indices.iter().position(|&idx| {
+            picker
+                .items
+                .get(idx)
+                .is_some_and(|i| i.name == resolved_name)
+        }) {
+            picker.selected = pos;
+        }
+        self.overlay = Some(Overlay::Profile(Box::new(ProfileOverlay::Picker(picker))));
+
+        vec![Effect::SwitchProfile {
+            seq,
+            from_gen: self.profile_gen,
+            profile_name: resolved_name,
+            profile: Box::new(target_profile),
+        }]
+    }
+
+    /// Commits a prepared profile switch, resetting all per-profile runtime state, incrementing
+    /// [`Self::profile_gen`], hydrating from the new profile's SQLite cache, and returning fresh
+    /// `FetchMyself` + `Search` effects for the new profile.
+    pub fn apply_profile_switch(
+        &mut self,
+        profile_name: String,
+        profile: &ProfileConfig,
+        deployment: DeploymentType,
+        offline_reason: Option<String>,
+        hydration: CacheHydration,
+        cache_enabled: bool,
+    ) -> Vec<Effect> {
+        self.profile_gen = self.profile_gen.saturating_add(1);
+        self.screens = vec![Screen::List];
+        self.overlay = None;
+        self.pending_resume_overlay = None;
+
+        let (list_split, detail_split, _) = self.config.ui.resolved_panel_splits();
+        self.panels = PanelState::from_defaults(list_split, detail_split);
+
+        let default_project = profile
+            .default_project
+            .clone()
+            .map(|s| s.trim().to_ascii_uppercase())
+            .filter(|s| !s.is_empty());
+        let project_label = default_project
+            .clone()
+            .unwrap_or_else(|| profile_name.clone());
+        let base_url = profile.base_url.trim().trim_end_matches('/').to_string();
+
+        self.profile_name = profile_name.clone();
+        self.base_url = base_url.clone();
+        self.project_label = project_label;
+        self.default_project = default_project;
+        self.default_board_id = profile.board_id;
+        self.templates = profile.templates.clone();
+        self.deployment = deployment;
+        self.current_user = None;
+
+        self.list = ListState::from_filters_with_project(
+            profile.effective_filters(),
+            profile.default_project.as_deref(),
+        );
+        self.board = BoardState::default();
+        self.issue_cache.clear();
+        self.disk_cached_issue_keys.clear();
+        self.cached_searches.clear();
+        self.cached_comments.clear();
+        self.last_seen.clear();
+        self.recent_issues.clear();
+        self.cached_statuses = None;
+        self.preview_loading_key = None;
+        self.preview_error = None;
+        self.active_uploads = 0;
+        self.offline = OfflineState::default();
+
+        if self.media.uses_native_graphics() {
+            self.needs_terminal_clear = true;
+        }
+        self.media.clear_for_profile_switch();
+
+        self.cache_enabled = cache_enabled;
+        if cache_enabled {
+            self.hydrate_from_cache(hydration);
+        } else {
+            self.cache_enabled = false;
+        }
+
+        if let Some(reason) = offline_reason {
+            self.mark_offline(reason);
+        }
+
+        let host = crate::config::extract_host(&base_url).unwrap_or_else(|| base_url.clone());
+        tracing::info!(
+            profile = %profile_name,
+            deployment = ?deployment,
+            profile_gen = self.profile_gen,
+            "switched Jira profile"
+        );
+        self.set_toast(Toast {
+            message: format!("Switched to {profile_name} ({host})"),
+            level: ToastLevel::Info,
+        });
+
+        let search_effect = start_fresh_search(&mut self.list);
+        vec![Effect::FetchMyself, search_effect]
     }
 
     /// Opens the command palette overlay (`:` / `Ctrl+P`).
@@ -1223,6 +1486,10 @@ impl App {
                 Overlay::BoardPicker(_) => KeyContext::BoardPicker,
                 Overlay::LinkPicker(_) => KeyContext::LinkPicker,
                 Overlay::StatusPicker(_) => KeyContext::StatusPicker,
+                Overlay::Profile(po) => match po.as_ref() {
+                    ProfileOverlay::Picker(_) => KeyContext::ProfilePicker,
+                    ProfileOverlay::AddForm(_) => KeyContext::AddProfileForm,
+                },
                 Overlay::Confirm(_) => KeyContext::Confirm,
                 Overlay::Palette(_) => KeyContext::Palette,
                 Overlay::Help(_) => KeyContext::Help,
@@ -2299,6 +2566,8 @@ impl App {
                 PanelsCmd::Toggle => self.apply_panel_op(PanelOp::Toggle),
             },
             PaletteCommand::Board(arg) => self.open_board(arg),
+            PaletteCommand::SwitchProfile(None) => self.open_profile_picker(),
+            PaletteCommand::SwitchProfile(Some(name)) => self.request_profile_switch(&name),
             PaletteCommand::Refresh => match self.active_screen() {
                 Screen::List => vec![start_fresh_search(&mut self.list)],
                 Screen::Board => {
@@ -2610,6 +2879,64 @@ pub enum Msg {
         append: bool,
         /// Loaded issues page or error string.
         result: Result<SearchPage, String>,
+    },
+    /// Async message tagged with the profile generation that originated it (dropped if stale).
+    ForProfile {
+        /// Profile generation (`App::profile_gen`) active when the effect was spawned.
+        profile_gen: u64,
+        /// Inner message produced by the async task.
+        msg: Box<Msg>,
+    },
+    /// Committed profile switch prepared by the runtime (new backend, cache, and hydration ready).
+    ProfileSwitchCommitted {
+        /// Sequence number matching the in-flight switch request.
+        seq: u64,
+        /// Newly activated profile name.
+        profile_name: String,
+        /// Newly activated profile configuration.
+        profile: Box<ProfileConfig>,
+        /// Resolved Jira deployment flavour.
+        deployment: DeploymentType,
+        /// Optional offline fallback reason if `serverInfo` failed with cached deployment.
+        offline_reason: Option<String>,
+        /// Hydrated SQLite cache data for the new profile.
+        hydration: Box<CacheHydration>,
+        /// Whether persistent SQLite cache is active for the new profile.
+        cache_enabled: bool,
+    },
+    /// Failed attempt to switch profiles (missing token, bad token command, or connection error).
+    ProfileSwitchFailed {
+        /// Sequence number matching the in-flight switch request.
+        seq: u64,
+        /// Profile name that failed to activate.
+        profile_name: String,
+        /// Human-readable diagnostic error (never contains token values).
+        error: String,
+    },
+    /// Result of updating `default_profile` in `config.toml`.
+    ProfileDefaultSaved {
+        /// Profile name written as `default_profile`.
+        profile_name: String,
+        /// Ok on success or human-readable error message.
+        result: Result<(), String>,
+    },
+    /// Result of running "Test connection" inside the "Add profile" form.
+    ProfileTestResult {
+        /// Monotonic test sequence number matching `AddProfileFormState::test_seq`.
+        seq: u64,
+        /// Ok with human-readable connection summary or Err with diagnostic message.
+        result: Result<String, String>,
+    },
+    /// Result of appending a newly created profile to `config.toml`.
+    ProfileSaved {
+        /// Monotonic save sequence number matching `AddProfileFormState::save_seq`.
+        seq: u64,
+        /// Name of the newly created profile.
+        profile_name: String,
+        /// Saved profile configuration.
+        profile: Box<ProfileConfig>,
+        /// Ok on success or human-readable error message.
+        result: Result<(), String>,
     },
     /// Transient toast notification emitted by an external effect (browser / clipboard / files).
     ActionFeedback(Toast),
@@ -2927,11 +3254,190 @@ pub enum Effect {
     PersistLastSeen(LastSeenRecord),
     /// Persist updated panel split ratios and right-panel visibility to the per-profile SQLite cache.
     PersistPanelLayout(PersistedPanelLayout),
+    /// Resolve token, connect backend, open per-profile cache, and prepare a live profile switch.
+    SwitchProfile {
+        /// Monotonic sequence number for stale/cancelled switch discarding.
+        seq: u64,
+        /// Originating profile generation before the switch.
+        from_gen: u64,
+        /// Target profile name.
+        profile_name: String,
+        /// Target profile configuration.
+        profile: Box<ProfileConfig>,
+    },
+    /// Update `default_profile` in `config.toml` using format-preserving atomic write with `.bak`.
+    SetDefaultProfile {
+        /// Path to the active `config.toml`.
+        config_path: PathBuf,
+        /// Target default profile name.
+        profile_name: String,
+    },
+    /// Probe `serverInfo` and `myself` with resolved token for a candidate new profile.
+    TestProfileConnection {
+        /// Monotonic sequence number matching `AddProfileFormState::test_seq`.
+        seq: u64,
+        /// Candidate profile configuration.
+        profile: Box<ProfileConfig>,
+    },
+    /// Append `[profiles.<profile_name>]` (with starter filters) to `config.toml` atomically.
+    SaveNewProfile {
+        /// Monotonic sequence number matching `AddProfileFormState::save_seq`.
+        seq: u64,
+        /// Path to the active `config.toml`.
+        config_path: PathBuf,
+        /// Unique new profile name.
+        profile_name: String,
+        /// Profile configuration to persist.
+        profile: Box<ProfileConfig>,
+    },
 }
 
 /// Pure TEA state transition: applies `msg` to `app` and returns async [`Effect`]s to run.
 pub fn update(app: &mut App, msg: Msg) -> Vec<Effect> {
     match msg {
+        Msg::ForProfile { profile_gen, msg } => {
+            if profile_gen != app.profile_gen {
+                tracing::debug!(
+                    stale_gen = profile_gen,
+                    active_gen = app.profile_gen,
+                    "dropping stale async response from previous profile"
+                );
+                return Vec::new();
+            }
+            update(app, *msg)
+        }
+        Msg::ProfileSwitchCommitted {
+            seq,
+            profile_name,
+            profile,
+            deployment,
+            offline_reason,
+            hydration,
+            cache_enabled,
+        } => {
+            if !app.accepts_profile_switch(seq) {
+                return Vec::new();
+            }
+            app.apply_profile_switch(
+                profile_name,
+                &profile,
+                deployment,
+                offline_reason,
+                *hydration,
+                cache_enabled,
+            )
+        }
+        Msg::ProfileSwitchFailed {
+            seq,
+            profile_name,
+            error,
+        } => {
+            if !app.accepts_profile_switch(seq) {
+                return Vec::new();
+            }
+            if let Some(Overlay::Profile(po)) = app.overlay.as_mut()
+                && let ProfileOverlay::Picker(picker) = po.as_mut()
+            {
+                picker.connecting_to = None;
+                picker.error = Some(format!("Cannot switch to {profile_name}: {error}"));
+            }
+            app.set_toast(Toast {
+                message: format!("Switch to {profile_name} failed: {error}"),
+                level: ToastLevel::Error,
+            });
+            Vec::new()
+        }
+        Msg::ProfileDefaultSaved {
+            profile_name,
+            result,
+        } => match result {
+            Ok(()) => {
+                app.config.default_profile = Some(profile_name.clone());
+                if let Some(Overlay::Profile(po)) = app.overlay.as_mut()
+                    && let ProfileOverlay::Picker(picker) = po.as_mut()
+                {
+                    picker.mark_default(&profile_name);
+                    picker.error = None;
+                }
+                app.set_toast(Toast {
+                    message: format!("Default profile set to {profile_name}."),
+                    level: ToastLevel::Info,
+                });
+                Vec::new()
+            }
+            Err(err) => {
+                if let Some(Overlay::Profile(po)) = app.overlay.as_mut()
+                    && let ProfileOverlay::Picker(picker) = po.as_mut()
+                {
+                    picker.error = Some(format!("Failed to update default_profile: {err}"));
+                }
+                app.set_toast(Toast {
+                    message: format!("Failed to save default profile: {err}"),
+                    level: ToastLevel::Error,
+                });
+                Vec::new()
+            }
+        },
+        Msg::ProfileTestResult { seq, result } => {
+            if let Some(Overlay::Profile(po)) = app.overlay.as_mut()
+                && let ProfileOverlay::AddForm(form) = po.as_mut()
+                && form.test_seq == seq
+            {
+                form.test_status = match result {
+                    Ok(summary) => ProfileTestStatus::Passed { summary },
+                    Err(message) => ProfileTestStatus::Failed { message },
+                };
+            }
+            Vec::new()
+        }
+        Msg::ProfileSaved {
+            seq,
+            profile_name,
+            profile,
+            result,
+        } => {
+            let matches_form = matches!(
+                app.overlay.as_ref(),
+                Some(Overlay::Profile(po))
+                    if matches!(po.as_ref(), ProfileOverlay::AddForm(f) if f.save_seq == seq)
+            );
+            if !matches_form {
+                return Vec::new();
+            }
+            match result {
+                Ok(()) => {
+                    app.config.profiles.insert(profile_name.clone(), *profile);
+                    app.overlay = Some(Overlay::Confirm(ConfirmOverlay {
+                        title: "Profile Saved".to_string(),
+                        message: format!(
+                            "Saved profile \"{profile_name}\" to config.toml. Switch to \"{profile_name}\" now?"
+                        ),
+                        confirm_label: "Switch".to_string(),
+                        action: ConfirmAction::SwitchToNewProfile {
+                            profile_name: profile_name.clone(),
+                        },
+                    }));
+                    app.set_toast(Toast {
+                        message: format!("Saved profile \"{profile_name}\"."),
+                        level: ToastLevel::Info,
+                    });
+                    Vec::new()
+                }
+                Err(err) => {
+                    if let Some(Overlay::Profile(po)) = app.overlay.as_mut()
+                        && let ProfileOverlay::AddForm(form) = po.as_mut()
+                    {
+                        form.saving = false;
+                        form.general_error = Some(err.clone());
+                    }
+                    app.set_toast(Toast {
+                        message: format!("Failed to save profile: {err}"),
+                        level: ToastLevel::Error,
+                    });
+                    Vec::new()
+                }
+            }
+        }
         Msg::Quit => {
             app.should_quit = true;
             Vec::new()
@@ -3586,6 +4092,14 @@ fn handle_paste(app: &mut App, text: &str) -> Vec<Effect> {
                     picker.recompute_fuzzy(&sp.statuses);
                 }
             }
+            Overlay::Profile(po) => match po.as_mut() {
+                ProfileOverlay::Picker(picker) => {
+                    picker.handle_paste(text);
+                }
+                ProfileOverlay::AddForm(form) => {
+                    form.handle_paste(text);
+                }
+            },
             Overlay::Confirm(_) | Overlay::Help(_) => {}
         }
 
@@ -3654,6 +4168,12 @@ fn handle_key(app: &mut App, raw_key: KeyEvent) -> Vec<Effect> {
     let key = normalize_key_event(raw_key);
 
     if app.overlay.is_some() {
+        if has_non_text_modifier(key.modifiers)
+            && app.keymap.resolve_global(key) == Some(Action::ProfileSwitch)
+            && !matches!(app.overlay.as_ref(), Some(Overlay::Profile(_)))
+        {
+            return app.open_profile_picker();
+        }
         return handle_overlay_key(app, key);
     }
 
@@ -3879,6 +4399,9 @@ fn apply_action(app: &mut App, action: Action) -> Vec<Effect> {
         }
         Action::PanelToggle => {
             return app.apply_panel_op(PanelOp::Toggle);
+        }
+        Action::ProfileSwitch => {
+            return app.open_profile_picker();
         }
         _ => {}
     }
@@ -4949,6 +5472,9 @@ fn handle_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
     }
     if matches!(app.overlay.as_ref(), Some(Overlay::StatusPicker(_))) {
         return handle_status_picker_overlay_key(app, key);
+    }
+    if matches!(app.overlay.as_ref(), Some(Overlay::Profile(_))) {
+        return handle_profile_overlay_key(app, key);
     }
 
     let is_submitting = matches!(
@@ -6248,42 +6774,10 @@ fn resolve_saved_filter_index(filters: &[SavedFilter], query: &str) -> Option<us
 fn handle_confirm_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
     let plain = !has_non_text_modifier(key.modifiers);
     match key.code {
-        KeyCode::Enter => {
-            let Some(Overlay::Confirm(confirm)) = app.overlay.take() else {
-                return Vec::new();
-            };
-            match confirm.action {
-                ConfirmAction::DeleteComment {
-                    issue_key,
-                    comment_id,
-                } => vec![Effect::DeleteComment {
-                    key: issue_key,
-                    comment_id,
-                }],
-            }
-        }
-        KeyCode::Char('y' | 'Y') if plain => {
-            let Some(Overlay::Confirm(confirm)) = app.overlay.take() else {
-                return Vec::new();
-            };
-            match confirm.action {
-                ConfirmAction::DeleteComment {
-                    issue_key,
-                    comment_id,
-                } => vec![Effect::DeleteComment {
-                    key: issue_key,
-                    comment_id,
-                }],
-            }
-        }
-        KeyCode::Esc => {
-            app.overlay = None;
-            Vec::new()
-        }
-        KeyCode::Char('n' | 'N') if plain => {
-            app.overlay = None;
-            Vec::new()
-        }
+        KeyCode::Enter => confirm_active_overlay(app),
+        KeyCode::Char('y' | 'Y') if plain => confirm_active_overlay(app),
+        KeyCode::Esc => cancel_confirm_overlay(app),
+        KeyCode::Char('n' | 'N') if plain => cancel_confirm_overlay(app),
         _ => {
             tracing::debug!(
                 context = ?KeyContext::Confirm,
@@ -6292,6 +6786,188 @@ fn handle_confirm_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
                 "unmatched key event"
             );
             Vec::new()
+        }
+    }
+}
+
+fn confirm_active_overlay(app: &mut App) -> Vec<Effect> {
+    let Some(Overlay::Confirm(confirm)) = app.overlay.take() else {
+        return Vec::new();
+    };
+    app.pending_resume_overlay = None;
+    match confirm.action {
+        ConfirmAction::DeleteComment {
+            issue_key,
+            comment_id,
+        } => vec![Effect::DeleteComment {
+            key: issue_key,
+            comment_id,
+        }],
+        ConfirmAction::DiscardAndSwitchProfile { target_profile } => match target_profile {
+            Some(name) => app.request_profile_switch(&name),
+            None => app.open_profile_picker(),
+        },
+        ConfirmAction::SwitchToNewProfile { profile_name } => {
+            app.request_profile_switch(&profile_name)
+        }
+    }
+}
+
+fn cancel_confirm_overlay(app: &mut App) -> Vec<Effect> {
+    let prev = app.overlay.take();
+    if let Some(resume) = app.pending_resume_overlay.take() {
+        app.overlay = Some(*resume);
+    } else if let Some(Overlay::Confirm(ConfirmOverlay {
+        action: ConfirmAction::SwitchToNewProfile { profile_name },
+        ..
+    })) = prev
+    {
+        app.set_toast(Toast {
+            message: format!(
+                "Saved profile \"{profile_name}\" (staying on {}).",
+                app.profile_name
+            ),
+            level: ToastLevel::Info,
+        });
+    }
+    Vec::new()
+}
+
+fn handle_profile_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
+    enum ProfileUiAction {
+        None,
+        Close,
+        BackToPicker,
+        SwitchTo(String),
+        SetDefault(String),
+        OpenAddForm,
+        TestConnection,
+        SaveNewProfile,
+    }
+
+    let action = match app.overlay.as_mut() {
+        Some(Overlay::Profile(po)) => match po.as_mut() {
+            ProfileOverlay::Picker(picker) => match picker.handle_key(key) {
+                ProfilePickerKeyOutcome::Consumed => ProfileUiAction::None,
+                ProfilePickerKeyOutcome::Close => ProfileUiAction::Close,
+                ProfilePickerKeyOutcome::SwitchTo(name) => ProfileUiAction::SwitchTo(name),
+                ProfilePickerKeyOutcome::SetDefault(name) => ProfileUiAction::SetDefault(name),
+                ProfilePickerKeyOutcome::OpenAddForm => ProfileUiAction::OpenAddForm,
+            },
+            ProfileOverlay::AddForm(form) => match form.handle_key(key) {
+                AddProfileKeyOutcome::Consumed => ProfileUiAction::None,
+                AddProfileKeyOutcome::Cancel => ProfileUiAction::BackToPicker,
+                AddProfileKeyOutcome::TestConnection => ProfileUiAction::TestConnection,
+                AddProfileKeyOutcome::Save => ProfileUiAction::SaveNewProfile,
+            },
+        },
+        _ => ProfileUiAction::None,
+    };
+
+    match action {
+        ProfileUiAction::None => Vec::new(),
+        ProfileUiAction::Close => {
+            app.overlay = None;
+            Vec::new()
+        }
+        ProfileUiAction::BackToPicker => {
+            app.overlay = Some(Overlay::Profile(Box::new(ProfileOverlay::Picker(
+                ProfilePickerState::from_config(&app.config, &app.profile_name, app.deployment),
+            ))));
+            Vec::new()
+        }
+        ProfileUiAction::OpenAddForm => {
+            app.overlay = Some(Overlay::Profile(Box::new(ProfileOverlay::AddForm(
+                Box::default(),
+            ))));
+            Vec::new()
+        }
+        ProfileUiAction::SwitchTo(name) => app.request_profile_switch(&name),
+        ProfileUiAction::SetDefault(name) => {
+            if app.config.default_profile.as_deref() == Some(name.as_str()) {
+                app.set_toast(Toast {
+                    message: format!("Profile \"{name}\" is already the default."),
+                    level: ToastLevel::Info,
+                });
+                return Vec::new();
+            }
+            let Some(config_path) = app.config_path.clone() else {
+                let msg = "Cannot save default_profile: config file path is not set.".to_string();
+                if let Some(Overlay::Profile(po)) = app.overlay.as_mut()
+                    && let ProfileOverlay::Picker(picker) = po.as_mut()
+                {
+                    picker.error = Some(msg.clone());
+                }
+                app.set_toast(Toast {
+                    message: msg,
+                    level: ToastLevel::Error,
+                });
+                return Vec::new();
+            };
+            vec![Effect::SetDefaultProfile {
+                config_path,
+                profile_name: name,
+            }]
+        }
+        ProfileUiAction::TestConnection => {
+            app.next_profile_seq = app.next_profile_seq.saturating_add(1);
+            let seq = app.next_profile_seq;
+            let validated = match app.overlay.as_mut() {
+                Some(Overlay::Profile(po)) => match po.as_mut() {
+                    ProfileOverlay::AddForm(form) => match form.validate_for_connection_test() {
+                        Some(profile) => {
+                            form.test_seq = seq;
+                            form.test_status = ProfileTestStatus::Testing { seq };
+                            Some(profile)
+                        }
+                        None => None,
+                    },
+                    ProfileOverlay::Picker(_) => None,
+                },
+                _ => None,
+            };
+            match validated {
+                Some(profile) => vec![Effect::TestProfileConnection {
+                    seq,
+                    profile: Box::new(profile),
+                }],
+                None => Vec::new(),
+            }
+        }
+        ProfileUiAction::SaveNewProfile => {
+            let existing = app.config.profiles.clone();
+            let config_path = app.config_path.clone();
+            app.next_profile_seq = app.next_profile_seq.saturating_add(1);
+            let seq = app.next_profile_seq;
+            let validated = match app.overlay.as_mut() {
+                Some(Overlay::Profile(po)) => match po.as_mut() {
+                    ProfileOverlay::AddForm(form) => match form.validate_and_build(&existing) {
+                        Some((name, profile)) => {
+                            let Some(path) = config_path else {
+                                form.general_error = Some(
+                                    "Cannot save profile: config file path is not set.".to_string(),
+                                );
+                                return Vec::new();
+                            };
+                            form.saving = true;
+                            form.save_seq = seq;
+                            Some((path, name, profile))
+                        }
+                        None => None,
+                    },
+                    ProfileOverlay::Picker(_) => None,
+                },
+                _ => None,
+            };
+            match validated {
+                Some((config_path, profile_name, profile)) => vec![Effect::SaveNewProfile {
+                    seq,
+                    config_path,
+                    profile_name,
+                    profile: Box::new(profile),
+                }],
+                None => Vec::new(),
+            }
         }
     }
 }

@@ -167,6 +167,16 @@ impl CacheStore {
         Self::open(path)
     }
 
+    /// Opens or creates a per-profile SQLite cache file inside an explicit cache root directory.
+    pub fn open_for_profile_in(
+        cache_root: &Path,
+        profile_name: &str,
+        base_url: &str,
+    ) -> Result<Self, CacheError> {
+        let path = profile_cache_path_in(cache_root, profile_name, base_url);
+        Self::open(path)
+    }
+
     /// Opens an ephemeral in-memory SQLite cache database and runs migrations (for tests).
     pub fn open_in_memory() -> Result<Self, CacheError> {
         let mut conn = Connection::open_in_memory()?;
@@ -688,9 +698,16 @@ pub fn default_profile_cache_path(profile_name: &str, base_url: &str) -> PathBuf
     let base = ProjectDirs::from("", "", "jtui")
         .map(|proj| proj.cache_dir().to_path_buf())
         .unwrap_or_else(|| std::env::temp_dir().join("jtui"));
+    profile_cache_path_in(&base, profile_name, base_url)
+}
+
+/// Computes the per-profile SQLite cache path under an explicit `cache_root` directory.
+#[must_use]
+pub fn profile_cache_path_in(cache_root: &Path, profile_name: &str, base_url: &str) -> PathBuf {
     let safe_profile = sanitize_profile_name(profile_name);
     let hash = site_hash(base_url);
-    base.join("cache")
+    cache_root
+        .join("cache")
         .join(format!("{safe_profile}-{hash}.sqlite"))
 }
 

@@ -86,6 +86,7 @@ Footer hints and the `?` help overlay are generated directly from the active key
 |---|---|---|
 | Global | `Ctrl+C` | Quit immediately |
 | List / Detail / Board / Viewer | `:` or `Ctrl+P` (`Cmd+P` on macOS) | Open Command Palette |
+| List / Detail / Board / Viewer | `P` | Open Profile Switcher (`profile_switch`; switch profile, set default, or add new profile) |
 | List / Detail / Board / Viewer | `?` | Open keyboard shortcuts help overlay |
 | List | `j` / `k`, `↓` / `↑` | Move issue selection |
 | List | `Ctrl+D` / `Ctrl+U`, `PgDn` / `PgUp` | Page down / page up |
@@ -146,6 +147,8 @@ Footer hints and the `?` help overlay are generated directly from the active key
 | Transition / Field / Board Picker | `Type`, `↑`/`↓`, `Enter`, `Esc` | Fuzzy-filter, select, or cancel |
 | Link Picker | `Type`, `↑`/`↓`, `Enter`, `Ctrl+Y`, `Esc` | Fuzzy-filter, open URL in browser (`http`/`https`/`mailto`), copy URL, or close |
 | Status Filter Picker | `Type`, `↑`/`↓`, `Space`, `Enter`, `Ctrl+X`, `Ctrl+R`, `Esc` | Fuzzy-filter, move, toggle status, apply, clear all, retry Jira fetch, or cancel |
+| Profile Switcher | `j`/`k` (`↑`/`↓`), `/`, `Enter`, `d`, `a`, `Esc` | Move, filter profiles, switch active profile, set `default_profile`, open "Add profile" form, or close |
+| Add Profile Form | `Tab`/`Shift+Tab`, `Space`, `Ctrl+T`, `Ctrl+S`, `Esc` | Move fields, toggle Cloud/DC / Auth / Token source, test connection, save to `config.toml` (with `.bak`), or go back |
 | Dynamic Forms (Transition / Edit / Create) | `Tab` / `Shift+Tab`, `j`/`k`, `Space`, `/` | Navigate fields, toggle options, filter multi-select |
 | Dynamic Forms | `Ctrl+E` (Create) / `Ctrl+S` / `Esc` | Open Markdown description composer / submit / back |
 | Comment Composer | `@` | Trigger assignable-user mention autocomplete |
@@ -185,6 +188,7 @@ Supported palette commands (leading `:` optional):
 - `edit [field]` / `assign [me|none|<user>]` / `priority [value]` / `label [tag]` — edit issue fields
 - `new [type|template]` / `subtask [template]` — create a new issue or sub-task
 - `board [id|pick|query]` / `boards` — open or switch Kanban / Scrum board
+- `profile` / `profile <name>` — open the profile switcher or switch directly to a configured profile (with fuzzy completion of profile names in the palette)
 - `comment` — open Markdown comment composer
 - `jql [query]` — run an arbitrary JQL query from any page (or `jql` to edit in List)
 - `filter <name|number>` — switch saved JQL filter

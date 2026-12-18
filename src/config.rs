@@ -356,6 +356,365 @@ pub fn mine_all_statuses_jql(default_project: Option<&str>) -> String {
     format!("{project_prefix}assignee = currentUser() ORDER BY updated DESC")
 }
 
+/// Builds two starter saved filters for a newly added profile (mirroring first-run setup).
+#[must_use]
+pub fn starter_filters(default_project: Option<&str>) -> Vec<SavedFilter> {
+    default_filters(default_project)
+        .into_iter()
+        .take(2)
+        .collect()
+}
+
+/// Extracts `host[:port]` from a Jira `base_url` (e.g. `https://example.atlassian.net/jira` -> `example.atlassian.net`).
+#[must_use]
+pub fn extract_host(base_url: &str) -> Option<String> {
+    let trimmed = base_url.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let without_scheme = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or(trimmed);
+    let authority = without_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default();
+    let host_port = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, hp)| hp)
+        .trim();
+    (!host_port.is_empty()).then(|| host_port.to_string())
+}
+
+/// Validates a new profile name (`[a-z0-9_-]`, non-empty, and not already present in `existing`).
+pub fn validate_profile_name(
+    raw: &str,
+    existing: &BTreeMap<String, ProfileConfig>,
+) -> std::result::Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Profile name is required.".to_string());
+    }
+    if !trimmed
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+    {
+        return Err("Profile name must contain only lowercase [a-z0-9_-].".to_string());
+    }
+    if existing.contains_key(trimmed) {
+        return Err(format!("Profile \"{trimmed}\" already exists."));
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Validates a profile base URL (requires `https://` and a valid host; allows `http://` for loopback mocks only).
+pub fn validate_profile_base_url(raw: &str) -> std::result::Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Base URL is required.".to_string());
+    }
+    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("Base URL cannot contain spaces or control characters.".to_string());
+    }
+    let (is_http, rest) = if let Some(r) = trimmed.strip_prefix("https://") {
+        (false, r)
+    } else if let Some(r) = trimmed.strip_prefix("http://") {
+        (true, r)
+    } else {
+        return Err("Base URL must start with https://.".to_string());
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if authority.is_empty() || authority.contains('@') {
+        return Err(
+            "Base URL must include a valid host (without embedded credentials).".to_string(),
+        );
+    }
+    let host = if let Some(after_open) = authority.strip_prefix('[') {
+        let Some((ipv6, _)) = after_open.split_once(']') else {
+            return Err("Base URL has an unclosed IPv6 host bracket.".to_string());
+        };
+        ipv6
+    } else {
+        match authority.split_once(':') {
+            Some((h, port)) => {
+                if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err("Base URL has an invalid port number.".to_string());
+                }
+                h
+            }
+            None => authority,
+        }
+    };
+    if host.is_empty() || host.starts_with('.') || host.ends_with('.') || host.contains("..") {
+        return Err("Base URL must include a valid host name.".to_string());
+    }
+    if is_http {
+        let is_loopback =
+            host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1";
+        if !is_loopback {
+            return Err(
+                "Base URL must use https:// (plain http:// is only allowed for localhost)."
+                    .to_string(),
+            );
+        }
+    }
+    Ok(trimmed.trim_end_matches('/').to_string())
+}
+
+/// Validates an environment variable name (`[A-Za-z_][A-Za-z0-9_]*`).
+pub fn validate_env_var_name(raw: &str) -> std::result::Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Token environment variable name is required.".to_string());
+    }
+    let mut bytes = trimmed.bytes();
+    let first_ok = bytes
+        .next()
+        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_');
+    let rest_ok = bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    if !first_ok || !rest_ok {
+        return Err("Environment variable name must match [A-Za-z_][A-Za-z0-9_]*.".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Updates or inserts `default_profile = "<profile_name>"` in `original` using format-preserving
+/// `toml_edit`, leaving comments, ordering, and all other sections byte-identical.
+pub fn set_default_profile_in_toml_str(original: &str, profile_name: &str) -> Result<String> {
+    let mut doc = original
+        .parse::<toml_edit::DocumentMut>()
+        .context("failed to parse config.toml for format-preserving edit")?;
+
+    if let Some(item) = doc.get_mut("default_profile") {
+        let existing_decor = item.as_value().map(|v| v.decor().clone());
+        let mut new_val = toml_edit::Value::from(profile_name);
+        if let Some(decor) = existing_decor {
+            *new_val.decor_mut() = decor;
+        }
+        *item = toml_edit::Item::Value(new_val);
+    } else {
+        doc.insert("default_profile", toml_edit::value(profile_name));
+    }
+
+    Ok(doc.to_string())
+}
+
+/// Appends a new `[profiles.<name>]` table (with its configured or starter filters) to `original`
+/// using format-preserving `toml_edit`, leaving comments, ordering, and other profiles byte-identical.
+pub fn append_profile_to_toml_str(
+    original: &str,
+    name: &str,
+    profile: &ProfileConfig,
+) -> Result<String> {
+    // Validate existing TOML and ensure the profile does not already exist.
+    let mut doc = original
+        .parse::<toml_edit::DocumentMut>()
+        .context("failed to parse config.toml for format-preserving edit")?;
+
+    if doc
+        .get("profiles")
+        .and_then(toml_edit::Item::as_table_like)
+        .is_some_and(|tbl| tbl.contains_key(name))
+    {
+        bail!("profile `{name}` already exists in config.toml");
+    }
+
+    // Build the new `[profiles.<name>]` table and its `[[profiles.<name>.filters]]` using `toml_edit`
+    // so quoting, escaping, and TOML syntax are strictly guaranteed.
+    let mut snippet_doc = toml_edit::DocumentMut::new();
+    let mut profiles_tbl = toml_edit::Table::new();
+    profiles_tbl.set_implicit(true);
+
+    let mut tbl = toml_edit::Table::new();
+    tbl.insert("base_url", toml_edit::value(profile.base_url.as_str()));
+    if let Some(email) = profile.email.as_deref().filter(|s| !s.trim().is_empty()) {
+        tbl.insert("email", toml_edit::value(email.trim()));
+    }
+    if let Some(username) = profile.username.as_deref().filter(|s| !s.trim().is_empty()) {
+        tbl.insert("username", toml_edit::value(username.trim()));
+    }
+    let auth_str = match profile.auth {
+        AuthMode::Auto => "auto",
+        AuthMode::Basic => "basic",
+        AuthMode::Bearer => "bearer",
+    };
+    tbl.insert("auth", toml_edit::value(auth_str));
+    if let Some(token_env) = profile
+        .token_env
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        tbl.insert("token_env", toml_edit::value(token_env.trim()));
+    }
+    if let Some(token_cmd) = profile
+        .token_command
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        tbl.insert("token_command", toml_edit::value(token_cmd.trim()));
+    }
+    if let Some(project) = profile
+        .default_project
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        tbl.insert("default_project", toml_edit::value(project.trim()));
+    }
+    if let Some(board_id) = profile.board_id {
+        tbl.insert("board_id", toml_edit::value(board_id as i64));
+    }
+    let dep_str = match profile.deployment {
+        DeploymentMode::Auto => "auto",
+        DeploymentMode::Cloud => "cloud",
+        DeploymentMode::DataCenter => "datacenter",
+    };
+    tbl.insert("deployment", toml_edit::value(dep_str));
+
+    let filters = if profile.filters.is_empty() {
+        starter_filters(profile.default_project.as_deref())
+    } else {
+        profile.filters.clone()
+    };
+    if !filters.is_empty() {
+        let mut arr = toml_edit::ArrayOfTables::new();
+        for filter in &filters {
+            let mut f_tbl = toml_edit::Table::new();
+            f_tbl.insert("name", toml_edit::value(filter.name.as_str()));
+            f_tbl.insert("jql", toml_edit::value(filter.jql.as_str()));
+            arr.push(f_tbl);
+        }
+        tbl.insert("filters", toml_edit::Item::ArrayOfTables(arr));
+    }
+
+    profiles_tbl.insert(name, toml_edit::Item::Table(tbl));
+    snippet_doc.insert("profiles", toml_edit::Item::Table(profiles_tbl));
+
+    // Verify the combined document parses cleanly with `toml_edit` and `Config`.
+    let snippet = snippet_doc.to_string();
+    let trimmed_snippet = snippet.trim_start_matches('\n');
+    let mut combined = String::with_capacity(original.len() + trimmed_snippet.len() + 2);
+    combined.push_str(original);
+    if !original.is_empty() {
+        if !original.ends_with('\n') {
+            combined.push('\n');
+        }
+        if !combined.ends_with("\n\n") {
+            combined.push('\n');
+        }
+    }
+    combined.push_str(trimmed_snippet);
+    if !combined.ends_with('\n') {
+        combined.push('\n');
+    }
+
+    // Re-parse with both `toml_edit` and `Config` so we never write invalid TOML.
+    let _ = combined
+        .parse::<toml_edit::DocumentMut>()
+        .context("generated config.toml failed toml_edit validation")?;
+    let _ = Config::from_toml_str(&combined)
+        .context("generated config.toml failed Config validation")?;
+    // Suppress unused mut warning on `doc` while still verifying parse above.
+    let _ = &mut doc;
+
+    Ok(combined)
+}
+
+/// Returns the one-time backup path (`<filename>.bak`, e.g. `config.toml.bak`) alongside `path`.
+#[must_use]
+pub fn config_backup_path(path: &Path) -> PathBuf {
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("config.toml");
+    path.with_file_name(format!("{file_name}.bak"))
+}
+
+/// Writes `contents` to `path` atomically (sibling temp file + sync + rename), creating a
+/// one-time `<filename>.bak` backup before the first in-app write.
+pub fn write_config_atomically_with_backup(path: &Path, contents: &str) -> Result<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create config directory {}", parent.display()))?;
+    }
+
+    let bak_path = config_backup_path(path);
+    if path.exists() && !bak_path.exists() {
+        fs::copy(path, &bak_path).with_context(|| {
+            format!(
+                "failed to create initial config backup at {}",
+                bak_path.display()
+            )
+        })?;
+    }
+
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("config.toml");
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp_path = parent.join(format!(".{file_name}.tmp-{}-{nonce}", std::process::id()));
+
+    let write_res = (|| -> Result<()> {
+        let mut file = fs::File::create(&tmp_path)
+            .with_context(|| format!("failed to create temp config file {}", tmp_path.display()))?;
+        #[cfg(unix)]
+        if let Ok(meta) = fs::metadata(path) {
+            let _ = file.set_permissions(meta.permissions());
+        }
+        file.write_all(contents.as_bytes())
+            .with_context(|| format!("failed to write temp config file {}", tmp_path.display()))?;
+        file.sync_all()
+            .with_context(|| format!("failed to sync temp config file {}", tmp_path.display()))?;
+        fs::rename(&tmp_path, path).with_context(|| {
+            format!(
+                "failed to atomically replace {} with {}",
+                path.display(),
+                tmp_path.display()
+            )
+        })?;
+        Ok(())
+    })();
+
+    if write_res.is_err() {
+        let _ = fs::remove_file(&tmp_path);
+    }
+    write_res
+}
+
+/// Updates `default_profile` in `path` using format-preserving editing and atomic write with `.bak`.
+pub fn set_default_profile_in_file(path: &Path, profile_name: &str) -> Result<()> {
+    let original = if path.exists() {
+        fs::read_to_string(path)
+            .with_context(|| format!("failed to read config file {}", path.display()))?
+    } else {
+        String::new()
+    };
+    let updated = set_default_profile_in_toml_str(&original, profile_name)?;
+    write_config_atomically_with_backup(path, &updated)
+}
+
+/// Appends `[profiles.<name>]` to `path` using format-preserving editing and atomic write with `.bak`.
+pub fn append_profile_to_file(path: &Path, name: &str, profile: &ProfileConfig) -> Result<()> {
+    let original = if path.exists() {
+        fs::read_to_string(path)
+            .with_context(|| format!("failed to read config file {}", path.display()))?
+    } else {
+        String::new()
+    };
+    let updated = append_profile_to_toml_str(&original, name, profile)?;
+    write_config_atomically_with_backup(path, &updated)
+}
+
 /// Builds default saved filters when a profile defines none.
 #[must_use]
 pub fn default_filters(default_project: Option<&str>) -> Vec<SavedFilter> {
@@ -843,5 +1202,190 @@ detail_split = 999999
         let (list, detail, warnings) = neg.ui.resolved_panel_splits();
         assert_eq!((list, detail), (MIN_PANEL_SPLIT, MAX_PANEL_SPLIT));
         assert_eq!(warnings.len(), 2);
+    }
+
+    #[test]
+    fn extracts_host_and_validates_profile_fields() {
+        assert_eq!(
+            extract_host("https://example-site.atlassian.net/jira"),
+            Some("example-site.atlassian.net".to_string())
+        );
+        assert_eq!(
+            extract_host("http://127.0.0.1:8080"),
+            Some("127.0.0.1:8080".to_string())
+        );
+        assert_eq!(extract_host("   "), None);
+
+        let mut existing = BTreeMap::new();
+        existing.insert("work".to_string(), ProfileConfig::default());
+
+        assert_eq!(
+            validate_profile_name("staging_01-eu", &existing),
+            Ok("staging_01-eu".to_string())
+        );
+        assert!(validate_profile_name("", &existing).is_err());
+        assert!(validate_profile_name("Work", &existing).is_err());
+        assert!(validate_profile_name("my profile", &existing).is_err());
+        assert!(validate_profile_name("work", &existing).is_err());
+
+        assert_eq!(
+            validate_profile_base_url("https://demo.atlassian.net/"),
+            Ok("https://demo.atlassian.net".to_string())
+        );
+        assert_eq!(
+            validate_profile_base_url("http://127.0.0.1:18080/"),
+            Ok("http://127.0.0.1:18080".to_string())
+        );
+        assert!(validate_profile_base_url("http://jira.example.com").is_err());
+        assert!(validate_profile_base_url("ftp://jira.example.com").is_err());
+        assert!(validate_profile_base_url("https://").is_err());
+        assert!(validate_profile_base_url("https://user:pass@jira.example.com").is_err());
+
+        assert_eq!(
+            validate_env_var_name("JIRA_DC_PAT"),
+            Ok("JIRA_DC_PAT".to_string())
+        );
+        assert!(validate_env_var_name("123_BAD").is_err());
+        assert!(validate_env_var_name("BAD-NAME").is_err());
+    }
+
+    #[test]
+    fn toml_edit_preserves_comments_ordering_and_other_profiles_byte_for_byte() {
+        let original = "\
+# Leading configuration comment
+# Keep every comment byte-identical!
+default_profile = \"work\" # inline comment on default
+
+# Primary Jira Cloud profile
+[profiles.work]
+base_url = \"https://work.atlassian.net\"
+email = \"alice@example.com\" # inline email comment
+auth = \"basic\"
+token_env = \"WORK_TOKEN\"
+default_project = \"PROJ\"
+deployment = \"cloud\"
+
+[[profiles.work.filters]]
+name = \"My issues\"
+jql = \"assignee = currentUser() ORDER BY updated DESC\"
+
+# UI section must remain untouched
+[ui]
+theme = \"dark\" # keep dark comment
+preview_min_width = 160
+";
+
+        // 1. Append a new profile: existing content stays byte-identical at the start.
+        let dc_profile = ProfileConfig {
+            base_url: "https://jira.example.internal".to_string(),
+            email: None,
+            username: None,
+            auth: AuthMode::Bearer,
+            token_env: Some("DC_PAT_VAR".to_string()),
+            token_command: None,
+            default_project: Some("OPS".to_string()),
+            board_id: Some(77),
+            deployment: DeploymentMode::DataCenter,
+            filters: starter_filters(Some("OPS")),
+            templates: Vec::new(),
+        };
+
+        let appended =
+            append_profile_to_toml_str(original, "dc_ops", &dc_profile).expect("append succeeds");
+        assert!(
+            appended.starts_with(original),
+            "existing file prefix including comments and ordering must stay byte-identical"
+        );
+        assert!(appended.contains("[profiles.dc_ops]"));
+        assert!(appended.contains("[[profiles.dc_ops.filters]]"));
+
+        let parsed = Config::from_toml_str(&appended).expect("appended config parses");
+        assert_eq!(parsed.profiles.len(), 2);
+        let loaded_dc = parsed
+            .profiles
+            .get("dc_ops")
+            .expect("dc_ops profile exists");
+        assert_eq!(loaded_dc.base_url, "https://jira.example.internal");
+        assert_eq!(loaded_dc.auth, AuthMode::Bearer);
+        assert_eq!(loaded_dc.deployment, DeploymentMode::DataCenter);
+        assert_eq!(loaded_dc.token_env.as_deref(), Some("DC_PAT_VAR"));
+        assert_eq!(loaded_dc.default_project.as_deref(), Some("OPS"));
+        assert_eq!(loaded_dc.board_id, Some(77));
+        assert_eq!(loaded_dc.filters.len(), 2);
+
+        // Duplicate profile name is rejected.
+        assert!(append_profile_to_toml_str(&appended, "dc_ops", &dc_profile).is_err());
+
+        // 2. Rewrite default_profile: only the default_profile value changes; inline comment and all
+        // other sections remain byte-identical.
+        let updated = set_default_profile_in_toml_str(&appended, "dc_ops")
+            .expect("set_default_profile succeeds");
+        let expected = appended.replacen(
+            "default_profile = \"work\" # inline comment on default",
+            "default_profile = \"dc_ops\" # inline comment on default",
+            1,
+        );
+        assert_eq!(updated, expected);
+
+        let parsed_after_default =
+            Config::from_toml_str(&updated).expect("updated config parses cleanly");
+        assert_eq!(
+            parsed_after_default.default_profile.as_deref(),
+            Some("dc_ops")
+        );
+    }
+
+    #[test]
+    fn set_default_profile_inserts_when_missing_and_atomic_write_keeps_initial_backup() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "jtui-cfg-edit-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        fs::create_dir_all(&temp_dir).expect("temp dir created");
+        let cfg_path = temp_dir.join("config.toml");
+        let bak_path = config_backup_path(&cfg_path);
+
+        let initial = "\
+# No default_profile yet
+[profiles.work]
+base_url = \"https://work.atlassian.net\"
+token_env = \"WORK_TOKEN\"
+";
+        fs::write(&cfg_path, initial).expect("initial write");
+
+        // First in-app write creates config.toml.bak matching `initial`.
+        set_default_profile_in_file(&cfg_path, "work").expect("first write succeeds");
+        assert!(bak_path.exists());
+        assert_eq!(fs::read_to_string(&bak_path).expect("read bak"), initial);
+
+        let after_first = fs::read_to_string(&cfg_path).expect("read updated");
+        assert!(after_first.contains("# No default_profile yet"));
+        let parsed = Config::from_toml_str(&after_first).expect("valid config");
+        assert_eq!(parsed.default_profile.as_deref(), Some("work"));
+
+        // Second in-app write appends a profile and MUST NOT overwrite config.toml.bak.
+        let second = ProfileConfig {
+            base_url: "https://second.atlassian.net".to_string(),
+            email: Some("bob@example.com".to_string()),
+            auth: AuthMode::Basic,
+            token_env: Some("SECOND_TOKEN".to_string()),
+            deployment: DeploymentMode::Cloud,
+            filters: starter_filters(None),
+            ..ProfileConfig::default()
+        };
+        append_profile_to_file(&cfg_path, "second", &second).expect("second write succeeds");
+        assert_eq!(
+            fs::read_to_string(&bak_path).expect("read bak after second write"),
+            initial
+        );
+
+        let final_cfg = Config::load_from_path(&cfg_path).expect("reloads cleanly");
+        assert_eq!(final_cfg.profiles.len(), 2);
+
+        let _ = fs::remove_dir_all(&temp_dir);
     }
 }

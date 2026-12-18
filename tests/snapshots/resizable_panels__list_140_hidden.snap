@@ -2,7 +2,7 @@
 source: tests/resizable_panels.rs
 expression: "render_to_string(&list_hidden, width, 26)"
 ---
-  JIRA   ▸ PROJ ▸ Issues ▸ Current sprint                                                         :cmd  Ctrl+P palette  │  @minh  │  ? help
+  JIRA   ⇄ work · example-site.atlassian.net  ▸ PROJ ▸ Issues ▸ Current sprint      P profile  │  :cmd  Ctrl+P palette  │  @minh  │  ? help
   1 My issues    ● 2 Current sprint (2)
   JQL: project = PROJ AND sprint in openSprints() ORDER BY updated DESC                                    Press 1-2 switch filter · J edit
 ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮

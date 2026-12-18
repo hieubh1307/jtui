@@ -2,7 +2,7 @@
 source: tests/single_line_input.rs
 expression: reopened_snap
 ---
-  JIRA   ▸ PROJ ▸ Issues ▸ My issues  :cmd  Ctrl+P palette  │  @minh  │  ? help
+  JIRA   ⇄ work  ▸ PROJ ▸ Issues ▸ My issues     P profile  │  @minh  │  ? help
   ● 1 My issues (2)    2 In progress (1)
   JQL: project = PROJ AND badField = 123█                Enter run · Esc cancel
   ✗ JQL error: Jira validation error (HTTP 400): Field 'badField' does not exist

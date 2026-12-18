@@ -2,7 +2,7 @@
 source: tests/resizable_panels.rs
 expression: "render_to_string(&detail_wide, width, 32)"
 ---
-  JIRA   ▸ PROJ ▸ Current sprint ▸ PROJ-1042              :cmd  Ctrl+P palette  │  @minh  │  ? help
+  JIRA   ⇄ work  ▸ PROJ ▸ Current sprint ▸ PROJ-1042      :cmd  Ctrl+P palette  │  @minh  │  ? help
   ● 1 Overview    2 Comments (3)    3 Attachments (3)    4 Links & Subtasks (4)
 ────────────────────────────────────────────────────────────────────────────────────────────────────
 ╭──────────────────────────────────────────────────────────────────────────────────────────────────╮

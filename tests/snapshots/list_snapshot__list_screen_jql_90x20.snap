@@ -2,7 +2,7 @@
 source: tests/list_snapshot.rs
 expression: rendered
 ---
-  JIRA   ▸ PROJ ▸ Issues ▸ Current sprint       :cmd  Ctrl+P palette  │  @minh  │  ? help
+  JIRA   ⇄ work  ▸ PROJ ▸ Issues ▸ Current sprint          P profile  │  @minh  │  ? help
   1 My issues (6)    2 In progress (4)    ● 3 Current sprint (12)
   JQL: …= PROJ AND sprint in openSprints() ORDER BY updated DESC█  Enter run · Esc cancel
 ╭────────────────────────────────────────────────────────────────────────────────────────╮

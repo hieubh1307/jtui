@@ -2,7 +2,7 @@
 source: tests/create_issue.rs
 expression: form_snap
 ---
-  JIRA   ▸ PROJ ▸ Issues ▸ Current sprint                                                         :cmd  Ctrl+P palette  │  @minh  │  ? help
+  JIRA   ⇄ work · example-site.atlassian.net  ▸ PROJ ▸ Issues ▸ Current sprint      P profile  │  :cmd  Ctrl+P palette  │  @minh  │  ? help
   ● 1 Current sprint (1)
   JQL: project = PRO╭ New Bug · PROJ ─────────────────────────────────────────────────────────────────── Required: 1/2 ╮   Press J edit JQL
 ╭───────────────────│ Project: PROJ   Type: Bug   [template: Bug report]                                               │───────────────────╮

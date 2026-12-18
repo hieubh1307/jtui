@@ -74,7 +74,8 @@ Your token is never written to disk.
 | `t` | Transition | `e` | Edit a field |
 | `c` | Comment | `f` | Open a link |
 | `<` `>` `z` | Resize / hide panels | `Cmd+P` / `Ctrl+P` | Command palette |
-| `?` | Help | `q` | Quit |
+| `P` | Switch / add profile | `?` | Help |
+| `q` | Quit | | |
 
 The full list of keys, configuration options, terminal support and troubleshooting tips is in
 [docs/USAGE.md](docs/USAGE.md).
