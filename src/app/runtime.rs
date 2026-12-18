@@ -270,6 +270,8 @@ pub async fn run_tui_with_cache(
     #[cfg(unix)]
     let mut sigterm =
         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+    #[cfg(not(unix))]
+    let mut sigterm: Option<()> = None;
 
     while !app.should_quit {
         let mut needs_redraw = false;
