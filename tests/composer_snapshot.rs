@@ -3,7 +3,7 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use jtui::app::{
     App, ComposerMode, DetailTab, Effect, MENTION_SEARCH_FIELD_KEY, Msg, Overlay, Screen,
-    ToastLevel, runtime::edit_markdown_with_command, update,
+    ToastLevel, update,
 };
 use jtui::config::{Config, ProfileConfig, SavedFilter};
 use jtui::doc::adf::parse_adf;
@@ -436,6 +436,8 @@ fn own_comment_edit_and_delete_flows() {
 #[cfg(unix)]
 #[test]
 fn external_editor_helper_round_trips_temp_markdown_file() {
+    use jtui::app::runtime::edit_markdown_with_command;
+
     let edited = edit_markdown_with_command(
         "/bin/sh -c 'printf \"\\n- Added from editor\" >> \"$1\"' _",
         "PROJ-1042",
