@@ -37,27 +37,27 @@ key or one command away.
 ## Install
 
 Prebuilt binaries for macOS (Apple Silicon and Intel), Linux (x86_64 and arm64) and Windows (x86_64) are on
-[GitHub Releases](https://github.com/HieuDevs/jtui/releases).
+[GitHub Releases](https://github.com/hieubh1307/jtui/releases).
 
 **macOS / Linux**
 
 ```sh
-curl --proto '=https' --tlsv1.2 -LsSf https://github.com/HieuDevs/jtui/releases/latest/download/jtui-installer.sh | sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/hieubh1307/jtui/releases/latest/download/jtui-installer.sh | sh
 ```
 
 **Windows** (PowerShell; best in Windows Terminal)
 
 ```powershell
-powershell -ExecutionPolicy Bypass -c "irm https://github.com/HieuDevs/jtui/releases/latest/download/jtui-installer.ps1 | iex"
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/hieubh1307/jtui/releases/latest/download/jtui-installer.ps1 | iex"
 ```
 
 **From source** (Rust 1.99 or newer)
 
 ```sh
-cargo install --git https://github.com/HieuDevs/jtui --locked
+cargo install --git https://github.com/hieubh1307/jtui --locked
 ```
 
-A Homebrew tap (`brew install HieuDevs/tap/jtui`) is planned for a later release. Maintainers: see
+A Homebrew tap (`brew install hieubh1307/tap/jtui`) is planned for a later release. Maintainers: see
 [docs/RELEASING.md](docs/RELEASING.md) for cutting a release and enabling the tap.
 
 ## Quick start

@@ -121,5 +121,5 @@ Initial release of `jtui`, a standalone terminal UI client for Jira Cloud and Ji
   (`docs/media/`, recorded against a local mock with fictional data), and moved the full keybinding, configuration,
   terminal-support and troubleshooting reference to `docs/USAGE.md`.
 
-[Unreleased]: https://github.com/HieuDevs/jtui/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/HieuDevs/jtui/releases/tag/v0.1.0
+[Unreleased]: https://github.com/hieubh1307/jtui/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/hieubh1307/jtui/releases/tag/v0.1.0

@@ -20,12 +20,12 @@ targets = [
     "x86_64-pc-windows-msvc",
 ]
 # External GitHub repository to push the generated Homebrew formula to
-# (create `HieuDevs/homebrew-tap` separately and configure `HOMEBREW_TAP_TOKEN`)
-tap = "HieuDevs/homebrew-tap"
+# (create `hieubh1307/homebrew-tap` separately and configure `HOMEBREW_TAP_TOKEN`)
+tap = "hieubh1307/homebrew-tap"
 # Homebrew formula name inside `<tap>/Formula/<formula>.rb`
 formula = "jtui"
 # Publish jobs to run in CI after uploading release artifacts.
-# Homebrew tap publishing is off until `HieuDevs/homebrew-tap` and the `HOMEBREW_TAP_TOKEN` secret exist;
+# Homebrew tap publishing is off until `hieubh1307/homebrew-tap` and the `HOMEBREW_TAP_TOKEN` secret exist;
 # re-enable with `publish-jobs = ["homebrew"]` and run `dist generate` (see docs/RELEASING.md).
 publish-jobs = []
 # Validate the release plan on pull requests without publishing
