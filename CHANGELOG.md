@@ -7,21 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
+## [0.1.0] - 2026-12-18
 
-- **Shifted symbol keys with the Kitty keyboard protocol (`>`, `<`, `?`, `:`, `+`, `_`, `@`, etc.)**:
-  - Pushed `KeyboardEnhancementFlags::REPORT_ALTERNATE_KEYS` alongside `DISAMBIGUATE_ESCAPE_CODES` (same bounded 200 ms startup probe and push/pop lifecycle across normal exit, panic restore, and `$EDITOR` suspend) so terminals report layout-accurate shifted alternate keys (e.g. `CSI 46:62;2u` → `>`).
-  - Normalized `Shift` + base printable characters in `normalize_key_event` (and `KeyChord::from_event`/`KeyChord::parse`) using a US-layout shifted symbol/letter fallback (`shift_char_us_fallback`) when a terminal sends Kitty `CSI <code>;2u` without an alternate key (e.g. `CSI 46;2u` → `>`), fixing both screen bindings (`>`, `<`, `?`, `:`, `+`, `_`, `G`, `J`, `H`, `L`) and every text input (JQL, fuzzy filters, palette, dynamic forms, comment/description composer including `@` mentions, upload path, link picker, and status picker).
-  - Added a `DEBUG`-level log entry (`--log-level jtui=debug`) recording key code and modifiers (never input text) whenever a key event outside text inputs matches no binding.
-
-### Documentation
-
-- Rewrote `README.md` as a short English introduction with a demo GIF, a 45-second MP4 and screenshots
-  (`docs/media/`, recorded against a local mock with fictional data), and moved the full keybinding, configuration,
-  terminal-support and troubleshooting reference to `docs/USAGE.md`.
+Initial release of `jtui`, a standalone terminal UI client for Jira Cloud and Jira Data Center / Server.
 
 ### Added
 
+- **Windows build**: release archives and a PowerShell installer for `x86_64-pc-windows-msvc`, Windows in the CI test matrix, and `notepad` as the fallback external editor on Windows when `$VISUAL`/`$EDITOR` are unset.
+- **Release packaging**: canonical `cargo-dist` 0.31 release workflow (GitHub Releases + shell and PowerShell installers); Homebrew tap publishing is switched off until the tap repository and its token exist.
 - **Live profile switching & in-app "Add profile" form (`P` / `:profile`)**:
   - Added an always-visible active profile chip (`⇄ <profile>`, appending the site host when space permits and truncating/dropping only the host on narrow terminals — never the profile name) and `P profile` hint across List, Detail, Board, and Image Viewer headers, plus `[keys]` override support under `profile_switch` and `?` help entries.
   - Added the `P` Profile Switcher overlay (`src/app/profile.rs`, `src/ui/profile.rs`) listing every `[profiles.*]` entry with `●` active indicator, `default` tag, deployment badge (Cloud/DC), host, and default project; supports `j`/`k`/arrows, type-to-filter, `Enter` to switch, `d` to set `default_profile`, `a` or the `"＋ Add profile…"` row to create a profile, and `Esc` to close.
@@ -80,13 +73,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Added encode-time half-block colour-depth quantization (`QuantizedHalfblocks` via `src/media/halfblocks.rs`) reusing the shared `rgb_to_color_for_depth` / `quantize_color_for_depth` conversion (with O(1) exact `rgb_to_xterm256` and nearest `rgb_to_ansi16`) so terminals without truecolor (such as macOS Terminal.app before macOS 26 with `TERM=xterm-256color` and no `COLORTERM`, or ANSI-16 terminals) never receive 24-bit RGB SGR escapes from inline images, comment images, attachment thumbnails, or the full-screen Image Viewer.
   - Composited transparent PNGs onto the active theme's canvas background (`Theme::canvas_bg_rgb()`) in half-block mode and automatically re-encoded cached half-block images when switching `:theme` live, while leaving Kitty, iTerm2, Sixel, and truecolor half-block outputs unchanged.
   - Added concise half-block guidance in inline image captions (`(i, then o to open)`), attachment thumbnail hints (`o open full`), and the Image Viewer footer (`Protocol: Halfblocks · o open full`) pointing users to the OS image viewer.
-
-## [0.1.0] - 2026-12-17
-
-Initial release of `jtui`, a standalone terminal UI client for Jira Cloud and Jira Data Center / Server.
-
-### Added
-
 - **Backends & Authentication**:
   - Automatic Jira Cloud (REST v3 + ADF) and Jira Data Center / Server (REST v2 + Jira wiki markup) detection via `/rest/api/2/serverInfo`.
   - Basic (`email:token` / `username:password`) and Bearer PAT authentication via environment variables (`token_env`) or shell commands (`token_command`), with secret redaction in logs.
@@ -121,6 +107,19 @@ Initial release of `jtui`, a standalone terminal UI client for Jira Cloud and Ji
   - `cargo-dist` configuration and GitHub Actions release pipeline for macOS (`arm64`, `x86_64`) and Linux (`x86_64`, `arm64`) binaries, shell installer, and automated Homebrew tap publishing.
   - GitHub Actions CI workflow running `cargo fmt`, `cargo clippy -D warnings`, `cargo test`, and release build verification on PRs.
   - Homebrew tap formula template (`packaging/homebrew/Formula/jtui.rb`) and release guide (`docs/RELEASING.md`).
+
+### Fixed
+
+- **Shifted symbol keys with the Kitty keyboard protocol (`>`, `<`, `?`, `:`, `+`, `_`, `@`, etc.)**:
+  - Pushed `KeyboardEnhancementFlags::REPORT_ALTERNATE_KEYS` alongside `DISAMBIGUATE_ESCAPE_CODES` (same bounded 200 ms startup probe and push/pop lifecycle across normal exit, panic restore, and `$EDITOR` suspend) so terminals report layout-accurate shifted alternate keys (e.g. `CSI 46:62;2u` → `>`).
+  - Normalized `Shift` + base printable characters in `normalize_key_event` (and `KeyChord::from_event`/`KeyChord::parse`) using a US-layout shifted symbol/letter fallback (`shift_char_us_fallback`) when a terminal sends Kitty `CSI <code>;2u` without an alternate key (e.g. `CSI 46;2u` → `>`), fixing both screen bindings (`>`, `<`, `?`, `:`, `+`, `_`, `G`, `J`, `H`, `L`) and every text input (JQL, fuzzy filters, palette, dynamic forms, comment/description composer including `@` mentions, upload path, link picker, and status picker).
+  - Added a `DEBUG`-level log entry (`--log-level jtui=debug`) recording key code and modifiers (never input text) whenever a key event outside text inputs matches no binding.
+
+### Documentation
+
+- Rewrote `README.md` as a short English introduction with a demo GIF, a 45-second MP4 and screenshots
+  (`docs/media/`, recorded against a local mock with fictional data), and moved the full keybinding, configuration,
+  terminal-support and troubleshooting reference to `docs/USAGE.md`.
 
 [Unreleased]: https://github.com/HieuDevs/jtui/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/HieuDevs/jtui/releases/tag/v0.1.0

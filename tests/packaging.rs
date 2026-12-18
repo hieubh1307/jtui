@@ -124,7 +124,12 @@ fn dist_workspace_configures_required_targets_and_homebrew_tap() {
         .iter()
         .filter_map(toml::Value::as_str)
         .collect();
-    assert!(publish_jobs.contains(&"homebrew"));
+    // Homebrew tap publishing may be switched off until the tap repo and its token exist;
+    // the formula is still built as a release artifact. Only known publish jobs are allowed.
+    assert!(
+        publish_jobs.iter().all(|job| *job == "homebrew"),
+        "unexpected [dist].publish-jobs entry: {publish_jobs:?}"
+    );
 }
 
 #[test]
@@ -144,8 +149,20 @@ fn github_actions_ci_and_release_workflows_cover_checks_and_release_flow() {
     assert!(release.contains("dist plan"));
     assert!(release.contains("dist build"));
     assert!(release.contains("dist host"));
-    assert!(release.contains("HOMEBREW_TAP_TOKEN"));
-    assert!(release.contains("Formula/jtui.rb"));
+
+    // When Homebrew publishing is enabled in dist-workspace.toml, the generated workflow must push the
+    // formula to the tap with its dedicated token.
+    let dist: toml::Value = toml::from_str(&repo_file("dist-workspace.toml"))
+        .expect("dist-workspace.toml should be valid TOML");
+    let homebrew_publishing = dist
+        .get("dist")
+        .and_then(|d| d.get("publish-jobs"))
+        .and_then(toml::Value::as_array)
+        .is_some_and(|jobs| jobs.iter().any(|j| j.as_str() == Some("homebrew")));
+    if homebrew_publishing {
+        assert!(release.contains("HOMEBREW_TAP_TOKEN"));
+        assert!(release.contains("publish-homebrew-formula"));
+    }
 }
 
 #[test]

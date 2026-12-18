@@ -902,7 +902,11 @@ fn is_mention_query_char(ch: char) -> bool {
     ch.is_alphanumeric() || matches!(ch, '_' | '.' | '-')
 }
 
-/// Resolves the preferred external editor command from `$VISUAL`, then `$EDITOR`, defaulting to `"vi"`.
+/// Platform fallback editor when neither `$VISUAL` nor `$EDITOR` is set (`notepad` on Windows, `vi` elsewhere).
+const FALLBACK_EDITOR: &str = if cfg!(windows) { "notepad" } else { "vi" };
+
+/// Resolves the preferred external editor command from `$VISUAL`, then `$EDITOR`, defaulting to
+/// [`FALLBACK_EDITOR`].
 #[must_use]
 pub fn resolve_editor_command() -> String {
     for var in ["VISUAL", "EDITOR"] {
@@ -913,7 +917,7 @@ pub fn resolve_editor_command() -> String {
             }
         }
     }
-    "vi".to_string()
+    FALLBACK_EDITOR.to_string()
 }
 
 /// Returns a short display name for the detected editor (e.g. `"nvim"` from `"/opt/homebrew/bin/nvim -u NONE"`).
@@ -926,11 +930,11 @@ pub fn detect_editor_display_name() -> String {
 #[must_use]
 pub fn editor_display_name(command: &str) -> String {
     let parts = split_editor_command(command);
-    let bin = parts.first().map(String::as_str).unwrap_or("vi");
+    let bin = parts.first().map(String::as_str).unwrap_or(FALLBACK_EDITOR);
     bin.rsplit(['/', '\\'])
         .next()
         .filter(|s| !s.is_empty())
-        .unwrap_or("vi")
+        .unwrap_or(FALLBACK_EDITOR)
         .to_string()
 }
 
@@ -976,7 +980,7 @@ pub fn split_editor_command(command: &str) -> Vec<String> {
         parts.push(current);
     }
     if parts.is_empty() {
-        parts.push("vi".to_string());
+        parts.push(FALLBACK_EDITOR.to_string());
     }
     parts
 }

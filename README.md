@@ -36,24 +36,29 @@ key or one command away.
 
 ## Install
 
-Build from source with a recent stable Rust toolchain (1.99 or newer):
+Prebuilt binaries for macOS (Apple Silicon and Intel), Linux (x86_64 and arm64) and Windows (x86_64) are on
+[GitHub Releases](https://github.com/HieuDevs/jtui/releases).
+
+**macOS / Linux**
 
 ```sh
-git clone https://github.com/HieuDevs/jtui.git
-cd jtui
-cargo install --path . --locked
-```
-
-Once a release is published on [GitHub Releases](https://github.com/HieuDevs/jtui/releases), prebuilt binaries for
-macOS and Linux (arm64 and x86_64) are also available:
-
-```sh
-brew install HieuDevs/tap/jtui
-# or
 curl --proto '=https' --tlsv1.2 -LsSf https://github.com/HieuDevs/jtui/releases/latest/download/jtui-installer.sh | sh
 ```
 
-Maintainers: see [docs/RELEASING.md](docs/RELEASING.md) for cutting a release and setting up the Homebrew tap.
+**Windows** (PowerShell; best in Windows Terminal)
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/HieuDevs/jtui/releases/latest/download/jtui-installer.ps1 | iex"
+```
+
+**From source** (Rust 1.99 or newer)
+
+```sh
+cargo install --git https://github.com/HieuDevs/jtui --locked
+```
+
+A Homebrew tap (`brew install HieuDevs/tap/jtui`) is planned for a later release. Maintainers: see
+[docs/RELEASING.md](docs/RELEASING.md) for cutting a release and enabling the tap.
 
 ## Quick start
 

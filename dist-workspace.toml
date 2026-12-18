@@ -10,25 +10,30 @@ cargo-dist-version = "0.31.0"
 # CI backend to generate workflows for
 ci = "github"
 # The installers to generate for each release
-installers = ["shell", "homebrew"]
+installers = ["shell", "powershell", "homebrew"]
 # Target platforms to build release binaries for (macOS arm64/x86_64, Linux x86_64/arm64)
 targets = [
     "aarch64-apple-darwin",
     "x86_64-apple-darwin",
     "x86_64-unknown-linux-gnu",
     "aarch64-unknown-linux-gnu",
+    "x86_64-pc-windows-msvc",
 ]
 # External GitHub repository to push the generated Homebrew formula to
 # (create `HieuDevs/homebrew-tap` separately and configure `HOMEBREW_TAP_TOKEN`)
 tap = "HieuDevs/homebrew-tap"
 # Homebrew formula name inside `<tap>/Formula/<formula>.rb`
 formula = "jtui"
-# Publish jobs to run in CI after uploading release artifacts
-publish-jobs = ["homebrew"]
+# Publish jobs to run in CI after uploading release artifacts.
+# Homebrew tap publishing is off until `HieuDevs/homebrew-tap` and the `HOMEBREW_TAP_TOKEN` secret exist;
+# re-enable with `publish-jobs = ["homebrew"]` and run `dist generate` (see docs/RELEASING.md).
+publish-jobs = []
 # Validate the release plan on pull requests without publishing
 pr-run-mode = "plan"
 # Archive format for macOS and Linux release tarballs
 unix-archive = ".tar.xz"
+# Archive format for Windows release archives
+windows-archive = ".zip"
 # Automatically bundle README.md, LICENSE, and CHANGELOG.md in release archives
 auto-includes = true
 # Where the shell installer places binaries
@@ -37,5 +42,3 @@ install-path = "CARGO_HOME"
 install-updater = false
 # Generate GitHub artifact build provenance attestations
 github-attestations = true
-# Allow manual tweaks to `.github/workflows/release.yml` without failing `dist plan`
-allow-dirty = ["ci"]
