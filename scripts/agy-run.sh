@@ -101,7 +101,7 @@ $(tail -c 12000 "$LOGS/$base-check$attempt.log")"
   grep -qxF '.agy-logs/' .gitignore 2>/dev/null || echo '.agy-logs/' >> .gitignore
   git add -A
   git commit -q -m "feat($base): $title" \
-    -m "Implemented by Antigravity per $brief; fmt/clippy/test/build verified by scripts/agy-run.sh."
+    -m "Implemented by Antigravity per the $base brief; fmt/clippy/test/build verified by scripts/agy-run.sh."
   say "DONE $base — $(git rev-parse --short HEAD)"
 done
 say "ALL REQUESTED BRIEFS DONE"
