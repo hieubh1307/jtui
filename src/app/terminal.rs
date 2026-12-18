@@ -33,10 +33,12 @@ const PARTIAL_SEQUENCE_DRAIN_GRACE: Duration = Duration::from_millis(50);
 
 /// Kitty keyboard protocol flags pushed when the terminal confirms support.
 ///
-/// Requests *only* `DISAMBIGUATE_ESCAPE_CODES` so plain and shifted keys retain standard
-/// press-only semantics while disambiguating `Cmd` (`SUPER`) and modifier chords.
+/// Requests `DISAMBIGUATE_ESCAPE_CODES` together with `REPORT_ALTERNATE_KEYS` so `Cmd` (`SUPER`)
+/// and modifier chords are disambiguated while terminals report the layout-accurate shifted
+/// alternate key (e.g. `CSI 46:62;2u` → `>`) alongside the base keycode.
 pub const KEYBOARD_ENHANCEMENT_FLAGS: KeyboardEnhancementFlags =
-    KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES;
+    KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+        .union(KeyboardEnhancementFlags::REPORT_ALTERNATE_KEYS);
 
 /// Standard Kitty keyboard protocol support query (`CSI ? u`) followed by Primary Device
 /// Attributes (`CSI c`) as a terminator so non-supporting terminals reply immediately.
@@ -908,10 +910,11 @@ mod tests {
     }
 
     #[test]
-    fn keyboard_enhancement_flags_only_enables_disambiguate_and_timeout_is_bounded() {
+    fn keyboard_enhancement_flags_enables_disambiguate_and_alternate_keys_and_timeout_is_bounded() {
         assert_eq!(
             KEYBOARD_ENHANCEMENT_FLAGS,
             KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+                | KeyboardEnhancementFlags::REPORT_ALTERNATE_KEYS
         );
         assert!(KEYBOARD_ENHANCEMENT_QUERY_TIMEOUT >= Duration::from_millis(50));
         assert!(KEYBOARD_ENHANCEMENT_QUERY_TIMEOUT <= Duration::from_millis(500));

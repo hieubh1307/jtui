@@ -146,7 +146,7 @@ impl TerminalGuard {
         Ok(())
     }
 
-    /// Pushes `DISAMBIGUATE_ESCAPE_CODES` on the alternate screen, logging and falling back cleanly on error.
+    /// Pushes [`KEYBOARD_ENHANCEMENT_FLAGS`] on the alternate screen, logging and falling back cleanly on error.
     fn enable_keyboard_enhancement(&mut self) -> bool {
         match push_keyboard_enhancement_flags() {
             Ok(()) => true,

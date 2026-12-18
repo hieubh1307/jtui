@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Shifted symbol keys with the Kitty keyboard protocol (`>`, `<`, `?`, `:`, `+`, `_`, `@`, etc.)**:
+  - Pushed `KeyboardEnhancementFlags::REPORT_ALTERNATE_KEYS` alongside `DISAMBIGUATE_ESCAPE_CODES` (same bounded 200 ms startup probe and push/pop lifecycle across normal exit, panic restore, and `$EDITOR` suspend) so terminals report layout-accurate shifted alternate keys (e.g. `CSI 46:62;2u` → `>`).
+  - Normalized `Shift` + base printable characters in `normalize_key_event` (and `KeyChord::from_event`/`KeyChord::parse`) using a US-layout shifted symbol/letter fallback (`shift_char_us_fallback`) when a terminal sends Kitty `CSI <code>;2u` without an alternate key (e.g. `CSI 46;2u` → `>`), fixing both screen bindings (`>`, `<`, `?`, `:`, `+`, `_`, `G`, `J`, `H`, `L`) and every text input (JQL, fuzzy filters, palette, dynamic forms, comment/description composer including `@` mentions, upload path, link picker, and status picker).
+  - Added a `DEBUG`-level log entry (`--log-level jtui=debug`) recording key code and modifiers (never input text) whenever a key event outside text inputs matches no binding.
+
 ### Documentation
 
 - Rewrote `README.md` as a short English introduction with a demo GIF, a 45-second MP4 and screenshots

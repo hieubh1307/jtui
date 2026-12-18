@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyEventState, KeyModifiers};
 
 /// UI context used to resolve key bindings and footer hints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -225,11 +225,58 @@ pub const fn has_non_text_modifier(modifiers: KeyModifiers) -> bool {
     )
 }
 
+/// Applies the US-layout shifted character fallback for a printable key reported with
+/// `KeyModifiers::SHIFT` and no alternate keycode (e.g. Kitty `CSI 46;2u` → `Char('.') + SHIFT`).
+///
+/// Letters are uppercased, US ANSI unshifted digits and punctuation map to their shifted symbols,
+/// and already-shifted characters (such as `'>'`, `'?'`, `'G'`) pass through unchanged.
+#[must_use]
+pub fn shift_char_us_fallback(c: char) -> char {
+    match c {
+        '`' => '~',
+        '1' => '!',
+        '2' => '@',
+        '3' => '#',
+        '4' => '$',
+        '5' => '%',
+        '6' => '^',
+        '7' => '&',
+        '8' => '*',
+        '9' => '(',
+        '0' => ')',
+        '-' => '_',
+        '=' => '+',
+        '[' => '{',
+        ']' => '}',
+        '\\' => '|',
+        ';' => ':',
+        '\'' => '"',
+        ',' => '<',
+        '.' => '>',
+        '/' => '?',
+        other if other.is_ascii_lowercase() => other.to_ascii_uppercase(),
+        other if other.is_lowercase() => {
+            let mut upper = other.to_uppercase();
+            match (upper.next(), upper.next()) {
+                (Some(u), None) => u,
+                _ => other,
+            }
+        }
+        other => other,
+    }
+}
+
 /// Normalizes a terminal [`KeyEvent`] once at the application entry point.
 ///
-/// Maps `Cmd+P` (`Super+P`, with no `Ctrl`/`Alt`/`Hyper`/`Meta`) to `Ctrl+P` so `Cmd+P`
-/// behaves identically to `Ctrl+P` across every screen, picker, and composer without
-/// repeating `SUPER` checks at each call site.
+/// - Maps `Cmd+P` (`Super+P`, with no `Ctrl`/`Alt`/`Hyper`/`Meta`) to `Ctrl+P` so `Cmd+P`
+///   behaves identically to `Ctrl+P` across every screen, picker, and composer without
+///   repeating `SUPER` checks at each call site.
+/// - Normalizes printable `Char` events carrying `KeyModifiers::SHIFT` (and no command modifier)
+///   when the terminal did not report an alternate shifted keycode (e.g. Kitty `CSI 46;2u` →
+///   `Char('.') + SHIFT`), applying [`shift_char_us_fallback`] and clearing `SHIFT` so both
+///   keybindings and every text input receive the shifted character. When the terminal reports
+///   alternate keys (`REPORT_ALTERNATE_KEYS`, e.g. `CSI 46:62;2u`), crossterm 0.29 has already
+///   substituted the layout-accurate shifted character and cleared `SHIFT`.
 #[must_use]
 pub fn normalize_key_event(mut key: KeyEvent) -> KeyEvent {
     if matches!(key.code, KeyCode::Char('p' | 'P'))
@@ -242,7 +289,19 @@ pub fn normalize_key_event(mut key: KeyEvent) -> KeyEvent {
         key.modifiers
             .remove(KeyModifiers::SUPER | KeyModifiers::SHIFT);
         key.modifiers.insert(KeyModifiers::CONTROL);
+        return key;
     }
+
+    if let KeyCode::Char(c) = key.code
+        && key.modifiers.contains(KeyModifiers::SHIFT)
+        && !has_non_text_modifier(key.modifiers)
+    {
+        if !key.state.contains(KeyEventState::KEYPAD) {
+            key.code = KeyCode::Char(shift_char_us_fallback(c));
+        }
+        key.modifiers.remove(KeyModifiers::SHIFT);
+    }
+
     key
 }
 
@@ -292,9 +351,15 @@ impl KeyChord {
                 if has_non_text_modifier(modifiers) {
                     modifiers.remove(KeyModifiers::SHIFT);
                     KeyCode::Char(c.to_ascii_lowercase())
-                } else {
-                    // For printable chars without command modifiers, case already encodes Shift (e.g. 'J', 'G', '?').
+                } else if modifiers.contains(KeyModifiers::SHIFT) {
                     modifiers.remove(KeyModifiers::SHIFT);
+                    if event.state.contains(KeyEventState::KEYPAD) {
+                        KeyCode::Char(c)
+                    } else {
+                        KeyCode::Char(shift_char_us_fallback(c))
+                    }
+                } else {
+                    // For printable chars without command modifiers, case/symbol already encodes Shift.
                     KeyCode::Char(c)
                 }
             }
@@ -373,7 +438,7 @@ impl KeyChord {
                     KeyCode::Char(ch.to_ascii_lowercase())
                 } else if modifiers.contains(KeyModifiers::SHIFT) {
                     modifiers.remove(KeyModifiers::SHIFT);
-                    KeyCode::Char(ch.to_ascii_uppercase())
+                    KeyCode::Char(shift_char_us_fallback(ch))
                 } else {
                     KeyCode::Char(ch)
                 }
@@ -3148,6 +3213,113 @@ mod tests {
             list_hints
                 .iter()
                 .any(|h| h.keys == "[/]/Z" && h.label == "panels")
+        );
+    }
+
+    #[test]
+    fn normalize_key_event_maps_us_shifted_symbols_and_letters_without_alternate_keys() {
+        let pairs = [
+            ('`', '~'),
+            ('1', '!'),
+            ('2', '@'),
+            ('3', '#'),
+            ('4', '$'),
+            ('5', '%'),
+            ('6', '^'),
+            ('7', '&'),
+            ('8', '*'),
+            ('9', '('),
+            ('0', ')'),
+            ('-', '_'),
+            ('=', '+'),
+            ('[', '{'),
+            (']', '}'),
+            ('\\', '|'),
+            (';', ':'),
+            ('\'', '"'),
+            (',', '<'),
+            ('.', '>'),
+            ('/', '?'),
+            ('g', 'G'),
+            ('j', 'J'),
+            ('h', 'H'),
+            ('l', 'L'),
+        ];
+
+        for (base, shifted) in pairs {
+            // Shift + base key without alternate keycode -> shifted char with SHIFT cleared.
+            let norm = normalize_key_event(KeyEvent::new(KeyCode::Char(base), KeyModifiers::SHIFT));
+            assert_eq!(norm.code, KeyCode::Char(shifted));
+            assert_eq!(norm.modifiers, KeyModifiers::NONE);
+
+            // Already-shifted char with or without SHIFT stays idempotent.
+            let already_shift =
+                normalize_key_event(KeyEvent::new(KeyCode::Char(shifted), KeyModifiers::SHIFT));
+            assert_eq!(already_shift.code, KeyCode::Char(shifted));
+            assert_eq!(already_shift.modifiers, KeyModifiers::NONE);
+
+            let already_plain =
+                normalize_key_event(KeyEvent::new(KeyCode::Char(shifted), KeyModifiers::NONE));
+            assert_eq!(already_plain.code, KeyCode::Char(shifted));
+            assert_eq!(already_plain.modifiers, KeyModifiers::NONE);
+        }
+
+        // Command modifiers keep SHIFT handling separate (do not rewrite base symbols).
+        let ctrl_shift_dot = KeyEvent::new(
+            KeyCode::Char('.'),
+            KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+        );
+        assert_eq!(normalize_key_event(ctrl_shift_dot), ctrl_shift_dot);
+
+        // Non-Char keys (Shift+Left, BackTab+SHIFT) preserve SHIFT.
+        let shift_left = KeyEvent::new(KeyCode::Left, KeyModifiers::SHIFT);
+        assert_eq!(normalize_key_event(shift_left), shift_left);
+        let backtab = KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT);
+        assert_eq!(normalize_key_event(backtab), backtab);
+
+        // KeyChord::from_event also resolves unshifted base + SHIFT directly.
+        let km = Keymap::default();
+        assert_eq!(
+            km.resolve(
+                KeyContext::List,
+                KeyEvent::new(KeyCode::Char('.'), KeyModifiers::SHIFT)
+            ),
+            Some(Action::PanelWider)
+        );
+        assert_eq!(
+            km.resolve(
+                KeyContext::List,
+                KeyEvent::new(KeyCode::Char(','), KeyModifiers::SHIFT)
+            ),
+            Some(Action::PanelNarrower)
+        );
+        assert_eq!(
+            km.resolve(
+                KeyContext::List,
+                KeyEvent::new(KeyCode::Char('/'), KeyModifiers::SHIFT)
+            ),
+            Some(Action::ToggleHelp)
+        );
+        assert_eq!(
+            km.resolve(
+                KeyContext::List,
+                KeyEvent::new(KeyCode::Char(';'), KeyModifiers::SHIFT)
+            ),
+            Some(Action::OpenPalette)
+        );
+        assert_eq!(
+            km.resolve(
+                KeyContext::ImageViewer,
+                KeyEvent::new(KeyCode::Char('='), KeyModifiers::SHIFT)
+            ),
+            Some(Action::ZoomIn)
+        );
+        assert_eq!(
+            km.resolve(
+                KeyContext::ImageViewer,
+                KeyEvent::new(KeyCode::Char('-'), KeyModifiers::SHIFT)
+            ),
+            Some(Action::ZoomOut)
         );
     }
 }

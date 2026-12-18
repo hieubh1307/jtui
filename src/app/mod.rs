@@ -36,7 +36,7 @@ pub use crate::app::image_viewer::{ImageViewerState, ZoomMode};
 pub use crate::app::input::{InputKeyOutcome, InputWindow, TextInput, sanitize_single_line_paste};
 pub use crate::app::keymap::{
     Action, HelpRow, HelpSection, KeyContext, Keymap, KeymapOverrideError, has_non_text_modifier,
-    normalize_key_event,
+    normalize_key_event, shift_char_us_fallback,
 };
 pub use crate::app::media_state::{
     EncodeTarget, EncodedImage, ImageLoadState, InlineProtoKey, MediaState, ThumbProtoKey,
@@ -514,7 +514,7 @@ pub struct App {
     pub spinner_tick: usize,
     /// Set to `true` when the app should exit the TEA loop.
     pub should_quit: bool,
-    /// Whether Kitty keyboard enhancement flags (`DISAMBIGUATE_ESCAPE_CODES`) are active.
+    /// Whether Kitty keyboard enhancement flags (`DISAMBIGUATE_ESCAPE_CODES | REPORT_ALTERNATE_KEYS`) are active.
     pub keyboard_enhanced: bool,
     /// Whether hints, headers, and help should display `Cmd+P` instead of `Ctrl+P`.
     ///
@@ -3671,6 +3671,12 @@ fn handle_key(app: &mut App, raw_key: KeyEvent) -> Vec<Effect> {
 
     let context = app.active_key_context();
     let Some(action) = app.keymap.resolve(context, key) else {
+        tracing::debug!(
+            ?context,
+            code = ?key.code,
+            modifiers = ?key.modifiers,
+            "unmatched key event"
+        );
         return Vec::new();
     };
 
@@ -6189,7 +6195,14 @@ fn handle_help_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
         KeyCode::Char('G') if plain => {
             help.scroll = usize::MAX;
         }
-        _ => {}
+        _ => {
+            tracing::debug!(
+                context = ?KeyContext::Help,
+                code = ?key.code,
+                modifiers = ?key.modifiers,
+                "unmatched key event"
+            );
+        }
     }
     Vec::new()
 }
@@ -6271,7 +6284,15 @@ fn handle_confirm_overlay_key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
             app.overlay = None;
             Vec::new()
         }
-        _ => Vec::new(),
+        _ => {
+            tracing::debug!(
+                context = ?KeyContext::Confirm,
+                code = ?key.code,
+                modifiers = ?key.modifiers,
+                "unmatched key event"
+            );
+            Vec::new()
+        }
     }
 }
 
