@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Documentation
+
+- Rewrote `README.md` as a short English introduction with a demo GIF, a 45-second MP4 and screenshots
+  (`docs/media/`, recorded against a local mock with fictional data), and moved the full keybinding, configuration,
+  terminal-support and troubleshooting reference to `docs/USAGE.md`.
+
 ### Added
 
 - **Resizable split panels on List and Detail Overview (`<` / `>` / `=` / `z` and `:panels`)**:
